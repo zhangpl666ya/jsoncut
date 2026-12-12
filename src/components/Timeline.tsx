@@ -64,7 +64,7 @@ interface TimelineProps {
   onOpenJsonSound: () => void;
 }
 
-const TRACK_HEADER_W = 240;
+const TRACK_HEADER_W = 264;
 const SNAP_THRESHOLD_PX = 8;
 const TRACK_ORDER: Record<Track['type'], number> = { video: 0, text: 1, audio: 2 };
 
@@ -1106,9 +1106,9 @@ export function Timeline({
           onPointerLeave={() => setHoverTime(null)}
         >
           {/* Generous 36px Scrub Ruler Row (Section badges on top, clean second ticks & beat dots below) */}
-          <div className="sticky top-0 z-30 h-9 flex bg-[#F8F9FB] border-b border-gray-200">
+          <div className="sticky top-0 z-30 h-9 flex bg-[#F8FAFC] border-b border-gray-200">
             <div
-              className="sticky left-0 z-40 shrink-0 bg-[#F8F9FB] border-r border-gray-200 px-3 flex items-center text-xs font-medium text-gray-600"
+              className="sticky left-0 z-40 shrink-0 bg-[#F8FAFC] border-r border-gray-200 px-2.5 flex items-center text-xs font-medium text-gray-600"
               style={{ width: TRACK_HEADER_W }}
             >
               <span className="font-mono-num text-xs text-gray-600">
@@ -1298,12 +1298,12 @@ export function Timeline({
                     isNewGroup ? 'border-t border-t-gray-200/90' : ''
                   }`}
                 >
-                  {/* Sticky Track Header — 240px wide; inactive icons stay collapsed so full track names never truncate */}
+                  {/* Sticky Track Header — 264px wide; hover buttons never squeeze or cover common track names */}
                   <div
-                    className="sticky left-0 z-30 shrink-0 bg-white border-r border-gray-200 px-3 flex items-center justify-between gap-2"
+                    className="sticky left-0 z-30 shrink-0 bg-white border-r border-gray-200 px-2.5 flex items-center justify-between gap-1.5"
                     style={{ width: TRACK_HEADER_W }}
                   >
-                    <div className="flex items-center gap-2 min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5 min-w-0 flex-1">
                       <Icon className={`w-3.5 h-3.5 shrink-0 ${accent.iconColor}`} />
                       <span className="text-xs font-medium text-gray-900 truncate" title={track.name}>
                         {track.name}
@@ -1314,7 +1314,7 @@ export function Timeline({
                         <button
                           onClick={() => onDeleteTrack(track.id)}
                           aria-label={`删除空轨道 ${track.name}`}
-                          className="w-7 h-7 rounded-md items-center justify-center hover:bg-red-50 text-gray-500 hover:text-red-600 hidden group-hover/track:inline-flex focus-visible:inline-flex transition-colors cursor-pointer"
+                          className="w-6 h-6 rounded-md items-center justify-center hover:bg-red-50 text-gray-500 hover:text-red-600 hidden group-hover/track:inline-flex focus-visible:inline-flex transition-colors cursor-pointer"
                           title="删除空轨道"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1325,7 +1325,7 @@ export function Timeline({
                           onClick={() => onToggleTrackFlag(track.id, 'hidden')}
                           aria-label={track.hidden ? `显示轨道 ${track.name}` : `隐藏轨道 ${track.name}`}
                           aria-pressed={Boolean(track.hidden)}
-                          className={`w-7 h-7 rounded-md items-center justify-center hover:bg-gray-100 transition-colors cursor-pointer ${
+                          className={`w-6 h-6 rounded-md items-center justify-center hover:bg-gray-100 transition-colors cursor-pointer ${
                             track.hidden
                               ? 'inline-flex text-amber-700 bg-amber-50'
                               : 'hidden group-hover/track:inline-flex focus-visible:inline-flex text-gray-600 hover:text-gray-900'
@@ -1345,7 +1345,7 @@ export function Timeline({
                             onClick={() => onToggleTrackSolo(track.id)}
                             aria-label={soloTrackIds.has(track.id) ? `取消独奏 ${track.name}` : `独奏 ${track.name}`}
                             aria-pressed={soloTrackIds.has(track.id)}
-                            className={`w-7 h-7 rounded-md text-xs font-bold items-center justify-center transition-colors cursor-pointer ${
+                            className={`w-6 h-6 rounded-md text-xs font-bold items-center justify-center transition-colors cursor-pointer ${
                               soloTrackIds.has(track.id)
                                 ? 'inline-flex bg-amber-600 text-white shadow-2xs'
                                 : 'hidden group-hover/track:inline-flex focus-visible:inline-flex text-gray-600 hover:bg-gray-100 hover:text-gray-900'
@@ -1358,7 +1358,7 @@ export function Timeline({
                             onClick={() => onToggleTrackFlag(track.id, 'muted')}
                             aria-label={track.muted ? `取消静音 ${track.name}` : `静音 ${track.name}`}
                             aria-pressed={Boolean(track.muted)}
-                            className={`w-7 h-7 rounded-md items-center justify-center hover:bg-gray-100 transition-colors cursor-pointer ${
+                            className={`w-6 h-6 rounded-md items-center justify-center hover:bg-gray-100 transition-colors cursor-pointer ${
                               track.muted
                                 ? 'inline-flex text-red-600 bg-red-50'
                                 : 'hidden group-hover/track:inline-flex focus-visible:inline-flex text-gray-600 hover:text-gray-900'

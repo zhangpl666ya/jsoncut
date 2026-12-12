@@ -79,10 +79,18 @@ function computeAiDiff(prev: ProjectData | null, next: ProjectData): {
   const oldNotes = new Map((prev.annotations || []).map((n) => [n.id, n]));
   let resolvedNotes = 0;
   let addedNotes = 0;
+  let updatedNotes = 0;
   for (const n of next.annotations || []) {
     const prevN = oldNotes.get(n.id);
     if (!prevN) addedNotes++;
     else if (!prevN.resolved && n.resolved) resolvedNotes++;
+    else if (prevN.text !== n.text || prevN.time !== n.time || prevN.resolved !== n.resolved) {
+      updatedNotes++;
+    }
+  }
+  const newNoteIds = new Set((next.annotations || []).map((n) => n.id));
+  for (const id of oldNotes.keys()) {
+    if (!newNoteIds.has(id)) updatedNotes++;
   }
 
   const hasAny =
@@ -90,7 +98,8 @@ function computeAiDiff(prev: ProjectData | null, next: ProjectData): {
     removedClips.length > 0 ||
     modifiedClips.length > 0 ||
     resolvedNotes > 0 ||
-    addedNotes > 0;
+    addedNotes > 0 ||
+    updatedNotes > 0;
 
   if (!hasAny) return { summary: null, changedIds };
 
@@ -102,6 +111,7 @@ function computeAiDiff(prev: ProjectData | null, next: ProjectData): {
       modifiedClips,
       resolvedNotes,
       addedNotes,
+      updatedNotes,
     },
     changedIds,
   };
@@ -124,9 +134,23 @@ export function useProjectSync() {
   const historyRef = useRef<ProjectData[]>([]);
   const futureRef = useRef<ProjectData[]>([]);
   const projectRef = useRef<ProjectData | null>(null);
+  const projectPathRef = useRef<string>('');
   const lastAiBeforeRef = useRef<ProjectData | null>(null);
   const saveTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const aiDiffTimerRef = useRef<number | null>(null);
+
+  const scheduleAiDiffDismiss = useCallback((ms = 6000) => {
+    if (aiDiffTimerRef.current) window.clearTimeout(aiDiffTimerRef.current);
+    aiDiffTimerRef.current = window.setTimeout(() => setAiDiff(null), ms);
+  }, []);
+
+  const pauseAiDiffDismiss = useCallback(() => {
+    if (aiDiffTimerRef.current) {
+      window.clearTimeout(aiDiffTimerRef.current);
+      aiDiffTimerRef.current = null;
+    }
+  }, []);
 
   const showToast = useCallback((msg: string, duration = 2600) => {
     setToast(msg);
@@ -199,16 +223,20 @@ export function useProjectSync() {
   const revertLastAiEdit = useCallback(() => {
     const snapshot = lastAiBeforeRef.current;
     if (!snapshot || !projectRef.current) return;
+    if (aiDiffTimerRef.current) window.clearTimeout(aiDiffTimerRef.current);
     futureRef.current.push(projectRef.current);
     projectRef.current = snapshot;
     lastAiBeforeRef.current = null;
     setProject(snapshot);
     setAiDiff(null);
     persistProject(snapshot, true);
-    showToast('已一键回滚外部 AI 的本次修改', 2200);
+    showToast('已撤销刚才的外部同步修改', 2200);
   }, [persistProject, showToast]);
 
-  const dismissAiDiff = useCallback(() => setAiDiff(null), []);
+  const dismissAiDiff = useCallback(() => {
+    if (aiDiffTimerRef.current) window.clearTimeout(aiDiffTimerRef.current);
+    setAiDiff(null);
+  }, []);
 
   const openProjectFile = useCallback(
     async (filePath: string) => {
@@ -227,6 +255,7 @@ export function useProjectSync() {
       lastAiBeforeRef.current = null;
       setAiDiff(null);
       projectRef.current = data.project;
+      projectPathRef.current = data.path;
       setProject(data.project);
       setProjectPath(data.path);
       if (data.mediaVersions) setMediaVersions(data.mediaVersions);
@@ -322,6 +351,7 @@ export function useProjectSync() {
       .then((r) => r.json())
       .then((data) => {
         projectRef.current = data.project;
+        projectPathRef.current = data.path;
         setProject(data.project);
         setProjectPath(data.path);
         if (data.mediaVersions) setMediaVersions(data.mediaVersions);
@@ -348,10 +378,11 @@ export function useProjectSync() {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'project:external-update') {
+            const currentPath = projectPathRef.current;
             const sameFile =
-              !projectPath ||
+              !currentPath ||
               !msg.path ||
-              msg.path.toLowerCase() === projectPath.toLowerCase();
+              msg.path.toLowerCase() === currentPath.toLowerCase();
 
             const prevProject = sameFile ? projectRef.current : null;
             const { summary, changedIds } = computeAiDiff(prevProject, msg.project);
@@ -362,9 +393,11 @@ export function useProjectSync() {
               if (summary) {
                 lastAiBeforeRef.current = prevProject;
                 setAiDiff(summary);
+                scheduleAiDiffDismiss(6000);
               }
             }
             projectRef.current = msg.project;
+            projectPathRef.current = msg.path;
             setProject(msg.project);
             setProjectPath(msg.path);
             if (msg.mediaVersions) setMediaVersions(msg.mediaVersions);
@@ -376,7 +409,7 @@ export function useProjectSync() {
               window.setTimeout(() => setChangedClipIds(new Set()), 2500);
             }
             if (!summary) {
-              showToast('外部 JSON 已热更新');
+              showToast('已自动同步外部工程改动');
             }
           } else if (msg.type === 'media:updated') {
             if (msg.mediaVersions) setMediaVersions(msg.mediaVersions);
@@ -400,9 +433,10 @@ export function useProjectSync() {
     connect();
     return () => {
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      if (aiDiffTimerRef.current) window.clearTimeout(aiDiffTimerRef.current);
       ws?.close();
     };
-  }, [showToast, projectPath]);
+  }, [showToast, scheduleAiDiffDismiss]);
 
   return {
     project,
@@ -424,6 +458,8 @@ export function useProjectSync() {
     redo,
     revertLastAiEdit,
     dismissAiDiff,
+    pauseAiDiffDismiss,
+    resumeAiDiffDismiss: scheduleAiDiffDismiss,
     openProjectFile,
     exportMp4,
     exportCapCut,

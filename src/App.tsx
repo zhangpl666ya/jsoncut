@@ -51,6 +51,8 @@ export default function App() {
     redo,
     revertLastAiEdit,
     dismissAiDiff,
+    pauseAiDiffDismiss,
+    resumeAiDiffDismiss,
     openProjectFile,
     exportMp4,
     exportCapCut,
@@ -684,10 +686,10 @@ export default function App() {
 
   if (!project) {
     return (
-      <div className="h-screen w-screen bg-[#FAFAFA] flex items-center justify-center">
+      <div className="h-screen w-screen bg-[#F5F6F8] flex items-center justify-center">
         <div className="text-center space-y-2">
           <div className="w-6 h-6 border-2 border-gray-300 border-t-gray-900 rounded-full animate-spin mx-auto" />
-          <div className="text-xs text-gray-500">正在连接本地 JsonCut 服务...</div>
+          <div className="text-xs text-gray-600">正在连接本地 JsonCut 服务...</div>
         </div>
       </div>
     );
@@ -695,7 +697,7 @@ export default function App() {
 
   return (
     <div
-      className="h-screen w-screen flex flex-col bg-[#FAFAFA] overflow-hidden relative"
+      className="h-screen w-screen flex flex-col bg-[#F5F6F8] overflow-hidden relative"
       onDragOver={(e) => {
         if (window.chrome?.webview) e.preventDefault();
       }}
@@ -858,23 +860,35 @@ export default function App() {
         }}
       />
 
-      {/* Floating AI Live Diff Card with One-Click Revert */}
+      {/* Lightweight Auto-Applied Live-Sync Notice (changes already live; one-click undo + auto-dismiss) */}
       {aiDiff && (
-        <div className="fixed top-15 right-80 z-40 w-80 bg-white/96 backdrop-blur-md rounded-2xl border border-blue-200/90 shadow-[0_14px_38px_rgba(37,99,235,0.12)] p-3.5 space-y-2.5 select-none">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
-              <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-              <span>外部 AI 已更新工程</span>
+        <div
+          role="status"
+          aria-live="polite"
+          onMouseEnter={pauseAiDiffDismiss}
+          onMouseLeave={() => resumeAiDiffDismiss(4000)}
+          className="fixed top-15 right-80 z-40 w-84 bg-white/98 backdrop-blur-md rounded-xl border border-gray-200 shadow-[0_10px_30px_rgba(15,23,42,0.10)] p-3.5 space-y-2.5 select-none"
+        >
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
+                <Sparkles className="w-3.5 h-3.5 text-blue-600 shrink-0" />
+                <span>已自动同步外部工程改动</span>
+              </div>
+              <div className="text-xs text-gray-600 mt-0.5">
+                预览、时间轴与批注已实时生效
+              </div>
             </div>
             <button
               onClick={dismissAiDiff}
-              className="p-1 rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-100 cursor-pointer"
+              aria-label="关闭同步提示"
+              className="p-1 rounded-md text-gray-600 hover:text-gray-900 hover:bg-gray-100 cursor-pointer shrink-0"
             >
               <X className="w-3.5 h-3.5" />
             </button>
           </div>
 
-          <div className="space-y-1 text-[11px] text-gray-600 max-h-32 overflow-y-auto">
+          <div className="space-y-1 text-xs text-gray-700 max-h-32 overflow-y-auto">
             {aiDiff.addedClips.length > 0 && (
               <div className="text-emerald-700">
                 + 新增 {aiDiff.addedClips.length} 个片段：{aiDiff.addedClips.slice(0, 3).join('、')}
@@ -882,36 +896,37 @@ export default function App() {
             )}
             {aiDiff.modifiedClips.slice(0, 4).map((m) => (
               <div key={m.id} className="truncate">
-                ~ 修改 <span className="font-medium text-gray-800">{m.name}</span>（
+                ~ 修改 <span className="font-medium text-gray-900">{m.name}</span>（
                 {m.fields.join('、')}）
               </div>
             ))}
             {aiDiff.modifiedClips.length > 4 && (
-              <div className="text-gray-400">… 另有 {aiDiff.modifiedClips.length - 4} 个片段变动</div>
+              <div className="text-gray-600">… 另有 {aiDiff.modifiedClips.length - 4} 个片段变动</div>
             )}
             {aiDiff.removedClips.length > 0 && (
               <div className="text-red-600">
                 − 删除 {aiDiff.removedClips.length} 个片段：{aiDiff.removedClips.slice(0, 3).join('、')}
               </div>
             )}
+            {aiDiff.addedNotes > 0 && (
+              <div className="text-blue-700">+ 新增 {aiDiff.addedNotes} 条批注</div>
+            )}
+            {(aiDiff.updatedNotes ?? 0) > 0 && (
+              <div className="text-gray-700">~ 更新 {aiDiff.updatedNotes} 条批注</div>
+            )}
             {aiDiff.resolvedNotes > 0 && (
-              <div className="text-blue-600">✓ 已标记解决 {aiDiff.resolvedNotes} 条批注</div>
+              <div className="text-emerald-700">✓ 已标记解决 {aiDiff.resolvedNotes} 条批注</div>
             )}
           </div>
 
-          <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-gray-100">
+          <div className="flex items-center justify-between gap-2 pt-2 border-t border-gray-200">
+            <span className="text-xs text-gray-600">按 Ctrl+Z 也可随时撤销</span>
             <button
               onClick={revertLastAiEdit}
-              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-gray-200 bg-white hover:bg-red-50 hover:border-red-200 hover:text-red-600 text-[11px] font-medium text-gray-700 transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 h-8 px-3 rounded-lg border border-gray-300 bg-white hover:bg-red-50 hover:border-red-300 hover:text-red-700 text-xs font-medium text-gray-700 transition-colors cursor-pointer"
             >
-              <Undo2 className="w-3 h-3" />
-              <span>一键撤销 AI 改动</span>
-            </button>
-            <button
-              onClick={dismissAiDiff}
-              className="px-2.5 py-1 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-[11px] font-medium cursor-pointer"
-            >
-              保留
+              <Undo2 className="w-3.5 h-3.5" />
+              <span>撤销此次同步</span>
             </button>
           </div>
         </div>

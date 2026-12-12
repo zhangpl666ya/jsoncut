@@ -129,7 +129,7 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
         </div>
 
         {/* Controls Bar */}
-        <div className="px-5 py-3 bg-[#FAFAFA] border-b border-gray-100 flex flex-wrap items-center justify-between gap-3">
+        <div className="px-5 py-3 bg-[#F8FAFC] border-b border-gray-200 flex flex-wrap items-center justify-between gap-3">
           <div className="inline-flex bg-gray-200/70 p-0.5 rounded-lg text-xs font-medium">
             {(['编曲', '听音'] as const).map((k) => {
               const count = items.filter((i) => i.kind === k && i.exists).length;
@@ -269,7 +269,7 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
         </div>
 
         {/* Footer: Direct Local Path Import */}
-        <div className="px-4 py-3 border-t border-gray-100 bg-[#FAFAFA] flex items-center gap-2">
+        <div className="px-4 py-3 border-t border-gray-200 bg-[#F8FAFC] flex items-center gap-2">
           <input
             value={manualPath}
             onChange={(e) => setManualPath(e.target.value)}

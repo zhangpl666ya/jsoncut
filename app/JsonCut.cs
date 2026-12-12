@@ -100,12 +100,12 @@ class JsonCutWindow : Form {
         splash.Dock = DockStyle.Fill;
         splash.TextAlign = ContentAlignment.MiddleCenter;
         splash.Font = new Font("Microsoft YaHei UI", 11);
-        splash.ForeColor = Color.FromArgb(0x6B, 0x72, 0x80);
-        splash.BackColor = Color.FromArgb(0xFA, 0xFA, 0xFA);
+        splash.ForeColor = Color.FromArgb(0x52, 0x5B, 0x66);
+        splash.BackColor = Color.FromArgb(0xF5, 0xF6, 0xF8);
         splash.Text = "正在启动 JsonCut...";
 
         web.Dock = DockStyle.Fill;
-        web.DefaultBackgroundColor = Color.FromArgb(0xFA, 0xFA, 0xFA);
+        web.DefaultBackgroundColor = Color.FromArgb(0xF5, 0xF6, 0xF8);
         web.Visible = false;
 
         Controls.Add(splash);

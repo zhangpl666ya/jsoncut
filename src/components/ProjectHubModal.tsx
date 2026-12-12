@@ -129,7 +129,7 @@ export function ProjectHubModal({
         </div>
 
         {/* New Blank Project Creator */}
-        <div className="px-5 py-4 bg-[#FAFAFA] border-b border-gray-100 space-y-3">
+        <div className="px-5 py-4 bg-[#F8FAFC] border-b border-gray-200 space-y-3">
           <div className="flex items-center gap-2">
             <input
               value={title}

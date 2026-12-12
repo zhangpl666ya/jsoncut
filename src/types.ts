@@ -105,6 +105,7 @@ export interface AiDiffSummary {
   modifiedClips: Array<{ id: string; name: string; fields: string[] }>;
   resolvedNotes: number;
   addedNotes: number;
+  updatedNotes?: number;
 }
 
 export interface TimelineMarker {
