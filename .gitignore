@@ -1,0 +1,24 @@
+# deps / build output
+node_modules/
+dist/
+dist-server/
+# python / OS / logs
+__pycache__/
+*.pyc
+Thumbs.db
+Desktop.ini
+.DS_Store
+*.log
+bin/
+obj/
+# heavy media (rebuildable / user assets; project.json etc. stay tracked)
+*.wav
+*.mp4
+*.mov
+*.mp3
+*.flac
+*.ckpt
+projects/*/captures/
+projects/*/exports/
+demo/exports/
+.env

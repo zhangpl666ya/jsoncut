@@ -1,0 +1,1434 @@
+import { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  AudioLines,
+  Eye,
+  EyeOff,
+  Film,
+  Maximize2,
+  MessageSquare,
+  Music,
+  Plus,
+  Rows3,
+  Scissors,
+  Trash2,
+  Type,
+  Volume2,
+  VolumeX,
+  ZoomIn,
+  ZoomOut,
+} from 'lucide-react';
+import type { Annotation, Clip, ProjectData, TimelineMarker, Track } from '../types.ts';
+
+interface TimelineProps {
+  project: ProjectData;
+  mediaVersions: Record<string, number>;
+  autoScores: Record<string, string>;
+  sheetMarkers: Record<string, TimelineMarker[]>;
+  soloTrackIds: Set<string>;
+  currentTime: number;
+  totalDuration: number;
+  selectedClipIds: Set<string>;
+  changedClipIds: Set<string>;
+  onSeek: (time: number) => void;
+  onSelectClips: (ids: Set<string>) => void;
+  onUpdateClip: (
+    clipId: string,
+    updater: (clip: Clip) => Clip,
+    options?: { recordHistory?: boolean }
+  ) => void;
+  onMoveClipToTrack: (
+    clipId: string,
+    targetTrackId: string,
+    nextStart: number,
+    options?: { recordHistory?: boolean }
+  ) => void;
+  onBatchMoveClips: (
+    updates: Record<string, number>,
+    options?: { recordHistory?: boolean }
+  ) => void;
+  onRollSeam: (
+    leftClipId: string,
+    rightClipId: string,
+    nextSeamTime: number,
+    options?: { recordHistory?: boolean }
+  ) => void;
+  onSplitClip: () => void;
+  onAddSubtitle: () => void;
+  onAddTrack: (type: Track['type']) => void;
+  onDeleteTrack: (trackId: string) => void;
+  onToggleTrackFlag: (trackId: string, flag: 'muted' | 'hidden') => void;
+  onToggleTrackSolo: (trackId: string) => void;
+  onMarkersChange?: (markers: TimelineMarker[]) => void;
+  onSelectAnnotation: (note: Annotation) => void;
+  onOpenJsonSound: () => void;
+}
+
+const TRACK_HEADER_W = 156;
+const SNAP_THRESHOLD_PX = 8;
+const TRACK_ORDER: Record<Track['type'], number> = { video: 0, text: 1, audio: 2 };
+
+interface WaveformData {
+  peaks: number[];
+  duration: number;
+}
+
+interface ThumbData {
+  frames: string[];
+  duration: number;
+}
+
+const waveformMemoryCache = new Map<string, WaveformData>();
+const waveformInflight = new Map<string, Promise<WaveformData | null>>();
+
+function fetchWaveform(src: string, version: number): Promise<WaveformData | null> {
+  const key = `${src}@${version}`;
+  const cached = waveformMemoryCache.get(key);
+  if (cached) return Promise.resolve(cached);
+  const existing = waveformInflight.get(key);
+  if (existing) return existing;
+
+  const promise = fetch(`/api/waveform?src=${encodeURIComponent(src)}&buckets=480&v=${version}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (data?.peaks) {
+        waveformMemoryCache.set(key, data);
+        return data as WaveformData;
+      }
+      return null;
+    })
+    .catch(() => null)
+    .finally(() => waveformInflight.delete(key));
+
+  waveformInflight.set(key, promise);
+  return promise;
+}
+
+const thumbMemoryCache = new Map<string, ThumbData>();
+const thumbInflight = new Map<string, Promise<ThumbData | null>>();
+
+function fetchThumbnails(src: string, version: number): Promise<ThumbData | null> {
+  const key = `${src}@${version}`;
+  const cached = thumbMemoryCache.get(key);
+  if (cached) return Promise.resolve(cached);
+  const existing = thumbInflight.get(key);
+  if (existing) return existing;
+
+  const promise = fetch(`/api/thumbnails?src=${encodeURIComponent(src)}&count=10&v=${version}`)
+    .then((r) => (r.ok ? r.json() : null))
+    .then((data) => {
+      if (data?.frames) {
+        thumbMemoryCache.set(key, data);
+        return data as ThumbData;
+      }
+      return null;
+    })
+    .catch(() => null)
+    .finally(() => thumbInflight.delete(key));
+
+  thumbInflight.set(key, promise);
+  return promise;
+}
+
+const sheetMemoryCache = new Map<string, TimelineMarker[]>();
+const sheetInflight = new Map<string, Promise<TimelineMarker[]>>();
+
+function fetchSheetMarkers(src: string, version: number): Promise<TimelineMarker[]> {
+  const key = `${src}@${version}`;
+  const cached = sheetMemoryCache.get(key);
+  if (cached) return Promise.resolve(cached);
+  const existing = sheetInflight.get(key);
+  if (existing) return existing;
+
+  const promise = fetch(`/api/jsonsound/sheet?src=${encodeURIComponent(src)}&v=${version}`)
+    .then((r) => (r.ok ? r.json() : { markers: [] }))
+    .then((data) => {
+      const list: TimelineMarker[] = Array.isArray(data?.markers) ? data.markers : [];
+      sheetMemoryCache.set(key, list);
+      return list;
+    })
+    .catch(() => [])
+    .finally(() => sheetInflight.delete(key));
+
+  sheetInflight.set(key, promise);
+  return promise;
+}
+
+function VideoFilmstrip({
+  src,
+  version,
+  assetType,
+  trimStart,
+  duration,
+  assetDuration,
+  width,
+}: {
+  src: string;
+  version: number;
+  assetType: 'video' | 'image' | 'audio';
+  trimStart: number;
+  duration: number;
+  assetDuration?: number;
+  width: number;
+}) {
+  const cacheKey = `${src}@${version}`;
+  const [data, setData] = useState<ThumbData | null>(() =>
+    assetType === 'video' ? thumbMemoryCache.get(cacheKey) || null : null
+  );
+
+  useEffect(() => {
+    if (assetType !== 'video') return;
+    let active = true;
+    if (!thumbMemoryCache.has(cacheKey)) {
+      fetchThumbnails(src, version).then((d) => {
+        if (active && d) setData(d);
+      });
+    } else {
+      setData(thumbMemoryCache.get(cacheKey) || null);
+    }
+    return () => {
+      active = false;
+    };
+  }, [src, version, cacheKey, assetType]);
+
+  const tileCount = Math.max(1, Math.min(14, Math.ceil(width / 64)));
+
+  if (assetType === 'image') {
+    const imgUrl = `/api/media?src=${encodeURIComponent(src)}&v=${version}`;
+    return (
+      <div className="absolute inset-0 left-1 flex overflow-hidden opacity-45 pointer-events-none">
+        {Array.from({ length: tileCount }).map((_, idx) => (
+          <img
+            key={idx}
+            src={imgUrl}
+            alt=""
+            className="h-full flex-1 object-cover min-w-0 border-r border-white/40 last:border-r-0"
+          />
+        ))}
+      </div>
+    );
+  }
+
+  if (!data || data.frames.length === 0) return null;
+
+  const totalDur = data.duration || assetDuration || duration || 1;
+  const startFrac = Math.max(0, Math.min(0.99, trimStart / totalDur));
+  const endFrac = Math.max(startFrac + 0.01, Math.min(1, (trimStart + duration) / totalDur));
+
+  const pickedFrames: string[] = [];
+  for (let i = 0; i < tileCount; i++) {
+    const f = startFrac + ((i + 0.5) / tileCount) * (endFrac - startFrac);
+    const frameIdx = Math.min(data.frames.length - 1, Math.max(0, Math.floor(f * data.frames.length)));
+    pickedFrames.push(data.frames[frameIdx]);
+  }
+
+  return (
+    <div className="absolute inset-0 left-1 flex overflow-hidden opacity-55 pointer-events-none">
+      {pickedFrames.map((frame, idx) => (
+        <img
+          key={idx}
+          src={frame}
+          alt=""
+          className="h-full flex-1 object-cover min-w-0 border-r border-white/30 last:border-r-0"
+        />
+      ))}
+    </div>
+  );
+}
+
+/**
+ * Crisp single-path SVG waveform: stays razor-sharp at any zoom level and never stretches into fat bars.
+ */
+function RealWaveform({
+  src,
+  version,
+  trimStart,
+  duration,
+  assetDuration,
+  width,
+  compact,
+}: {
+  src: string;
+  version: number;
+  trimStart: number;
+  duration: number;
+  assetDuration?: number;
+  width: number;
+  compact: boolean;
+}) {
+  const cacheKey = `${src}@${version}`;
+  const [wf, setWf] = useState<WaveformData | null>(() => waveformMemoryCache.get(cacheKey) || null);
+
+  useEffect(() => {
+    let active = true;
+    if (!waveformMemoryCache.has(cacheKey)) {
+      fetchWaveform(src, version).then((data) => {
+        if (active && data) setWf(data);
+      });
+    } else {
+      setWf(waveformMemoryCache.get(cacheKey) || null);
+    }
+    return () => {
+      active = false;
+    };
+  }, [src, version, cacheKey]);
+
+  const height = compact ? 10 : 18;
+  const innerWidth = Math.max(12, Math.round(width - 14));
+
+  const pathD = useMemo(() => {
+    const stepPx = Math.max(3.5, innerWidth / 1200);
+    const count = Math.max(4, Math.floor(innerWidth / stepPx));
+    const totalDur = wf?.duration || assetDuration || duration || 1;
+    const startFrac = Math.max(0, Math.min(1, trimStart / totalDur));
+    const endFrac = Math.max(startFrac + 0.001, Math.min(1, (trimStart + duration) / totalDur));
+
+    const parts: string[] = [];
+    if (!wf || wf.peaks.length === 0) {
+      for (let i = 0; i < count; i++) {
+        const x = (i * stepPx + 1).toFixed(1);
+        const h = Math.max(2, height * 0.25);
+        parts.push(`M${x} ${height}V${(height - h).toFixed(1)}`);
+      }
+      return parts.join(' ');
+    }
+
+    const len = wf.peaks.length;
+    for (let i = 0; i < count; i++) {
+      const f0 = startFrac + (i / count) * (endFrac - startFrac);
+      const f1 = startFrac + ((i + 1) / count) * (endFrac - startFrac);
+      const a = Math.min(len - 1, Math.floor(f0 * len));
+      const b = Math.min(len, Math.max(a + 1, Math.ceil(f1 * len)));
+      let peak = 0;
+      for (let j = a; j < b; j++) {
+        if (wf.peaks[j] > peak) peak = wf.peaks[j];
+      }
+      const x = (i * stepPx + 1).toFixed(1);
+      const barH = Math.max(2, peak * height);
+      parts.push(`M${x} ${height}V${(height - barH).toFixed(1)}`);
+    }
+    return parts.join(' ');
+  }, [wf, trimStart, duration, assetDuration, innerWidth, height]);
+
+  return (
+    <svg
+      width={innerWidth}
+      height={height}
+      viewBox={`0 0 ${innerWidth} ${height}`}
+      className="absolute left-2 bottom-1 opacity-45 pointer-events-none"
+    >
+      <path d={pathD} stroke="#059669" strokeWidth={1.6} strokeLinecap="round" fill="none" />
+    </svg>
+  );
+}
+
+function resolveNonOverlappingStart(
+  track: Track,
+  excludeClipId: string,
+  desiredStart: number,
+  duration: number
+): number {
+  const others = track.clips
+    .filter((c) => c.id !== excludeClipId)
+    .sort((a, b) => a.start - b.start);
+
+  const clamped = Math.max(0, Number(desiredStart.toFixed(2)));
+  const end = clamped + duration;
+
+  const overlaps = (s: number) =>
+    others.some((o) => s < o.start + o.duration - 0.01 && s + duration > o.start + 0.01);
+
+  if (!overlaps(clamped)) return clamped;
+
+  const candidates: number[] = [];
+  for (const o of others) {
+    if (clamped < o.start + o.duration && end > o.start) {
+      const before = Number((o.start - duration).toFixed(2));
+      const after = Number((o.start + o.duration).toFixed(2));
+      if (before >= 0 && !overlaps(before)) candidates.push(before);
+      if (!overlaps(after)) candidates.push(after);
+    }
+  }
+  if (candidates.length > 0) {
+    candidates.sort((a, b) => Math.abs(a - clamped) - Math.abs(b - clamped));
+    return candidates[0];
+  }
+  const maxEnd = others.reduce((m, o) => Math.max(m, o.start + o.duration), 0);
+  return Number(maxEnd.toFixed(2));
+}
+
+export function Timeline({
+  project,
+  mediaVersions,
+  autoScores,
+  sheetMarkers,
+  soloTrackIds,
+  currentTime,
+  totalDuration,
+  selectedClipIds,
+  changedClipIds,
+  onSeek,
+  onSelectClips,
+  onUpdateClip,
+  onMoveClipToTrack,
+  onBatchMoveClips,
+  onRollSeam,
+  onSplitClip,
+  onAddSubtitle,
+  onAddTrack,
+  onDeleteTrack,
+  onToggleTrackFlag,
+  onToggleTrackSolo,
+  onMarkersChange,
+  onSelectAnnotation,
+  onOpenJsonSound,
+}: TimelineProps) {
+  const [pxPerSec, setPxPerSec] = useState(96);
+  const [hoverTime, setHoverTime] = useState<number | null>(null);
+  const [panelHeight, setPanelHeight] = useState(276);
+  const [compact, setCompact] = useState(false);
+  const [snapLine, setSnapLine] = useState<{
+    time: number;
+    kind: 'clip' | 'beat';
+    label?: string;
+  } | null>(null);
+  const [hoverTrackId, setHoverTrackId] = useState<string | null>(null);
+  const [addTrackMenuOpen, setAddTrackMenuOpen] = useState(false);
+  const [sheetTickVersion, setSheetTickVersion] = useState(0);
+  const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+
+  const scrollRef = useRef<HTMLDivElement>(null);
+  const tracksContainerRef = useRef<HTMLDivElement>(null);
+  const laneRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
+  const orderedTracks = useMemo(() => {
+    return [...project.tracks].sort((a, b) => TRACK_ORDER[a.type] - TRACK_ORDER[b.type]);
+  }, [project.tracks]);
+
+  const tracksRef = useRef<Track[]>(orderedTracks);
+  tracksRef.current = orderedTracks;
+
+  const startResizeTimeline = (e: React.PointerEvent) => {
+    e.preventDefault();
+    const startY = e.clientY;
+    const origH = panelHeight;
+    const maxH = Math.max(320, Math.round(window.innerHeight * 0.65));
+
+    const onMove = (ev: PointerEvent) => {
+      const next = Math.max(176, Math.min(maxH, Math.round(origH + (startY - ev.clientY))));
+      setPanelHeight(next);
+    };
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  useEffect(() => {
+    const sheetPaths = new Set<string>();
+    for (const [assetId, asset] of Object.entries(project.assets)) {
+      const linked = asset.sheetSrc || asset.scoreSrc || autoScores[assetId];
+      if (linked) sheetPaths.add(linked);
+    }
+    let cancelled = false;
+    for (const s of sheetPaths) {
+      const ver = mediaVersions[s] || 0;
+      const key = `${s}@${ver}`;
+      if (sheetMarkers[s]) {
+        sheetMemoryCache.set(key, sheetMarkers[s]);
+        continue;
+      }
+      if (!sheetMemoryCache.has(key)) {
+        fetchSheetMarkers(s, ver).then(() => {
+          if (!cancelled) setSheetTickVersion((v) => v + 1);
+        });
+      }
+    }
+    return () => {
+      cancelled = true;
+    };
+  }, [project.assets, autoScores, mediaVersions, sheetMarkers]);
+
+  const liveMarkers = useMemo(() => {
+    const list: TimelineMarker[] = [];
+    if (project.markers?.length) {
+      list.push(...project.markers);
+    }
+    for (const track of orderedTracks) {
+      if (track.hidden || track.muted) continue;
+      for (const clip of track.clips) {
+        if (!clip.assetId) continue;
+        const asset = project.assets[clip.assetId];
+        const linkedSheet = asset?.sheetSrc || asset?.scoreSrc || autoScores[clip.assetId];
+        if (!linkedSheet) continue;
+        const ver = mediaVersions[linkedSheet] || 0;
+        const raw = sheetMarkers[linkedSheet] || sheetMemoryCache.get(`${linkedSheet}@${ver}`);
+        if (!raw) continue;
+        const trim = clip.trimStart ?? 0;
+        const clipEndInSrc = trim + clip.duration;
+        for (const m of raw) {
+          if (m.time >= trim - 0.01 && m.time <= clipEndInSrc + 0.01) {
+            list.push({
+              ...m,
+              time: Number((clip.start + (m.time - trim)).toFixed(2)),
+            });
+          }
+        }
+      }
+    }
+    return list.slice(0, 320);
+  }, [orderedTracks, project.assets, project.markers, autoScores, mediaVersions, sheetMarkers, sheetTickVersion]);
+
+  useEffect(() => {
+    onMarkersChange?.(liveMarkers);
+  }, [liveMarkers, onMarkersChange]);
+
+  const timelineSeconds = Math.max(totalDuration + 4, 12);
+  const timelineWidth = Math.round(timelineSeconds * pxPerSec);
+
+  const fitToView = () => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const avail = Math.max(300, scroller.clientWidth - TRACK_HEADER_W - 60);
+    const nextPx = Math.max(8, Math.min(240, Math.floor(avail / Math.max(totalDuration + 1, 4))));
+    setPxPerSec(nextPx);
+    scroller.scrollLeft = 0;
+  };
+
+  const canSplit = useMemo(() => {
+    for (const t of orderedTracks) {
+      for (const c of t.clips) {
+        if (selectedClipIds.size > 0 && !selectedClipIds.has(c.id)) continue;
+        if (currentTime > c.start + 0.15 && currentTime < c.start + c.duration - 0.15) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }, [orderedTracks, selectedClipIds, currentTime]);
+
+  interface SnapTarget {
+    time: number;
+    kind: 'clip' | 'beat';
+    priority: number;
+    label?: string;
+  }
+
+  const getSnapTargets = (excludeIds: Set<string>): SnapTarget[] => {
+    const targets: SnapTarget[] = [
+      { time: 0, kind: 'clip', priority: 2 },
+      { time: currentTime, kind: 'clip', priority: 2 },
+    ];
+    for (const t of tracksRef.current) {
+      for (const c of t.clips) {
+        if (excludeIds.has(c.id)) continue;
+        targets.push(
+          { time: c.start, kind: 'clip', priority: 2 },
+          { time: c.start + c.duration, kind: 'clip', priority: 2 }
+        );
+      }
+    }
+    for (const m of liveMarkers) {
+      const priority = m.kind === 'section' ? 3 : m.kind === 'downbeat' || m.kind === 'hit' ? 2.5 : 1;
+      targets.push({ time: m.time, kind: 'beat', priority, label: m.label });
+    }
+    return targets;
+  };
+
+  const applySnap = (rawTime: number, excludeIds: Set<string>, bypass = false): number => {
+    if (bypass) {
+      setSnapLine(null);
+      return Math.max(0, Number(rawTime.toFixed(2)));
+    }
+    const thresholdSec = SNAP_THRESHOLD_PX / pxPerSec;
+    const targets = getSnapTargets(excludeIds);
+    let bestTarget: SnapTarget | null = null;
+    let bestScore = Infinity;
+
+    for (const target of targets) {
+      const d = Math.abs(target.time - rawTime);
+      const effectiveLimit = target.priority >= 2.5 ? thresholdSec * 1.25 : thresholdSec;
+      if (d < effectiveLimit) {
+        // Favor higher-priority downbeats/sections when two targets are equally close
+        const score = d - target.priority * 0.002;
+        if (score < bestScore) {
+          bestScore = score;
+          bestTarget = target;
+        }
+      }
+    }
+
+    if (bestTarget) {
+      setSnapLine({ time: bestTarget.time, kind: bestTarget.kind, label: bestTarget.label });
+      return Math.max(0, Number(bestTarget.time.toFixed(2)));
+    }
+    setSnapLine(null);
+    return Math.max(0, Number(rawTime.toFixed(2)));
+  };
+
+  const seekFromClientX = (clientX: number) => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const rect = scroller.getBoundingClientRect();
+    const x = clientX - rect.left + scroller.scrollLeft - TRACK_HEADER_W;
+    const t = Math.max(0, Math.min(timelineSeconds, x / pxPerSec));
+    onSeek(Number(t.toFixed(2)));
+  };
+
+  const startPlayheadScrub = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    seekFromClientX(e.clientX);
+    const onMove = (ev: PointerEvent) => seekFromClientX(ev.clientX);
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const handleRulerPointerDown = (e: React.PointerEvent) => {
+    startPlayheadScrub(e);
+  };
+
+  // Click/drag anywhere on empty track space = immediate effortless playhead scrub!
+  // Hold Shift + drag on empty lane to marquee multi-select clips.
+  const handleLaneMarqueeDown = (e: React.PointerEvent) => {
+    if (e.button !== 0) return;
+    if (!e.shiftKey) {
+      onSelectClips(new Set());
+      startPlayheadScrub(e);
+      return;
+    }
+    const container = tracksContainerRef.current;
+    if (!container) return;
+
+    const startClientX = e.clientX;
+    const startClientY = e.clientY;
+    const baseRect = container.getBoundingClientRect();
+    const startX = startClientX - baseRect.left;
+    const startY = startClientY - baseRect.top;
+    let dragged = false;
+
+    const onMove = (ev: PointerEvent) => {
+      const curX = ev.clientX - baseRect.left;
+      const curY = ev.clientY - baseRect.top;
+      if (!dragged && Math.hypot(curX - startX, curY - startY) < 5) return;
+      dragged = true;
+
+      const x = Math.min(startX, curX);
+      const y = Math.min(startY, curY);
+      const w = Math.abs(curX - startX);
+      const h = Math.abs(curY - startY);
+      setMarquee({ x, y, w, h });
+
+      const selLeft = Math.min(startClientX, ev.clientX);
+      const selRight = Math.max(startClientX, ev.clientX);
+      const selTop = Math.min(startClientY, ev.clientY);
+      const selBottom = Math.max(startClientY, ev.clientY);
+
+      const hit = new Set<string>();
+      for (const track of tracksRef.current) {
+        const laneEl = laneRefs.current.get(track.id);
+        if (!laneEl) continue;
+        const lr = laneEl.getBoundingClientRect();
+        if (lr.bottom < selTop || lr.top > selBottom) continue;
+        for (const clip of track.clips) {
+          const clipLeft = lr.left + clip.start * pxPerSec;
+          const clipRight = clipLeft + Math.max(26, clip.duration * pxPerSec);
+          if (clipRight >= selLeft && clipLeft <= selRight) {
+            hit.add(clip.id);
+          }
+        }
+      }
+      onSelectClips(hit);
+    };
+
+    const onUp = () => {
+      if (!dragged) {
+        onSelectClips(new Set());
+      }
+      setMarquee(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const findTrackUnderPointer = (clientY: number, requiredType: Track['type']): Track | null => {
+    for (const t of tracksRef.current) {
+      if (t.type !== requiredType) continue;
+      const el = laneRefs.current.get(t.id);
+      if (!el) continue;
+      const rect = el.getBoundingClientRect();
+      if (clientY >= rect.top && clientY <= rect.bottom) {
+        return t;
+      }
+    }
+    return null;
+  };
+
+  const startClipDrag = (
+    e: React.PointerEvent,
+    track: Track,
+    clip: Clip,
+    mode: 'move' | 'trim-left' | 'trim-right'
+  ) => {
+    e.stopPropagation();
+
+    // Multi-select toggle with Ctrl/Cmd/Shift
+    let activeSelection = new Set(selectedClipIds);
+    if (mode === 'move' && (e.ctrlKey || e.metaKey || e.shiftKey)) {
+      if (activeSelection.has(clip.id)) activeSelection.delete(clip.id);
+      else activeSelection.add(clip.id);
+      onSelectClips(activeSelection);
+      return;
+    }
+
+    if (!activeSelection.has(clip.id) || mode !== 'move') {
+      activeSelection = new Set([clip.id]);
+      onSelectClips(activeSelection);
+    }
+
+    const startClientX = e.clientX;
+    const origStart = clip.start;
+    const origDur = clip.duration;
+    const origEnd = Number((origStart + origDur).toFixed(2));
+    const origTrimStart = clip.trimStart ?? 0;
+    let currentTrackId = track.id;
+    let recorded = false;
+
+    // Multi-clip batch drag snapshot
+    const isMultiMove = mode === 'move' && activeSelection.size > 1;
+    const batchOrigins = new Map<string, number>();
+    let minOrigStart = Infinity;
+    if (isMultiMove) {
+      for (const t of tracksRef.current) {
+        for (const c of t.clips) {
+          if (activeSelection.has(c.id)) {
+            batchOrigins.set(c.id, c.start);
+            if (c.start < minOrigStart) minOrigStart = c.start;
+          }
+        }
+      }
+    }
+
+    const otherClipsOnTrack = track.clips.filter((c) => c.id !== clip.id);
+    const leftLimit = otherClipsOnTrack.reduce((maxEnd, c) => {
+      const cEnd = Number((c.start + c.duration).toFixed(2));
+      return cEnd <= origStart + 0.02 ? Math.max(maxEnd, cEnd) : maxEnd;
+    }, 0);
+    const rightLimit = otherClipsOnTrack.reduce((minStart, c) => {
+      return c.start >= origEnd - 0.02 ? Math.min(minStart, c.start) : minStart;
+    }, Infinity);
+
+    const onMove = (ev: PointerEvent) => {
+      const dxSec = (ev.clientX - startClientX) / pxPerSec;
+      const shouldRecord = !recorded;
+      recorded = true;
+
+      if (isMultiMove) {
+        const clampedDx = Math.max(-minOrigStart, dxSec);
+        const snappedLead = applySnap(Math.max(0, origStart + clampedDx), activeSelection, ev.altKey);
+        const effectiveDx = snappedLead - origStart;
+        const updates: Record<string, number> = {};
+        for (const [id, s] of batchOrigins.entries()) {
+          updates[id] = Math.max(0, Number((s + effectiveDx).toFixed(2)));
+        }
+        onBatchMoveClips(updates, { recordHistory: shouldRecord });
+        return;
+      }
+
+      const excludeSingle = new Set([clip.id]);
+
+      if (mode === 'move') {
+        const snappedStart = applySnap(Math.max(0, origStart + dxSec), excludeSingle, ev.altKey);
+        const liveCurrentTrack =
+          tracksRef.current.find((t) => t.id === currentTrackId) || track;
+        const hoveredTrack = findTrackUnderPointer(ev.clientY, track.type) || liveCurrentTrack;
+        setHoverTrackId(hoveredTrack.id !== currentTrackId ? hoveredTrack.id : null);
+
+        const safeStart = resolveNonOverlappingStart(
+          hoveredTrack,
+          clip.id,
+          snappedStart,
+          origDur
+        );
+
+        if (hoveredTrack.id !== currentTrackId) {
+          currentTrackId = hoveredTrack.id;
+          onMoveClipToTrack(clip.id, hoveredTrack.id, safeStart, { recordHistory: shouldRecord });
+        } else {
+          onUpdateClip(clip.id, (c) => ({ ...c, start: safeStart }), {
+            recordHistory: shouldRecord,
+          });
+        }
+      } else if (mode === 'trim-left') {
+        const minAllowedStart = leftLimit;
+        const maxAllowedStart = Number((origEnd - 0.2).toFixed(2));
+        const rawStart = Math.max(minAllowedStart, Math.min(maxAllowedStart, origStart + dxSec));
+        const snappedStart = Math.max(
+          minAllowedStart,
+          Math.min(maxAllowedStart, applySnap(rawStart, excludeSingle, ev.altKey))
+        );
+        const actualDx = snappedStart - origStart;
+        const nextDur = Math.max(0.2, Number((origDur - actualDx).toFixed(2)));
+        const nextTrim = Math.max(0, Number((origTrimStart + actualDx).toFixed(2)));
+        onUpdateClip(
+          clip.id,
+          (c) => ({ ...c, start: snappedStart, duration: nextDur, trimStart: nextTrim }),
+          { recordHistory: shouldRecord }
+        );
+      } else if (mode === 'trim-right') {
+        const minAllowedEnd = Number((origStart + 0.2).toFixed(2));
+        const maxAllowedEnd = rightLimit;
+        const rawEnd = Math.max(minAllowedEnd, Math.min(maxAllowedEnd, origEnd + dxSec));
+        const snappedEnd = Math.max(
+          minAllowedEnd,
+          Math.min(maxAllowedEnd, applySnap(rawEnd, excludeSingle, ev.altKey))
+        );
+        const nextDur = Math.max(0.2, Number((snappedEnd - origStart).toFixed(2)));
+        onUpdateClip(clip.id, (c) => ({ ...c, duration: nextDur }), {
+          recordHistory: shouldRecord,
+        });
+      }
+    };
+
+    const onUp = () => {
+      setSnapLine(null);
+      setHoverTrackId(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  // Rolling Edit: slide the shared seam between two butt-joined clips simultaneously!
+  const startRollSeam = (e: React.PointerEvent, leftClip: Clip, rightClip: Clip) => {
+    e.stopPropagation();
+    const startClientX = e.clientX;
+    const origSeam = rightClip.start;
+    const minSeam = Math.max(
+      leftClip.start + 0.2,
+      rightClip.assetId !== undefined ? origSeam - (rightClip.trimStart ?? 0) : leftClip.start + 0.2
+    );
+    const maxSeam = Number((rightClip.start + rightClip.duration - 0.2).toFixed(2));
+    const excludeBoth = new Set([leftClip.id, rightClip.id]);
+    let recorded = false;
+
+    const onMove = (ev: PointerEvent) => {
+      const dxSec = (ev.clientX - startClientX) / pxPerSec;
+      const rawSeam = Math.max(minSeam, Math.min(maxSeam, origSeam + dxSec));
+      const snappedSeam = Math.max(
+        minSeam,
+        Math.min(maxSeam, applySnap(rawSeam, excludeBoth, ev.altKey))
+      );
+      const shouldRecord = !recorded;
+      recorded = true;
+      onRollSeam(leftClip.id, rightClip.id, Number(snappedSeam.toFixed(2)), {
+        recordHistory: shouldRecord,
+      });
+    };
+
+    const onUp = () => {
+      setSnapLine(null);
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
+
+  const tickStep =
+    pxPerSec >= 120 ? 0.5 : pxPerSec >= 55 ? 1 : pxPerSec >= 25 ? 2 : pxPerSec >= 12 ? 5 : 10;
+  const ticks: number[] = [];
+  for (let t = 0; t <= timelineSeconds; t = Number((t + tickStep).toFixed(2))) {
+    ticks.push(t);
+  }
+
+  const getTrackAccent = (type: Track['type']) => {
+    if (type === 'video') return { bar: 'bg-blue-600', icon: Film, iconColor: 'text-blue-600' };
+    if (type === 'text') return { bar: 'bg-amber-500', icon: Type, iconColor: 'text-amber-600' };
+    return { bar: 'bg-emerald-500', icon: Music, iconColor: 'text-emerald-600' };
+  };
+
+  const rowHeightClass = compact ? 'h-9' : 'h-14';
+
+  return (
+    <section
+      style={{ height: panelHeight }}
+      className="shrink-0 bg-white border-t border-gray-200/90 flex flex-col select-none relative"
+    >
+      {/* Vertical Resize Splitter */}
+      <div
+        onPointerDown={startResizeTimeline}
+        className="group absolute -top-1.5 left-0 right-0 h-3 cursor-ns-resize z-40 flex items-center justify-center"
+        title="上下拖动调节时间轴高度"
+      >
+        <div className="w-12 h-1 rounded-full bg-gray-300/0 group-hover:bg-blue-500/70 transition-colors" />
+      </div>
+
+      {/* Zen Minimalist Timeline Sub-toolbar */}
+      <div className="h-9 shrink-0 px-3 border-b border-gray-100 flex items-center justify-between text-xs text-gray-500">
+        <div className="flex items-center gap-1">
+          <button
+            onClick={onSplitClip}
+            disabled={!canSplit}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-gray-100 disabled:opacity-30 disabled:pointer-events-none text-[11px] font-medium text-gray-600 hover:text-gray-900 transition-colors cursor-pointer"
+            title="在播放头位置一刀切断 (快捷键 S)"
+          >
+            <Scissors className="w-3.5 h-3.5" />
+            <span>切断</span>
+          </button>
+
+          <button
+            onClick={onAddSubtitle}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-gray-100 text-[11px] font-medium text-gray-600 hover:text-gray-900 transition-colors cursor-pointer"
+            title="在当前播放头位置添加一条字幕"
+          >
+            <Type className="w-3.5 h-3.5 text-amber-600" />
+            <span>字幕</span>
+          </button>
+
+          <button
+            onClick={onOpenJsonSound}
+            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-blue-50 text-[11px] font-medium text-blue-600 transition-colors cursor-pointer"
+            title="从桌面 JsonSound 导入听音/编曲成品及卡点"
+          >
+            <AudioLines className="w-3.5 h-3.5" />
+            <span>JsonSound</span>
+          </button>
+
+          {/* Add Track Mini Menu */}
+          <div className="relative">
+            <button
+              onClick={() => setAddTrackMenuOpen((o) => !o)}
+              className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-gray-100 text-[11px] font-medium text-gray-500 hover:text-gray-900 transition-colors cursor-pointer"
+              title="新建轨道（视频 / 字幕 / 音频）"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>轨道</span>
+            </button>
+            {addTrackMenuOpen && (
+              <div
+                className="absolute left-0 bottom-8 z-50 w-32 bg-white rounded-lg border border-gray-200 shadow-lg py-1 text-xs"
+                onMouseLeave={() => setAddTrackMenuOpen(false)}
+              >
+                <button
+                  onClick={() => {
+                    onAddTrack('video');
+                    setAddTrackMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-gray-50 flex items-center gap-2 text-gray-700 cursor-pointer"
+                >
+                  <Film className="w-3.5 h-3.5 text-blue-600" />
+                  <span>视频轨</span>
+                </button>
+                <button
+                  onClick={() => {
+                    onAddTrack('text');
+                    setAddTrackMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-gray-50 flex items-center gap-2 text-gray-700 cursor-pointer"
+                >
+                  <Type className="w-3.5 h-3.5 text-amber-600" />
+                  <span>字幕轨</span>
+                </button>
+                <button
+                  onClick={() => {
+                    onAddTrack('audio');
+                    setAddTrackMenuOpen(false);
+                  }}
+                  className="w-full px-3 py-1.5 text-left hover:bg-gray-50 flex items-center gap-2 text-gray-700 cursor-pointer"
+                >
+                  <Music className="w-3.5 h-3.5 text-emerald-600" />
+                  <span>音频轨</span>
+                </button>
+              </div>
+            )}
+          </div>
+
+          {selectedClipIds.size > 1 && (
+            <span className="ml-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[11px] font-medium">
+              已选 {selectedClipIds.size} 个片段（可整体拖动或 Delete 删除）
+            </span>
+          )}
+        </div>
+
+        {/* Right Minimalist View Controls */}
+        <div className="flex items-center gap-1">
+          <button
+            onClick={() => setCompact((c) => !c)}
+            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+              compact
+                ? 'bg-gray-900 text-white'
+                : 'text-gray-400 hover:bg-gray-100 hover:text-gray-800'
+            }`}
+            title={compact ? '切换为标准轨道高度' : '切换为紧凑轨道高度'}
+          >
+            <Rows3 className="w-3.5 h-3.5" />
+          </button>
+
+          <button
+            onClick={fitToView}
+            className="p-1.5 rounded-md text-gray-400 hover:bg-gray-100 hover:text-gray-800 transition-colors cursor-pointer"
+            title="一键缩放适配全长"
+          >
+            <Maximize2 className="w-3.5 h-3.5" />
+          </button>
+
+          <div className="h-3 w-px bg-gray-200 mx-0.5" />
+
+          <button
+            onClick={() => setPxPerSec((z) => Math.max(8, Math.round(z * 0.75)))}
+            className="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-800 cursor-pointer"
+            title="缩小时间轴"
+          >
+            <ZoomOut className="w-3.5 h-3.5" />
+          </button>
+          <input
+            type="range"
+            min={8}
+            max={240}
+            value={pxPerSec}
+            onChange={(e) => setPxPerSec(Number(e.target.value))}
+            className="w-18 accent-gray-800 h-1 cursor-pointer"
+          />
+          <button
+            onClick={() => setPxPerSec((z) => Math.min(240, Math.round(z * 1.3)))}
+            className="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-800 cursor-pointer"
+            title="放大时间轴"
+          >
+            <ZoomIn className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* Scrollable Tracks Area */}
+      <div
+        ref={scrollRef}
+        className="flex-1 overflow-auto relative"
+        onWheel={(e) => {
+          if (e.ctrlKey || e.metaKey) {
+            e.preventDefault();
+            setPxPerSec((z) =>
+              Math.max(8, Math.min(240, Math.round(z * (e.deltaY < 0 ? 1.15 : 0.85))))
+            );
+          }
+        }}
+      >
+        <div
+          ref={tracksContainerRef}
+          className="relative min-h-full"
+          style={{ width: TRACK_HEADER_W + timelineWidth + 40 }}
+          onPointerMove={(e) => {
+            const scroller = scrollRef.current;
+            if (!scroller) return;
+            const rect = scroller.getBoundingClientRect();
+            const x = e.clientX - rect.left + scroller.scrollLeft - TRACK_HEADER_W;
+            if (x >= 0 && x <= timelineWidth) {
+              setHoverTime(Math.max(0, Math.min(timelineSeconds, x / pxPerSec)));
+            } else {
+              setHoverTime(null);
+            }
+          }}
+          onPointerLeave={() => setHoverTime(null)}
+        >
+          {/* Generous 36px Scrub Ruler Row (Section badges on top, clean second ticks & beat dots below) */}
+          <div className="sticky top-0 z-30 h-9 flex bg-[#FAFAFA] border-b border-gray-200/80">
+            <div
+              className="sticky left-0 z-40 shrink-0 bg-[#FAFAFA] border-r border-gray-200/90 px-3 flex items-center text-[11px] font-medium text-gray-400"
+              style={{ width: TRACK_HEADER_W }}
+            >
+              <span className="font-mono-num text-[10px] text-gray-400">
+                {orderedTracks.length} 轨道
+              </span>
+            </div>
+            <div
+              className="relative flex-1 cursor-ew-resize overflow-hidden"
+              onPointerDown={handleRulerPointerDown}
+              title="点按或左右拖动移动播放头（轨道空白处也可直接拖）"
+            >
+              {ticks.map((t) => {
+                const isMajor = tickStep < 1 ? Math.abs(t - Math.round(t)) < 0.01 : true;
+                return (
+                  <div
+                    key={t}
+                    className="absolute top-0 bottom-0 flex flex-col justify-end pointer-events-none"
+                    style={{ left: t * pxPerSec }}
+                  >
+                    {isMajor && (
+                      <span className="text-[10px] font-mono-num text-gray-400 pl-1 pb-0.5">
+                        {t}s
+                      </span>
+                    )}
+                    <div
+                      className={`w-px ${isMajor ? 'h-2.5 bg-gray-300' : 'h-1.5 bg-gray-200'}`}
+                    />
+                  </div>
+                );
+              })}
+
+              {liveMarkers.map((m, idx) => {
+                const isSection = m.kind === 'section';
+                const isStrong = isSection || m.kind === 'downbeat' || m.kind === 'hit';
+                const isSubBeat = m.kind === 'beat';
+                if (isSubBeat && pxPerSec < 50) return null;
+                return (
+                  <div
+                    key={`${m.time}-${idx}`}
+                    style={{ left: m.time * pxPerSec }}
+                    className="pointer-events-none absolute top-0 bottom-0 flex flex-col justify-end items-start"
+                    title={m.label ? `${m.label} @ ${m.time.toFixed(2)}s` : `${m.time.toFixed(2)}s`}
+                  >
+                    {isSection && m.label && pxPerSec >= 34 && (
+                      <span className="absolute top-0.5 left-1 px-1 rounded bg-emerald-50/95 border border-emerald-200/80 text-[9px] font-medium text-emerald-700 whitespace-nowrap leading-tight">
+                        {m.label.replace(/\s*\(\d+\.\d+\)$/, '')}
+                      </span>
+                    )}
+                    <div
+                      className={`-translate-x-1/2 flex flex-col items-center ${
+                        isStrong ? '' : 'opacity-45'
+                      }`}
+                    >
+                      {isStrong && (
+                        <div
+                          className={`rounded-full mb-0.5 ${
+                            isSection
+                              ? 'w-1.5 h-1.5 bg-emerald-600'
+                              : 'w-1 h-1 bg-emerald-500/85'
+                          }`}
+                        />
+                      )}
+                      <div
+                        className={`w-px ${
+                          isSection
+                            ? 'h-2.5 bg-emerald-500/80'
+                            : isStrong
+                              ? 'h-2 bg-emerald-400/75'
+                              : 'h-1.5 bg-emerald-400/50'
+                        }`}
+                      />
+                    </div>
+                  </div>
+                );
+              })}
+
+              {project.annotations.map((note) => (
+                <button
+                  key={note.id}
+                  onPointerDown={(e) => e.stopPropagation()}
+                  onClick={() => {
+                    onSeek(note.time);
+                    onSelectAnnotation(note);
+                  }}
+                  style={{ left: note.time * pxPerSec }}
+                  className={`absolute top-1 -translate-x-1/2 z-20 flex items-center justify-center w-4 h-4 rounded-full shadow-xs transition-transform hover:scale-110 cursor-pointer ${
+                    note.resolved ? 'bg-gray-300 text-white' : 'bg-blue-600 text-white'
+                  }`}
+                  title={`批注 @ ${note.time.toFixed(2)}s: ${note.text}`}
+                >
+                  <MessageSquare className="w-2.5 h-2.5" />
+                </button>
+              ))}
+            </div>
+          </div>
+
+          {/* Tracks (Video -> Text -> Audio) */}
+          <div>
+            {orderedTracks.map((track, idx) => {
+              const accent = getTrackAccent(track.type);
+              const Icon = accent.icon;
+              const isDropHighlight = hoverTrackId === track.id;
+              const prevTrack = idx > 0 ? orderedTracks[idx - 1] : null;
+              const isNewGroup = prevTrack && prevTrack.type !== track.type;
+
+              return (
+                <div
+                  key={track.id}
+                  className={`${rowHeightClass} flex items-stretch relative group/track border-b border-gray-100 ${
+                    isNewGroup ? 'border-t border-t-gray-200/90' : ''
+                  }`}
+                >
+                  {/* Sticky Track Header — z-30 */}
+                  <div
+                    className="sticky left-0 z-30 shrink-0 bg-white border-r border-gray-200/90 px-3 flex items-center justify-between gap-1.5"
+                    style={{ width: TRACK_HEADER_W }}
+                  >
+                    <div className="flex items-center gap-1.5 min-w-0">
+                      <Icon className={`w-3.5 h-3.5 shrink-0 ${accent.iconColor}`} />
+                      <span className="text-xs font-medium text-gray-700 truncate">
+                        {track.name}
+                      </span>
+                    </div>
+                    <div className="flex items-center gap-0.5 shrink-0">
+                      {track.clips.length === 0 && (
+                        <button
+                          onClick={() => onDeleteTrack(track.id)}
+                          className="hidden group-hover/track:inline-flex p-1 rounded hover:bg-red-50 text-gray-300 hover:text-red-500 transition-colors cursor-pointer"
+                          title="删除空轨道"
+                        >
+                          <Trash2 className="w-3 h-3" />
+                        </button>
+                      )}
+                      {track.type !== 'audio' && (
+                        <button
+                          onClick={() => onToggleTrackFlag(track.id, 'hidden')}
+                          className={`p-1 rounded hover:bg-gray-100 transition-colors cursor-pointer ${
+                            track.hidden
+                              ? 'inline-flex text-amber-600'
+                              : 'hidden group-hover/track:inline-flex text-gray-400 hover:text-gray-700'
+                          }`}
+                          title={track.hidden ? '显示轨道' : '隐藏轨道'}
+                        >
+                          {track.hidden ? (
+                            <EyeOff className="w-3.5 h-3.5" />
+                          ) : (
+                            <Eye className="w-3.5 h-3.5" />
+                          )}
+                        </button>
+                      )}
+                      {track.type !== 'text' && (
+                        <>
+                          <button
+                            onClick={() => onToggleTrackSolo(track.id)}
+                            className={`w-5 h-5 rounded text-[10px] font-bold items-center justify-center transition-colors cursor-pointer ${
+                              soloTrackIds.has(track.id)
+                                ? 'inline-flex bg-amber-500 text-white shadow-2xs'
+                                : 'hidden group-hover/track:inline-flex text-gray-400 hover:bg-gray-100 hover:text-gray-800'
+                            }`}
+                            title={soloTrackIds.has(track.id) ? '取消独奏 (S)' : '独奏此轨声音 (S)'}
+                          >
+                            S
+                          </button>
+                          <button
+                            onClick={() => onToggleTrackFlag(track.id, 'muted')}
+                            className={`p-1 rounded hover:bg-gray-100 transition-colors cursor-pointer ${
+                              track.muted
+                                ? 'inline-flex text-red-500'
+                                : 'hidden group-hover/track:inline-flex text-gray-400 hover:text-gray-700'
+                            }`}
+                            title={track.muted ? '取消静音' : '静音'}
+                          >
+                            {track.muted ? (
+                              <VolumeX className="w-3.5 h-3.5" />
+                            ) : (
+                              <Volume2 className="w-3.5 h-3.5" />
+                            )}
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Clips Lane */}
+                  <div
+                    ref={(el) => {
+                      if (el) laneRefs.current.set(track.id, el);
+                      else laneRefs.current.delete(track.id);
+                    }}
+                    className={`relative flex-1 overflow-hidden z-0 transition-colors ${
+                      isDropHighlight ? 'bg-blue-50/70' : 'bg-[#FCFCFD]'
+                    } ${
+                      track.hidden ||
+                      (track.type === 'audio' && soloTrackIds.size > 0 && !soloTrackIds.has(track.id))
+                        ? 'opacity-40'
+                        : ''
+                    }`}
+                    onPointerDown={handleLaneMarqueeDown}
+                  >
+                    {track.clips.map((clip) => {
+                      const left = clip.start * pxPerSec;
+                      const width = Math.max(26, clip.duration * pxPerSec);
+                      const isSelected = selectedClipIds.has(clip.id);
+                      const isAiChanged = changedClipIds.has(clip.id);
+                      const asset = clip.assetId ? project.assets[clip.assetId] : undefined;
+
+                      return (
+                        <div
+                          key={clip.id}
+                          onPointerDown={(e) => startClipDrag(e, track, clip, 'move')}
+                          style={{ left, width }}
+                          className={`group absolute ${compact ? 'top-1 bottom-1' : 'top-2 bottom-2'} rounded-lg bg-white border transition-shadow cursor-grab active:cursor-grabbing overflow-hidden ${
+                            isSelected
+                              ? 'border-blue-500 ring-2 ring-blue-500/25 shadow-sm z-10'
+                              : 'border-gray-200/95 hover:border-gray-300 shadow-[0_1px_2px_rgba(0,0,0,0.03)] z-0'
+                          } ${isAiChanged ? 'animate-ai-pulse border-blue-500' : ''}`}
+                        >
+                          {/* Video / Image Filmstrip Thumbnails */}
+                          {track.type === 'video' && asset?.src && !compact && (
+                            <VideoFilmstrip
+                              src={asset.src}
+                              version={mediaVersions[asset.src] || 0}
+                              assetType={asset.type}
+                              trimStart={clip.trimStart ?? 0}
+                              duration={clip.duration}
+                              assetDuration={asset.duration}
+                              width={width}
+                            />
+                          )}
+
+                          {/* Subtle Left Color Bar */}
+                          <div className={`absolute left-0 top-0 bottom-0 w-1 z-10 ${accent.bar}`} />
+
+                          {/* Left Trim Handle */}
+                          <div
+                            onPointerDown={(e) => startClipDrag(e, track, clip, 'trim-left')}
+                            className="absolute left-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-blue-500/20 z-20"
+                            title="拖拽裁切入点"
+                          />
+
+                          {/* Clip Label */}
+                          <div
+                            className={`px-2.5 ${compact ? 'py-0.5' : 'py-1'} flex items-center justify-between gap-1.5 pointer-events-none relative z-10 ${
+                              track.type === 'video' && !compact
+                                ? 'bg-gradient-to-b from-white/90 via-white/75 to-transparent'
+                                : ''
+                            }`}
+                          >
+                            <span className="text-[11px] font-medium text-gray-800 truncate flex items-center gap-1">
+                              {(Boolean(clip.ffmpegFilter?.trim()) ||
+                                Math.abs((clip.speed ?? 1) - 1) > 0.005 ||
+                                Boolean(clip.motion?.from || clip.motion?.to)) && (
+                                <span className="px-1 py-0 rounded bg-blue-600 text-white text-[9px] font-mono-num shrink-0">
+                                  FX
+                                </span>
+                              )}
+                              {clip.transitionIn && clip.transitionIn.type !== 'none' && (
+                                <span
+                                  className="px-1 py-0 rounded bg-gray-900/80 text-white text-[9px] shrink-0"
+                                  title={`入场转场：${clip.transitionIn.type} (${clip.transitionIn.duration}s)`}
+                                >
+                                  {clip.transitionIn.type === 'flash'
+                                    ? '白闪'
+                                    : clip.transitionIn.type === 'fadeblack'
+                                      ? '黑场'
+                                      : '叠化'}
+                                </span>
+                              )}
+                              <span className="truncate">{clip.name || clip.text || clip.id}</span>
+                            </span>
+                            <span className="text-[10px] font-mono-num text-gray-500 shrink-0">
+                              {clip.duration.toFixed(1)}s
+                            </span>
+                          </div>
+
+                          {/* Crisp Real Audio SVG Waveform */}
+                          {track.type === 'audio' && asset?.src && (
+                            <RealWaveform
+                              src={asset.src}
+                              version={mediaVersions[asset.src] || 0}
+                              trimStart={clip.trimStart ?? 0}
+                              duration={clip.duration}
+                              assetDuration={asset.duration}
+                              width={width}
+                              compact={compact}
+                            />
+                          )}
+
+                          {/* Right Trim Handle */}
+                          <div
+                            onPointerDown={(e) => startClipDrag(e, track, clip, 'trim-right')}
+                            className="absolute right-0 top-0 bottom-0 w-2 cursor-ew-resize hover:bg-blue-500/20 z-20"
+                            title="拖拽裁切出点"
+                          />
+                        </div>
+                      );
+                    })}
+
+                    {/* Rolling Edit Seam Handles between butt-joined adjacent clips */}
+                    {(() => {
+                      const sorted = [...track.clips].sort((a, b) => a.start - b.start);
+                      const seams: Array<{ left: Clip; right: Clip }> = [];
+                      for (let i = 0; i < sorted.length - 1; i++) {
+                        const a = sorted[i];
+                        const b = sorted[i + 1];
+                        if (Math.abs(a.start + a.duration - b.start) <= 0.035) {
+                          seams.push({ left: a, right: b });
+                        }
+                      }
+                      return seams.map(({ left, right }) => (
+                        <div
+                          key={`seam-${left.id}-${right.id}`}
+                          onPointerDown={(e) => startRollSeam(e, left, right)}
+                          style={{ left: right.start * pxPerSec }}
+                          className="group/seam absolute top-1 bottom-1 w-3 -translate-x-1/2 z-25 cursor-col-resize flex items-center justify-center"
+                          title="按住左右拖动：同步调整相邻切点（滚动编辑）"
+                        >
+                          <div className="w-[3px] h-5 rounded-full bg-blue-600/0 group-hover/seam:bg-blue-600 transition-colors shadow-xs" />
+                        </div>
+                      ));
+                    })()}
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+
+          {/* Marquee Selection Box */}
+          {marquee && (
+            <div
+              className="pointer-events-none absolute border border-blue-500 bg-blue-500/12 rounded-sm z-25"
+              style={{
+                left: marquee.x,
+                top: marquee.y,
+                width: marquee.w,
+                height: marquee.h,
+              }}
+            />
+          )}
+
+          {/* Magnetic Snap Guide Line (Emerald for JsonSound Beat Snap, Blue for Clip Edge Snap) */}
+          {snapLine !== null && (
+            <div
+              className="pointer-events-none absolute top-0 bottom-0 z-25"
+              style={{ left: TRACK_HEADER_W + snapLine.time * pxPerSec }}
+            >
+              {snapLine.kind === 'beat' && (
+                <div className="px-1.5 py-0.5 -translate-x-1/2 rounded bg-emerald-600 text-white text-[9px] font-medium whitespace-nowrap shadow-xs">
+                  ♩ {snapLine.label || `${snapLine.time.toFixed(2)}s`}
+                </div>
+              )}
+              <div
+                className={`w-px h-full ${
+                  snapLine.kind === 'beat' ? 'bg-emerald-500' : 'bg-blue-500'
+                }`}
+              />
+            </div>
+          )}
+
+          {/* Subtle Hover Ghost Scrub Hairline + Timecode Preview */}
+          {hoverTime !== null && (
+            <div
+              className="pointer-events-none absolute top-0 bottom-0 z-15"
+              style={{ left: TRACK_HEADER_W + hoverTime * pxPerSec }}
+            >
+              <div className="px-1.5 py-0.5 -translate-x-1/2 rounded bg-gray-900/85 text-white text-[9px] font-mono-num shadow-xs">
+                {hoverTime.toFixed(2)}s
+              </div>
+              <div className="w-px -translate-x-1/2 bg-gray-400/50 h-full" />
+            </div>
+          )}
+
+          {/* Tactile Grabbable Vermilion Playhead (Direct Scrub from Handle OR Anywhere on Red Line!) */}
+          <div
+            onPointerDown={startPlayheadScrub}
+            className="group/ph absolute top-0 bottom-0 z-35 cursor-grab active:cursor-grabbing"
+            style={{ left: TRACK_HEADER_W + currentTime * pxPerSec - 7, width: 14 }}
+            title="按住红线任意位置左右拖动播放头"
+          >
+            <div className="mx-auto w-3.5 h-3.5 bg-[#EF4444] rounded-b-md shadow-sm ring-2 ring-white/90 group-hover/ph:scale-115 transition-transform" />
+            <div className="mx-auto w-[1.5px] group-hover/ph:w-[2.5px] bg-[#EF4444] h-full transition-all" />
+          </div>
+        </div>
+      </div>
+    </section>
+  );
+}

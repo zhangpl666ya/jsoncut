@@ -1,0 +1,928 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Sparkles, Undo2, X } from 'lucide-react';
+import { TopBar } from './components/TopBar.tsx';
+import { PreviewCanvas } from './components/PreviewCanvas.tsx';
+import { Timeline } from './components/Timeline.tsx';
+import { Inspector } from './components/Inspector.tsx';
+import { AiSoundModal } from './components/AiSoundModal.tsx';
+import { ProjectHubModal } from './components/ProjectHubModal.tsx';
+import { AssetsPanel } from './components/AssetsPanel.tsx';
+import { useProjectSync } from './hooks/useProjectSync.ts';
+import type { Asset, Clip, TimelineMarker, Track } from './types.ts';
+
+const TRACK_TYPE_ORDER: Record<Track['type'], number> = {
+  video: 0,
+  text: 1,
+  audio: 2,
+};
+
+function insertTrackGrouped(tracks: Track[], newTrack: Track): Track[] {
+  const rank = TRACK_TYPE_ORDER[newTrack.type];
+  let idx = tracks.length;
+  for (let i = 0; i < tracks.length; i++) {
+    if (TRACK_TYPE_ORDER[tracks[i].type] > rank) {
+      idx = i;
+      break;
+    }
+  }
+  const next = [...tracks];
+  next.splice(idx, 0, newTrack);
+  return next;
+}
+
+export default function App() {
+  const {
+    project,
+    projectPath,
+    mediaVersions,
+    autoScores,
+    sheetMarkers,
+    connected,
+    saving,
+    changedClipIds,
+    aiDiff,
+    toast,
+    exportProgress,
+    lastExportPath,
+    canUndo,
+    canRedo,
+    updateProject,
+    undo,
+    redo,
+    revertLastAiEdit,
+    dismissAiDiff,
+    openProjectFile,
+    exportMp4,
+    exportCapCut,
+    sendToJsonSound,
+    revealInExplorer,
+    showToast,
+  } = useProjectSync();
+
+  const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
+  const [currentTime, setCurrentTime] = useState(() => {
+    const t = Number(urlParams.get('time'));
+    return Number.isFinite(t) && t >= 0 ? t : 0;
+  });
+  const [isPlaying, setIsPlaying] = useState(false);
+  const [playbackRate, setPlaybackRate] = useState(1);
+  const [selectedClipIds, setSelectedClipIds] = useState<Set<string>>(() => {
+    const s = urlParams.get('select');
+    return s ? new Set([s]) : new Set();
+  });
+  const [inspectorTab, setInspectorTab] = useState<'inspector' | 'notes'>(() => {
+    const t = urlParams.get('tab');
+    if (t === 'inspector') return 'inspector';
+    if (t === 'notes') return 'notes';
+    return urlParams.get('select') ? 'inspector' : 'notes';
+  });
+  const [jsonSoundOpen, setJsonSoundOpen] = useState(false);
+  const [projectHubOpen, setProjectHubOpen] = useState(false);
+  const [assetsOpen, setAssetsOpen] = useState(false);
+  const [pinMode, setPinMode] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
+  const [soloTrackIds, setSoloTrackIds] = useState<Set<string>>(new Set());
+  const [liveMarkers, setLiveMarkers] = useState<TimelineMarker[]>([]);
+
+  const handleToggleTrackSolo = useCallback((trackId: string) => {
+    setSoloTrackIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(trackId)) next.delete(trackId);
+      else next.add(trackId);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    setSoloTrackIds(new Set());
+  }, [projectPath]);
+
+  const primarySelectedClipId = useMemo(() => {
+    for (const id of selectedClipIds) return id;
+    return null;
+  }, [selectedClipIds]);
+
+  const setSingleSelectedClip = useCallback((id: string | null) => {
+    setSelectedClipIds(id ? new Set([id]) : new Set());
+  }, []);
+
+  const rafRef = useRef<number | null>(null);
+  const lastFrameRef = useRef<number>(0);
+
+  // Listen to native desktop host (JsonCut.exe WebView2) events
+  useEffect(() => {
+    const wv = window.chrome?.webview;
+    if (!wv) return;
+    const onMessage = (ev: { data: unknown }) => {
+      const msg = ev.data as { type?: string; path?: string; maximized?: boolean } | null;
+      if (!msg?.type) return;
+      if (msg.type === 'window-state') {
+        setIsMaximized(Boolean(msg.maximized));
+        return;
+      }
+      if (!msg.path) return;
+      if (msg.type === 'open-project') {
+        setSelectedClipIds(new Set());
+        setCurrentTime(0);
+        void openProjectFile(msg.path);
+      } else if (msg.type === 'import-aisound' || msg.type === 'import-jsonsound') {
+        fetch('/api/jsonsound/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ sourcePath: msg.path, start: currentTime, includeMarkers: true }),
+        })
+          .then((r) => r.json())
+          .then((d) => {
+            if (d.ok) {
+              setSingleSelectedClip(d.clipId);
+              showToast(`已导入 JsonSound 音频${d.markerCount ? `（关联 ${d.markerCount} 个卡点）` : ''}`);
+            } else {
+              showToast(d.error || '导入失败', 3500);
+            }
+          })
+          .catch(() => showToast('导入失败', 3000));
+      } else if (msg.type === 'import-media') {
+        fetch('/api/media/import', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ filePath: msg.path, start: currentTime }),
+        })
+          .then((r) => r.json())
+          .then((d) => {
+            if (d.ok) {
+              setSingleSelectedClip(d.clipId);
+              showToast('已导入本地素材到时间轴');
+            } else {
+              showToast(d.error || '导入素材失败', 3500);
+            }
+          })
+          .catch(() => showToast('导入素材失败', 3000));
+      }
+    };
+    wv.addEventListener('message', onMessage);
+    return () => wv.removeEventListener('message', onMessage);
+  }, [openProjectFile, currentTime, showToast, setSingleSelectedClip]);
+
+  const totalDuration = useMemo(() => {
+    if (!project) return 10;
+    let maxT = 0;
+    for (const track of project.tracks) {
+      for (const clip of track.clips) {
+        maxT = Math.max(maxT, clip.start + clip.duration);
+      }
+    }
+    return Math.max(1, Number(maxT.toFixed(2)));
+  }, [project]);
+
+  // Smooth requestAnimationFrame playback loop supporting J / K / L shuttle speed
+  useEffect(() => {
+    if (!isPlaying) {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      return;
+    }
+
+    lastFrameRef.current = performance.now();
+    const tick = (now: number) => {
+      const dt = ((now - lastFrameRef.current) / 1000) * playbackRate;
+      lastFrameRef.current = now;
+      setCurrentTime((prev) => {
+        const next = prev + dt;
+        if (next >= totalDuration) {
+          setIsPlaying(false);
+          setPlaybackRate(1);
+          return totalDuration;
+        }
+        if (next <= 0 && playbackRate < 0) {
+          setIsPlaying(false);
+          setPlaybackRate(1);
+          return 0;
+        }
+        return Math.max(0, next);
+      });
+      rafRef.current = requestAnimationFrame(tick);
+    };
+
+    rafRef.current = requestAnimationFrame(tick);
+    return () => {
+      if (rafRef.current) cancelAnimationFrame(rafRef.current);
+    };
+  }, [isPlaying, playbackRate, totalDuration]);
+
+  const handleUpdateClip = useCallback(
+    (clipId: string, updater: (clip: Clip) => Clip, options?: { recordHistory?: boolean }) => {
+      updateProject(
+        (prev) => ({
+          ...prev,
+          tracks: prev.tracks.map((track) => ({
+            ...track,
+            clips: track.clips.map((c) => (c.id === clipId ? updater(c) : c)),
+          })),
+        }),
+        options
+      );
+    },
+    [updateProject]
+  );
+
+  const handleMoveClipToTrack = useCallback(
+    (
+      clipId: string,
+      targetTrackId: string,
+      nextStart: number,
+      options?: { recordHistory?: boolean }
+    ) => {
+      updateProject(
+        (prev) => {
+          let moving: Clip | null = null;
+          for (const t of prev.tracks) {
+            const found = t.clips.find((c) => c.id === clipId);
+            if (found) {
+              moving = { ...found, start: nextStart };
+              break;
+            }
+          }
+          if (!moving) return prev;
+          return {
+            ...prev,
+            tracks: prev.tracks.map((t) => {
+              const without = t.clips.filter((c) => c.id !== clipId);
+              if (t.id === targetTrackId) {
+                const inserted = [...without, moving!].sort((a, b) => a.start - b.start);
+                return { ...t, clips: inserted };
+              }
+              return { ...t, clips: without };
+            }),
+          };
+        },
+        options
+      );
+    },
+    [updateProject]
+  );
+
+  const handleBatchMoveClips = useCallback(
+    (updates: Record<string, number>, options?: { recordHistory?: boolean }) => {
+      updateProject(
+        (prev) => ({
+          ...prev,
+          tracks: prev.tracks.map((t) => ({
+            ...t,
+            clips: t.clips
+              .map((c) => (updates[c.id] !== undefined ? { ...c, start: updates[c.id] } : c))
+              .sort((a, b) => a.start - b.start),
+          })),
+        }),
+        options
+      );
+    },
+    [updateProject]
+  );
+
+  // Rolling Edit: move the shared cut seam between two butt-joined clips simultaneously
+  const handleRollSeam = useCallback(
+    (
+      leftClipId: string,
+      rightClipId: string,
+      nextSeamTime: number,
+      options?: { recordHistory?: boolean }
+    ) => {
+      updateProject(
+        (prev) => ({
+          ...prev,
+          tracks: prev.tracks.map((t) => ({
+            ...t,
+            clips: t.clips.map((c) => {
+              if (c.id === leftClipId) {
+                const nextDur = Math.max(0.2, Number((nextSeamTime - c.start).toFixed(2)));
+                return { ...c, duration: nextDur };
+              }
+              if (c.id === rightClipId) {
+                const origEnd = c.start + c.duration;
+                const delta = nextSeamTime - c.start;
+                const nextDur = Math.max(0.2, Number((origEnd - nextSeamTime).toFixed(2)));
+                const nextTrim =
+                  c.assetId !== undefined
+                    ? Math.max(0, Number(((c.trimStart ?? 0) + delta).toFixed(2)))
+                    : c.trimStart;
+                return { ...c, start: nextSeamTime, duration: nextDur, trimStart: nextTrim };
+              }
+              return c;
+            }),
+          })),
+        }),
+        options
+      );
+    },
+    [updateProject]
+  );
+
+  const handleSplitClip = useCallback(() => {
+    if (!project) return;
+    let targetTrackId: string | null = null;
+    let targetClip: Clip | null = null;
+
+    for (const track of project.tracks) {
+      for (const clip of track.clips) {
+        if (selectedClipIds.size > 0 && !selectedClipIds.has(clip.id)) continue;
+        if (currentTime > clip.start + 0.15 && currentTime < clip.start + clip.duration - 0.15) {
+          targetTrackId = track.id;
+          targetClip = clip;
+          break;
+        }
+      }
+      if (targetClip) break;
+    }
+
+    if (!targetClip || !targetTrackId) {
+      showToast('请将播放头移到片段中间后再按 S 切断', 2000);
+      return;
+    }
+
+    const cutPoint = Number(currentTime.toFixed(2));
+    const leftDur = Number((cutPoint - targetClip.start).toFixed(2));
+    const rightDur = Number((targetClip.duration - leftDur).toFixed(2));
+    const suffix = Date.now().toString(36).slice(-3);
+    const rightId = `${targetClip.id}_${suffix}`;
+
+    const leftClip: Clip = { ...targetClip, duration: leftDur };
+    const rightClip: Clip = {
+      ...targetClip,
+      id: rightId,
+      name: targetClip.name ? `${targetClip.name} (2)` : undefined,
+      start: cutPoint,
+      duration: rightDur,
+      trimStart:
+        targetClip.assetId !== undefined
+          ? Number(((targetClip.trimStart ?? 0) + leftDur).toFixed(2))
+          : targetClip.trimStart,
+    };
+
+    updateProject((prev) => ({
+      ...prev,
+      tracks: prev.tracks.map((t) => {
+        if (t.id !== targetTrackId) return t;
+        const nextClips: Clip[] = [];
+        for (const c of t.clips) {
+          if (c.id === targetClip!.id) nextClips.push(leftClip, rightClip);
+          else nextClips.push(c);
+        }
+        return { ...t, clips: nextClips };
+      }),
+    }));
+    setSingleSelectedClip(rightId);
+    showToast(`已在 ${cutPoint.toFixed(2)}s 切断`, 1600);
+  }, [project, selectedClipIds, currentTime, updateProject, showToast, setSingleSelectedClip]);
+
+  const handleAddSubtitle = useCallback(() => {
+    const start = Number(currentTime.toFixed(2));
+    const duration = 3.0;
+    const id = `txt_${Date.now().toString(36).slice(-4)}`;
+    const newClip: Clip = {
+      id,
+      name: '新字幕',
+      text: '双击直接修改字幕',
+      start,
+      duration,
+      transform: { x: 0, y: 220, scale: 1, opacity: 1 },
+      style: {
+        fontSize: 42,
+        fontWeight: 600,
+        color: '#111827',
+        backgroundColor: 'rgba(255,255,255,0.9)',
+        padding: 14,
+        borderRadius: 12,
+        align: 'center',
+      },
+    };
+
+    updateProject((prev) => {
+      let nextTracks = prev.tracks.map((t) => ({ ...t, clips: [...t.clips] }));
+      const end = start + duration;
+      const freeTextTrack = nextTracks.find(
+        (t) =>
+          t.type === 'text' &&
+          !t.clips.some((c) => c.start < end - 0.02 && start < c.start + c.duration - 0.02)
+      );
+      if (freeTextTrack) {
+        freeTextTrack.clips.push(newClip);
+        freeTextTrack.clips.sort((a, b) => a.start - b.start);
+      } else {
+        const count = nextTracks.filter((t) => t.type === 'text').length;
+        nextTracks = insertTrackGrouped(nextTracks, {
+          id: `track_text_${Date.now().toString(36).slice(-4)}`,
+          type: 'text',
+          name: `字幕轨 ${count + 1}`,
+          clips: [newClip],
+        });
+      }
+      return { ...prev, tracks: nextTracks };
+    });
+
+    setSingleSelectedClip(id);
+    setInspectorTab('inspector');
+    showToast('已添加字幕，双击画面可直接编辑', 2000);
+  }, [currentTime, updateProject, showToast, setSingleSelectedClip]);
+
+  const handleAddAssetToTimeline = useCallback(
+    (assetId: string, asset: Asset) => {
+      const start = Number(currentTime.toFixed(2));
+      const duration = asset.duration || (asset.type === 'image' ? 4 : 5);
+      const id = `clip_${Date.now().toString(36).slice(-4)}`;
+      const fileName = asset.src.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || assetId;
+      const trackType: Track['type'] = asset.type === 'audio' ? 'audio' : 'video';
+
+      const newClip: Clip =
+        trackType === 'audio'
+          ? {
+              id,
+              name: fileName,
+              assetId,
+              start,
+              duration,
+              trimStart: 0,
+              volume: 0.85,
+              fadeIn: 0.1,
+              fadeOut: 0.3,
+            }
+          : {
+              id,
+              name: fileName,
+              assetId,
+              start,
+              duration,
+              trimStart: 0,
+              volume: asset.type === 'video' ? 1 : undefined,
+              transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
+            };
+
+      updateProject((prev) => {
+        let nextTracks = prev.tracks.map((t) => ({ ...t, clips: [...t.clips] }));
+        const end = start + duration;
+        const freeTrack = nextTracks.find(
+          (t) =>
+            t.type === trackType &&
+            !t.clips.some((c) => c.start < end - 0.02 && start < c.start + c.duration - 0.02)
+        );
+        if (freeTrack) {
+          freeTrack.clips.push(newClip);
+          freeTrack.clips.sort((a, b) => a.start - b.start);
+        } else {
+          const count = nextTracks.filter((t) => t.type === trackType).length;
+          nextTracks = insertTrackGrouped(nextTracks, {
+            id: `track_${trackType}_${Date.now().toString(36).slice(-4)}`,
+            type: trackType,
+            name: `${trackType === 'audio' ? '音频轨' : '视频轨'} ${count + 1}`,
+            clips: [newClip],
+          });
+        }
+        return { ...prev, tracks: nextTracks };
+      });
+
+      setSingleSelectedClip(id);
+      showToast(`已将「${fileName}」添加到时间轴`, 1600);
+    },
+    [currentTime, updateProject, showToast, setSingleSelectedClip]
+  );
+
+  const handlePruneUnusedAssets = useCallback(async () => {
+    const res = await fetch('/api/assets/prune', { method: 'POST' });
+    const data = await res.json();
+    if (res.ok) {
+      showToast(`已清理 ${data.removed} 个未引用的素材`, 2000);
+    }
+  }, [showToast]);
+
+  const handleAddTrack = useCallback(
+    (type: Track['type']) => {
+      const labels: Record<Track['type'], string> = {
+        video: '视频轨',
+        text: '字幕轨',
+        audio: '音频轨',
+      };
+      updateProject((prev) => {
+        const count = prev.tracks.filter((t) => t.type === type).length;
+        const newTrack: Track = {
+          id: `track_${type}_${Date.now().toString(36).slice(-4)}`,
+          type,
+          name: `${labels[type]} ${count + 1}`,
+          clips: [],
+        };
+        return {
+          ...prev,
+          tracks: insertTrackGrouped(prev.tracks, newTrack),
+        };
+      });
+      showToast(`已新建${labels[type]}`, 1400);
+    },
+    [updateProject, showToast]
+  );
+
+  const handleDeleteTrack = useCallback(
+    (trackId: string) => {
+      updateProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.filter((t) => t.id !== trackId),
+      }));
+      showToast('已删除空轨道', 1400);
+    },
+    [updateProject, showToast]
+  );
+
+  const handleDeleteClips = useCallback(
+    (ids: Set<string>) => {
+      if (ids.size === 0) return;
+      updateProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((track) => ({
+          ...track,
+          clips: track.clips.filter((c) => !ids.has(c.id)),
+        })),
+      }));
+      setSelectedClipIds(new Set());
+      showToast(ids.size > 1 ? `已删除 ${ids.size} 个片段` : '已删除片段并写回 JSON', 1500);
+    },
+    [updateProject, showToast]
+  );
+
+  const handleToggleTrackFlag = useCallback(
+    (trackId: string, flag: 'muted' | 'hidden') => {
+      updateProject((prev) => ({
+        ...prev,
+        tracks: prev.tracks.map((t) => (t.id === trackId ? { ...t, [flag]: !t[flag] } : t)),
+      }));
+    },
+    [updateProject]
+  );
+
+  const handleAddAnnotation = useCallback(
+    (text: string) => {
+      const id = `note_${Date.now().toString(36).slice(-4)}`;
+      updateProject((prev) => ({
+        ...prev,
+        annotations: [
+          ...prev.annotations,
+          {
+            id,
+            time: Number(currentTime.toFixed(2)),
+            clipId: primarySelectedClipId ?? undefined,
+            text,
+            resolved: false,
+          },
+        ],
+      }));
+      showToast('批注已写入 project.json', 1800);
+    },
+    [currentTime, primarySelectedClipId, updateProject, showToast]
+  );
+
+  const handleAddSpatialAnnotation = useCallback(
+    (payload: { x: number; y: number; text: string }) => {
+      const id = `pin_${Date.now().toString(36).slice(-4)}`;
+      updateProject((prev) => ({
+        ...prev,
+        annotations: [
+          ...prev.annotations,
+          {
+            id,
+            time: Number(currentTime.toFixed(2)),
+            clipId: primarySelectedClipId ?? undefined,
+            x: payload.x,
+            y: payload.y,
+            text: payload.text,
+            resolved: false,
+          },
+        ],
+      }));
+      setInspectorTab('notes');
+      showToast(`已在 (${payload.x}, ${payload.y}) 锚定批注并写入 JSON`, 2000);
+    },
+    [currentTime, primarySelectedClipId, updateProject, showToast]
+  );
+
+  const handleToggleAnnotation = useCallback(
+    (id: string) => {
+      updateProject((prev) => ({
+        ...prev,
+        annotations: prev.annotations.map((n) =>
+          n.id === id ? { ...n, resolved: !n.resolved } : n
+        ),
+      }));
+    },
+    [updateProject]
+  );
+
+  const handleDeleteAnnotation = useCallback(
+    (id: string) => {
+      updateProject((prev) => ({
+        ...prev,
+        annotations: prev.annotations.filter((n) => n.id !== id),
+      }));
+    },
+    [updateProject]
+  );
+
+  const handleCopyContext = useCallback(
+    (text: string) => {
+      navigator.clipboard.writeText(text).then(() => {
+        showToast('已复制上下文，可直接发给 AGY / Claude Code');
+      });
+    },
+    [showToast]
+  );
+
+  // Global keyboard shortcuts: Space, J/K/L shuttle, ArrowLeft/Right frame step, S split, Ctrl+Z undo, M note, Delete
+  useEffect(() => {
+    const fps = project?.meta?.fps || 30;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (e.target as HTMLElement)?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+
+      if (e.code === 'Space') {
+        e.preventDefault();
+        setPlaybackRate(1);
+        setIsPlaying((p) => !p);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setPlaybackRate(1);
+        const frames = e.shiftKey ? 10 : 1;
+        const delta = (e.key === 'ArrowRight' ? 1 : -1) * (frames / fps);
+        setCurrentTime((prev) => Math.max(0, Math.min(totalDuration, Number((prev + delta).toFixed(3)))));
+      } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setIsPlaying(false);
+        setPlaybackRate(1);
+      } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'l') {
+        e.preventDefault();
+        setIsPlaying(true);
+        setPlaybackRate((r) => (!isPlaying || r <= 0 ? 1 : r < 2 ? 2 : 4));
+      } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setIsPlaying(true);
+        setPlaybackRate((r) => (!isPlaying || r >= 0 ? -1 : -2));
+      } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
+        e.preventDefault();
+        if (e.shiftKey) redo();
+        else undo();
+      } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's') {
+        e.preventDefault();
+        handleSplitClip();
+      } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'm') {
+        e.preventDefault();
+        setInspectorTab('notes');
+      } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        setPinMode((p) => !p);
+      } else if ((e.key === 'Delete' || e.key === 'Backspace') && selectedClipIds.size > 0) {
+        e.preventDefault();
+        handleDeleteClips(selectedClipIds);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [project?.meta?.fps, totalDuration, isPlaying, undo, redo, selectedClipIds, handleDeleteClips, handleSplitClip]);
+
+  if (!project) {
+    return (
+      <div className="h-screen w-screen bg-[#FAFAFA] flex items-center justify-center">
+        <div className="text-center space-y-2">
+          <div className="w-6 h-6 border-2 border-gray-300 border-t-gray-900 rounded-full animate-spin mx-auto" />
+          <div className="text-xs text-gray-500">正在连接本地 JsonCut 服务...</div>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      className="h-screen w-screen flex flex-col bg-[#FAFAFA] overflow-hidden relative"
+      onDragOver={(e) => {
+        if (window.chrome?.webview) e.preventDefault();
+      }}
+      onDrop={(e) => {
+        const wv = window.chrome?.webview;
+        if (wv?.postMessageWithAdditionalObjects && e.dataTransfer?.files?.length) {
+          e.preventDefault();
+          wv.postMessageWithAdditionalObjects('drop', e.dataTransfer.files);
+        }
+      }}
+    >
+      <TopBar
+        project={project}
+        projectPath={projectPath}
+        connected={connected}
+        saving={saving}
+        exportProgress={exportProgress}
+        lastExportPath={lastExportPath}
+        canUndo={canUndo}
+        canRedo={canRedo}
+        isMaximized={isMaximized}
+        assetsOpen={assetsOpen}
+        onToggleAssets={() => setAssetsOpen((o) => !o)}
+        onOpenProjectHub={() => setProjectHubOpen(true)}
+        onUndo={undo}
+        onRedo={redo}
+        onOpenPath={openProjectFile}
+        onRequestNativeOpen={() => window.chrome?.webview?.postMessage({ type: 'pick-json' })}
+        onExportMp4={(preset) => void exportMp4(preset)}
+        onExportCapCut={(target) => void exportCapCut(target)}
+        onSendToJsonSound={() => void sendToJsonSound()}
+        onRevealPath={(p) => void revealInExplorer(p)}
+      />
+
+      <main className="flex-1 flex min-h-0 min-w-0">
+        {assetsOpen && (
+          <AssetsPanel
+            project={project}
+            mediaVersions={mediaVersions}
+            onAddAssetToTimeline={handleAddAssetToTimeline}
+            onPickLocalMedia={() => {
+              if (window.chrome?.webview) {
+                window.chrome.webview.postMessage({ type: 'pick-media' });
+              } else {
+                showToast('请直接将本地视频/图片/音频拖入桌面版 JsonCut 窗口');
+              }
+            }}
+            onPruneUnused={() => void handlePruneUnusedAssets()}
+          />
+        )}
+
+        <PreviewCanvas
+          project={project}
+          mediaVersions={mediaVersions}
+          soloTrackIds={soloTrackIds}
+          currentTime={currentTime}
+          totalDuration={totalDuration}
+          isPlaying={isPlaying}
+          playbackRate={playbackRate}
+          selectedClipId={primarySelectedClipId}
+          pinMode={pinMode}
+          onTogglePinMode={() => setPinMode((p) => !p)}
+          onAddSpatialAnnotation={handleAddSpatialAnnotation}
+          onSelectAnnotationPin={() => setInspectorTab('notes')}
+          onTogglePlay={() => {
+            setPlaybackRate(1);
+            setIsPlaying((p) => !p);
+          }}
+          onSeek={(t) => {
+            setIsPlaying(false);
+            setPlaybackRate(1);
+            setCurrentTime(t);
+          }}
+          onSelectClip={(id) => {
+            setSingleSelectedClip(id);
+            if (id) setInspectorTab('inspector');
+          }}
+          onUpdateClip={handleUpdateClip}
+        />
+
+        <Inspector
+          project={project}
+          projectPath={projectPath}
+          totalDuration={totalDuration}
+          liveMarkers={liveMarkers}
+          selectedClipId={primarySelectedClipId}
+          activeTab={inspectorTab}
+          onTabChange={setInspectorTab}
+          onUpdateClip={handleUpdateClip}
+          onDeleteClip={(id) => handleDeleteClips(new Set([id]))}
+          onAddAnnotation={handleAddAnnotation}
+          onToggleAnnotation={handleToggleAnnotation}
+          onDeleteAnnotation={handleDeleteAnnotation}
+          onSeek={(t) => {
+            setIsPlaying(false);
+            setPlaybackRate(1);
+            setCurrentTime(t);
+          }}
+          onCopyContext={handleCopyContext}
+        />
+      </main>
+
+      <Timeline
+        project={project}
+        mediaVersions={mediaVersions}
+        autoScores={autoScores}
+        sheetMarkers={sheetMarkers}
+        soloTrackIds={soloTrackIds}
+        currentTime={currentTime}
+        totalDuration={totalDuration}
+        selectedClipIds={selectedClipIds}
+        changedClipIds={changedClipIds}
+        onSeek={(t) => {
+          setIsPlaying(false);
+          setPlaybackRate(1);
+          setCurrentTime(t);
+        }}
+        onSelectClips={(ids) => {
+          setSelectedClipIds(ids);
+          if (ids.size === 1) setInspectorTab('inspector');
+        }}
+        onUpdateClip={handleUpdateClip}
+        onMoveClipToTrack={handleMoveClipToTrack}
+        onBatchMoveClips={handleBatchMoveClips}
+        onRollSeam={handleRollSeam}
+        onSplitClip={handleSplitClip}
+        onAddSubtitle={handleAddSubtitle}
+        onAddTrack={handleAddTrack}
+        onDeleteTrack={handleDeleteTrack}
+        onToggleTrackFlag={handleToggleTrackFlag}
+        onToggleTrackSolo={handleToggleTrackSolo}
+        onMarkersChange={setLiveMarkers}
+        onSelectAnnotation={() => setInspectorTab('notes')}
+        onOpenJsonSound={() => setJsonSoundOpen(true)}
+      />
+
+      <AiSoundModal
+        open={jsonSoundOpen}
+        currentTime={currentTime}
+        onClose={() => setJsonSoundOpen(false)}
+        onImported={({ name, clipId, markerCount }) => {
+          setSingleSelectedClip(clipId);
+          showToast(
+            `已导入「${name}」${markerCount > 0 ? ` · 关联 ${markerCount} 个动态卡点` : ''}`,
+            3200
+          );
+        }}
+      />
+
+      <ProjectHubModal
+        open={projectHubOpen}
+        activePath={projectPath}
+        onClose={() => setProjectHubOpen(false)}
+        onOpenProject={openProjectFile}
+        onRequestNativeOpen={() => window.chrome?.webview?.postMessage({ type: 'pick-json' })}
+        onCreated={(name) => {
+          setSelectedClipIds(new Set());
+          setCurrentTime(0);
+          showToast(`已创建并打开工程「${name}」`);
+        }}
+      />
+
+      {/* Floating AI Live Diff Card with One-Click Revert */}
+      {aiDiff && (
+        <div className="fixed top-15 right-80 z-40 w-80 bg-white/96 backdrop-blur-md rounded-2xl border border-blue-200/90 shadow-[0_14px_38px_rgba(37,99,235,0.12)] p-3.5 space-y-2.5 select-none">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
+              <Sparkles className="w-3.5 h-3.5 text-blue-600" />
+              <span>外部 AI 已更新工程</span>
+            </div>
+            <button
+              onClick={dismissAiDiff}
+              className="p-1 rounded-md text-gray-400 hover:text-gray-700 hover:bg-gray-100 cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+
+          <div className="space-y-1 text-[11px] text-gray-600 max-h-32 overflow-y-auto">
+            {aiDiff.addedClips.length > 0 && (
+              <div className="text-emerald-700">
+                + 新增 {aiDiff.addedClips.length} 个片段：{aiDiff.addedClips.slice(0, 3).join('、')}
+              </div>
+            )}
+            {aiDiff.modifiedClips.slice(0, 4).map((m) => (
+              <div key={m.id} className="truncate">
+                ~ 修改 <span className="font-medium text-gray-800">{m.name}</span>（
+                {m.fields.join('、')}）
+              </div>
+            ))}
+            {aiDiff.modifiedClips.length > 4 && (
+              <div className="text-gray-400">… 另有 {aiDiff.modifiedClips.length - 4} 个片段变动</div>
+            )}
+            {aiDiff.removedClips.length > 0 && (
+              <div className="text-red-600">
+                − 删除 {aiDiff.removedClips.length} 个片段：{aiDiff.removedClips.slice(0, 3).join('、')}
+              </div>
+            )}
+            {aiDiff.resolvedNotes > 0 && (
+              <div className="text-blue-600">✓ 已标记解决 {aiDiff.resolvedNotes} 条批注</div>
+            )}
+          </div>
+
+          <div className="flex items-center justify-end gap-1.5 pt-1 border-t border-gray-100">
+            <button
+              onClick={revertLastAiEdit}
+              className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-gray-200 bg-white hover:bg-red-50 hover:border-red-200 hover:text-red-600 text-[11px] font-medium text-gray-700 transition-colors cursor-pointer"
+            >
+              <Undo2 className="w-3 h-3" />
+              <span>一键撤销 AI 改动</span>
+            </button>
+            <button
+              onClick={dismissAiDiff}
+              className="px-2.5 py-1 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-[11px] font-medium cursor-pointer"
+            >
+              保留
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Minimalist Floating Toast */}
+      {toast && (
+        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-full bg-[#111827]/92 text-white text-xs shadow-lg backdrop-blur-xs pointer-events-none">
+          {toast}
+        </div>
+      )}
+    </div>
+  );
+}

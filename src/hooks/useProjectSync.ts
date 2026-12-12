@@ -1,0 +1,434 @@
+import { useCallback, useEffect, useRef, useState } from 'react';
+import type { AiDiffSummary, Clip, ExportPreset, ProjectData, TimelineMarker } from '../types.ts';
+
+function collectClipsMap(project: ProjectData | null): Map<string, Clip> {
+  const map = new Map<string, Clip>();
+  if (!project) return map;
+  for (const track of project.tracks) {
+    for (const clip of track.clips) {
+      map.set(clip.id, clip);
+    }
+  }
+  return map;
+}
+
+function diffClipFields(a: Clip, b: Clip): string[] {
+  const fields: string[] = [];
+  if (a.start !== b.start) fields.push('起点');
+  if (a.duration !== b.duration) fields.push('时长');
+  if ((a.trimStart ?? 0) !== (b.trimStart ?? 0)) fields.push('入点');
+  if ((a.text ?? '') !== (b.text ?? '')) fields.push('字幕');
+  if ((a.speed ?? 1) !== (b.speed ?? 1)) fields.push('倍速');
+  if ((a.volume ?? 1) !== (b.volume ?? 1)) fields.push('音量');
+  if ((a.ffmpegFilter ?? '') !== (b.ffmpegFilter ?? '')) fields.push('滤镜');
+  if (JSON.stringify(a.transitionIn ?? null) !== JSON.stringify(b.transitionIn ?? null)) {
+    fields.push('转场');
+  }
+  if (JSON.stringify(a.motion ?? null) !== JSON.stringify(b.motion ?? null)) {
+    fields.push('运镜');
+  }
+  if ((a.fadeIn ?? 0) !== (b.fadeIn ?? 0) || (a.fadeOut ?? 0) !== (b.fadeOut ?? 0)) {
+    fields.push('淡入淡出');
+  }
+  if (
+    (a.transform?.x ?? 0) !== (b.transform?.x ?? 0) ||
+    (a.transform?.y ?? 0) !== (b.transform?.y ?? 0)
+  ) {
+    fields.push('位置');
+  }
+  if ((a.transform?.scale ?? 1) !== (b.transform?.scale ?? 1)) fields.push('缩放');
+  if (JSON.stringify(a.style ?? {}) !== JSON.stringify(b.style ?? {})) fields.push('样式');
+  return fields.length ? fields : ['属性'];
+}
+
+function computeAiDiff(prev: ProjectData | null, next: ProjectData): {
+  summary: AiDiffSummary | null;
+  changedIds: Set<string>;
+} {
+  const changedIds = new Set<string>();
+  if (!prev) return { summary: null, changedIds };
+
+  const oldMap = collectClipsMap(prev);
+  const newMap = collectClipsMap(next);
+
+  const addedClips: string[] = [];
+  const removedClips: string[] = [];
+  const modifiedClips: Array<{ id: string; name: string; fields: string[] }> = [];
+
+  for (const [id, clip] of newMap.entries()) {
+    const old = oldMap.get(id);
+    if (!old) {
+      addedClips.push(clip.name || clip.text || id);
+      changedIds.add(id);
+    } else if (JSON.stringify(old) !== JSON.stringify(clip)) {
+      modifiedClips.push({
+        id,
+        name: clip.name || clip.text || id,
+        fields: diffClipFields(old, clip),
+      });
+      changedIds.add(id);
+    }
+  }
+
+  for (const [id, clip] of oldMap.entries()) {
+    if (!newMap.has(id)) {
+      removedClips.push(clip.name || clip.text || id);
+    }
+  }
+
+  const oldNotes = new Map((prev.annotations || []).map((n) => [n.id, n]));
+  let resolvedNotes = 0;
+  let addedNotes = 0;
+  for (const n of next.annotations || []) {
+    const prevN = oldNotes.get(n.id);
+    if (!prevN) addedNotes++;
+    else if (!prevN.resolved && n.resolved) resolvedNotes++;
+  }
+
+  const hasAny =
+    addedClips.length > 0 ||
+    removedClips.length > 0 ||
+    modifiedClips.length > 0 ||
+    resolvedNotes > 0 ||
+    addedNotes > 0;
+
+  if (!hasAny) return { summary: null, changedIds };
+
+  return {
+    summary: {
+      timestamp: Date.now(),
+      addedClips,
+      removedClips,
+      modifiedClips,
+      resolvedNotes,
+      addedNotes,
+    },
+    changedIds,
+  };
+}
+
+export function useProjectSync() {
+  const [project, setProject] = useState<ProjectData | null>(null);
+  const [projectPath, setProjectPath] = useState<string>('');
+  const [mediaVersions, setMediaVersions] = useState<Record<string, number>>({});
+  const [autoScores, setAutoScores] = useState<Record<string, string>>({});
+  const [sheetMarkers, setSheetMarkers] = useState<Record<string, TimelineMarker[]>>({});
+  const [connected, setConnected] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [changedClipIds, setChangedClipIds] = useState<Set<string>>(new Set());
+  const [aiDiff, setAiDiff] = useState<AiDiffSummary | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [exportProgress, setExportProgress] = useState<number | null>(null);
+  const [lastExportPath, setLastExportPath] = useState<string | null>(null);
+
+  const historyRef = useRef<ProjectData[]>([]);
+  const futureRef = useRef<ProjectData[]>([]);
+  const projectRef = useRef<ProjectData | null>(null);
+  const lastAiBeforeRef = useRef<ProjectData | null>(null);
+  const saveTimerRef = useRef<number | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((msg: string, duration = 2600) => {
+    setToast(msg);
+    if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+    toastTimerRef.current = window.setTimeout(() => setToast(null), duration);
+  }, []);
+
+  const persistProject = useCallback((next: ProjectData, immediate = false) => {
+    const doSave = async () => {
+      setSaving(true);
+      try {
+        await fetch('/api/project', {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(next),
+        });
+      } catch (err) {
+        console.error('Failed to save project:', err);
+      } finally {
+        setSaving(false);
+      }
+    };
+
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    if (immediate) {
+      void doSave();
+    } else {
+      saveTimerRef.current = window.setTimeout(() => void doSave(), 180);
+    }
+  }, []);
+
+  const updateProject = useCallback(
+    (updater: (prev: ProjectData) => ProjectData, options?: { recordHistory?: boolean; immediate?: boolean }) => {
+      const recordHistory = options?.recordHistory ?? true;
+      setProject((prev) => {
+        if (!prev) return prev;
+        const next = updater(prev);
+        if (recordHistory) {
+          historyRef.current = [...historyRef.current.slice(-49), prev];
+          futureRef.current = [];
+        }
+        projectRef.current = next;
+        persistProject(next, options?.immediate ?? false);
+        return next;
+      });
+    },
+    [persistProject]
+  );
+
+  const undo = useCallback(() => {
+    const prev = historyRef.current.pop();
+    if (!prev || !projectRef.current) return;
+    futureRef.current.push(projectRef.current);
+    projectRef.current = prev;
+    setProject(prev);
+    persistProject(prev, true);
+    showToast('已撤销', 1200);
+  }, [persistProject, showToast]);
+
+  const redo = useCallback(() => {
+    const next = futureRef.current.pop();
+    if (!next || !projectRef.current) return;
+    historyRef.current.push(projectRef.current);
+    projectRef.current = next;
+    setProject(next);
+    persistProject(next, true);
+    showToast('已重做', 1200);
+  }, [persistProject, showToast]);
+
+  const revertLastAiEdit = useCallback(() => {
+    const snapshot = lastAiBeforeRef.current;
+    if (!snapshot || !projectRef.current) return;
+    futureRef.current.push(projectRef.current);
+    projectRef.current = snapshot;
+    lastAiBeforeRef.current = null;
+    setProject(snapshot);
+    setAiDiff(null);
+    persistProject(snapshot, true);
+    showToast('已一键回滚外部 AI 的本次修改', 2200);
+  }, [persistProject, showToast]);
+
+  const dismissAiDiff = useCallback(() => setAiDiff(null), []);
+
+  const openProjectFile = useCallback(
+    async (filePath: string) => {
+      const res = await fetch('/api/project/open', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ path: filePath }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(data.error || '打开文件失败', 3500);
+        return false;
+      }
+      historyRef.current = [];
+      futureRef.current = [];
+      lastAiBeforeRef.current = null;
+      setAiDiff(null);
+      projectRef.current = data.project;
+      setProject(data.project);
+      setProjectPath(data.path);
+      if (data.mediaVersions) setMediaVersions(data.mediaVersions);
+      if (data.autoScores) setAutoScores(data.autoScores);
+      if (data.sheetMarkers) setSheetMarkers(data.sheetMarkers);
+      showToast('已切换工程文件');
+      return true;
+    },
+    [showToast]
+  );
+
+  const exportMp4 = useCallback(
+    async (preset: ExportPreset = 'standard') => {
+      if (exportProgress !== null) return null;
+      setExportProgress(1);
+      try {
+        const res = await fetch('/api/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ preset }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(`导出失败: ${data.error || '未知错误'}`, 4500);
+          return null;
+        }
+        setLastExportPath(data.outputPath);
+        showToast(`MP4 导出完成 (${(data.durationMs / 1000).toFixed(1)}s)`, 4000);
+        return data.outputPath as string;
+      } catch (err) {
+        showToast(`导出失败: ${(err as Error).message}`, 4500);
+        return null;
+      } finally {
+        setTimeout(() => setExportProgress(null), 600);
+      }
+    },
+    [exportProgress, showToast]
+  );
+
+  const exportCapCut = useCallback(
+    async (target: 'capcut' | 'jianying') => {
+      try {
+        showToast('正在生成草稿（含滤镜片段代理）...', 2400);
+        const res = await fetch('/api/capcut/export', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ target }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          showToast(`导出草稿失败: ${data.error || '未知错误'}`, 4500);
+          return null;
+        }
+        setLastExportPath(data.draftPath);
+        showToast(`已写入 ${data.targetName} 草稿：${data.draftName}`, 5000);
+        return data as { draftPath: string; draftName: string; targetName: string };
+      } catch (err) {
+        showToast(`导出草稿失败: ${(err as Error).message}`, 4500);
+        return null;
+      }
+    },
+    [showToast]
+  );
+
+  const sendToJsonSound = useCallback(async () => {
+    try {
+      showToast('正在生成无声参考片与动作卡点发给 JsonSound...', 2600);
+      const res = await fetch('/api/jsonsound/send', { method: 'POST' });
+      const data = await res.json();
+      if (!res.ok) {
+        showToast(`发送失败: ${data.error || '未知错误'}`, 4500);
+        return null;
+      }
+      setLastExportPath(data.scoreDir);
+      showToast(`已发送给 JsonSound 编曲（${data.actionCount} 个画面卡点，已加入编曲列表）`, 5000);
+      return data;
+    } catch (err) {
+      showToast(`发送失败: ${(err as Error).message}`, 4500);
+      return null;
+    }
+  }, [showToast]);
+
+  const revealInExplorer = useCallback(async (targetPath: string) => {
+    await fetch('/api/reveal', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: targetPath }),
+    });
+  }, []);
+
+  useEffect(() => {
+    fetch('/api/project')
+      .then((r) => r.json())
+      .then((data) => {
+        projectRef.current = data.project;
+        setProject(data.project);
+        setProjectPath(data.path);
+        if (data.mediaVersions) setMediaVersions(data.mediaVersions);
+        if (data.autoScores) setAutoScores(data.autoScores);
+        if (data.sheetMarkers) setSheetMarkers(data.sheetMarkers);
+      })
+      .catch((err) => console.error('Failed to load initial project:', err));
+  }, []);
+
+  useEffect(() => {
+    let ws: WebSocket | null = null;
+    let reconnectTimer: number | null = null;
+
+    const connect = () => {
+      const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+      ws = new WebSocket(`${proto}//${window.location.host}/ws`);
+
+      ws.onopen = () => setConnected(true);
+      ws.onclose = () => {
+        setConnected(false);
+        reconnectTimer = window.setTimeout(connect, 1500);
+      };
+      ws.onmessage = (event) => {
+        try {
+          const msg = JSON.parse(event.data);
+          if (msg.type === 'project:external-update') {
+            const sameFile =
+              !projectPath ||
+              !msg.path ||
+              msg.path.toLowerCase() === projectPath.toLowerCase();
+
+            const prevProject = sameFile ? projectRef.current : null;
+            const { summary, changedIds } = computeAiDiff(prevProject, msg.project);
+
+            if (prevProject) {
+              historyRef.current = [...historyRef.current.slice(-49), prevProject];
+              futureRef.current = [];
+              if (summary) {
+                lastAiBeforeRef.current = prevProject;
+                setAiDiff(summary);
+              }
+            }
+            projectRef.current = msg.project;
+            setProject(msg.project);
+            setProjectPath(msg.path);
+            if (msg.mediaVersions) setMediaVersions(msg.mediaVersions);
+            if (msg.autoScores) setAutoScores(msg.autoScores);
+            if (msg.sheetMarkers) setSheetMarkers(msg.sheetMarkers);
+
+            if (changedIds.size > 0) {
+              setChangedClipIds(changedIds);
+              window.setTimeout(() => setChangedClipIds(new Set()), 2500);
+            }
+            if (!summary) {
+              showToast('外部 JSON 已热更新');
+            }
+          } else if (msg.type === 'media:updated') {
+            if (msg.mediaVersions) setMediaVersions(msg.mediaVersions);
+            if (msg.autoScores) setAutoScores(msg.autoScores);
+            if (msg.sheetMarkers) setSheetMarkers(msg.sheetMarkers);
+            showToast(
+              msg.fromJsonSound
+                ? 'JsonSound 音频与拍点已自动同步回流'
+                : '本地素材已原地热更新（免清缓存）',
+              2600
+            );
+          } else if (msg.type === 'export:progress') {
+            setExportProgress(msg.percent);
+          }
+        } catch {
+          // ignore malformed ws message
+        }
+      };
+    };
+
+    connect();
+    return () => {
+      if (reconnectTimer) window.clearTimeout(reconnectTimer);
+      ws?.close();
+    };
+  }, [showToast, projectPath]);
+
+  return {
+    project,
+    projectPath,
+    mediaVersions,
+    autoScores,
+    sheetMarkers,
+    connected,
+    saving,
+    changedClipIds,
+    aiDiff,
+    toast,
+    exportProgress,
+    lastExportPath,
+    canUndo: historyRef.current.length > 0,
+    canRedo: futureRef.current.length > 0,
+    updateProject,
+    undo,
+    redo,
+    revertLastAiEdit,
+    dismissAiDiff,
+    openProjectFile,
+    exportMp4,
+    exportCapCut,
+    sendToJsonSound,
+    revealInExplorer,
+    showToast,
+  };
+}

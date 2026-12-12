@@ -1,0 +1,382 @@
+import { useEffect, useRef, useState } from 'react';
+import {
+  AudioLines,
+  Check,
+  ChevronDown,
+  Download,
+  ExternalLink,
+  PanelLeft,
+  Redo2,
+  Sparkles,
+  Undo2,
+  X,
+} from 'lucide-react';
+import type { ExportPreset, ProjectData } from '../types.ts';
+
+interface CapCutTarget {
+  id: 'capcut' | 'jianying';
+  name: string;
+  rootDir: string;
+  exists: boolean;
+}
+
+interface TopBarProps {
+  project: ProjectData;
+  projectPath: string;
+  connected: boolean;
+  saving: boolean;
+  exportProgress: number | null;
+  lastExportPath: string | null;
+  canUndo: boolean;
+  canRedo: boolean;
+  isMaximized?: boolean;
+  assetsOpen: boolean;
+  onToggleAssets: () => void;
+  onOpenProjectHub: () => void;
+  onUndo: () => void;
+  onRedo: () => void;
+  onOpenPath: (path: string) => Promise<boolean>;
+  onRequestNativeOpen?: () => void;
+  onExportMp4: (preset: ExportPreset) => void;
+  onExportCapCut: (target: 'capcut' | 'jianying') => void;
+  onSendToJsonSound: () => void;
+  onRevealPath: (path: string) => void;
+}
+
+const EXPORT_PRESETS: Array<{ id: ExportPreset; label: string; desc: string }> = [
+  { id: 'draft', label: '草稿快出', desc: '720p · 极速编码' },
+  { id: 'standard', label: '标准成片', desc: '原分辨率 · 均衡画质' },
+  { id: 'high', label: '高画质', desc: '原分辨率 · CRF 16' },
+];
+
+export function TopBar({
+  project,
+  projectPath,
+  connected,
+  saving,
+  exportProgress,
+  lastExportPath,
+  canUndo,
+  canRedo,
+  isMaximized = false,
+  assetsOpen,
+  onToggleAssets,
+  onOpenProjectHub,
+  onUndo,
+  onRedo,
+  onOpenPath,
+  onRequestNativeOpen,
+  onExportMp4,
+  onExportCapCut,
+  onSendToJsonSound,
+  onRevealPath,
+}: TopBarProps) {
+  const [editingPath, setEditingPath] = useState(false);
+  const [pathDraft, setPathDraft] = useState(projectPath);
+  const [exportMenuOpen, setExportMenuOpen] = useState(false);
+  const [preset, setPreset] = useState<ExportPreset>('standard');
+  const [capCutTargets, setCapCutTargets] = useState<CapCutTarget[]>([]);
+  const exportMenuRef = useRef<HTMLDivElement>(null);
+
+  const isDesktop = Boolean(window.chrome?.webview);
+  void onRequestNativeOpen;
+
+  useEffect(() => {
+    if (!exportMenuOpen) return;
+    fetch('/api/capcut/targets')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d?.targets && setCapCutTargets(d.targets))
+      .catch(() => {});
+
+    const onOutside = (e: PointerEvent) => {
+      if (exportMenuRef.current && !exportMenuRef.current.contains(e.target as Node)) {
+        setExportMenuOpen(false);
+      }
+    };
+    window.addEventListener('pointerdown', onOutside);
+    return () => window.removeEventListener('pointerdown', onOutside);
+  }, [exportMenuOpen]);
+
+  const submitPath = async () => {
+    if (!pathDraft.trim()) {
+      setEditingPath(false);
+      return;
+    }
+    const ok = await onOpenPath(pathDraft.trim());
+    if (ok) setEditingPath(false);
+  };
+
+  const handleTitlebarPointerDown = (e: React.PointerEvent<HTMLElement>) => {
+    if (!isDesktop || e.button !== 0) return;
+    const target = e.target as HTMLElement;
+    if (target.closest('button, input, a, [data-no-drag]')) return;
+
+    if (e.detail === 2) {
+      window.chrome?.webview?.postMessage({ type: 'window-maximize' });
+    } else {
+      window.chrome?.webview?.postMessage({ type: 'window-drag' });
+    }
+  };
+
+  return (
+    <header
+      onPointerDown={handleTitlebarPointerDown}
+      className="h-12 shrink-0 bg-white border-b border-gray-200/85 pl-4 pr-2.5 flex items-center justify-between gap-4 select-none relative z-40"
+    >
+      {/* Left: Zen Brand + Project Switcher + Subtle Sync Dot */}
+      <div className="flex items-center gap-2 min-w-0">
+        <button
+          onClick={onOpenProjectHub}
+          className="flex items-center gap-2 px-1.5 py-1 rounded-lg hover:bg-gray-100/90 transition-colors min-w-0 cursor-pointer"
+          title={`切换或新建工程\n当前文件: ${projectPath}\n规格: ${project.meta.width}×${project.meta.height} · ${project.meta.fps}fps`}
+        >
+          <img
+            src="/icon.png"
+            alt="JsonCut"
+            className="w-6 h-6 rounded-md shadow-xs border border-gray-200/80 object-cover pointer-events-none shrink-0"
+          />
+          <span className="font-semibold text-[13px] tracking-tight text-gray-900 truncate max-w-[260px]">
+            {project.meta.title || 'JsonCut'}
+          </span>
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
+              !connected ? 'bg-gray-300' : saving ? 'bg-amber-400 animate-pulse' : 'bg-emerald-500'
+            }`}
+            title={!connected ? '重连中' : saving ? '同步中' : '实时热同步已连接'}
+          />
+          <ChevronDown className="w-3 h-3 text-gray-400 shrink-0" />
+        </button>
+
+        <button
+          onClick={onToggleAssets}
+          className={`p-1.5 rounded-md transition-colors shrink-0 cursor-pointer ${
+            assetsOpen
+              ? 'bg-gray-900 text-white'
+              : 'text-gray-400 hover:text-gray-800 hover:bg-gray-100'
+          }`}
+          title="展开 / 收起左侧素材库"
+        >
+          <PanelLeft className="w-3.5 h-3.5" />
+        </button>
+
+        {editingPath && (
+          <div className="flex items-center gap-1.5" data-no-drag>
+            <input
+              value={pathDraft}
+              onChange={(e) => setPathDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') void submitPath();
+                if (e.key === 'Escape') setEditingPath(false);
+              }}
+              placeholder="输入本地 project.json 路径..."
+              autoFocus
+              className="w-72 text-xs font-mono-num px-2.5 py-1 rounded-md border border-blue-400 bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
+            />
+            <button
+              onClick={() => void submitPath()}
+              className="p-1 rounded-md bg-gray-900 text-white hover:bg-gray-800 cursor-pointer"
+              title="打开"
+            >
+              <Check className="w-3.5 h-3.5" />
+            </button>
+            <button
+              onClick={() => setEditingPath(false)}
+              className="p-1 rounded-md text-gray-500 hover:bg-gray-100 cursor-pointer"
+              title="取消"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+      </div>
+
+      {/* Center: Clean Draggable Whitespace */}
+      <div className="flex-1" />
+
+      {/* Right: Undo/Redo + Export Popover + Frameless Window Controls */}
+      <div className="flex items-center gap-1 shrink-0">
+        <button
+          onClick={onUndo}
+          disabled={!canUndo}
+          className="p-1.5 rounded-md text-gray-500 hover:text-gray-900 hover:bg-gray-100 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+          title="撤销 (Ctrl+Z)"
+        >
+          <Undo2 className="w-3.5 h-3.5" />
+        </button>
+        <button
+          onClick={onRedo}
+          disabled={!canRedo}
+          className="p-1.5 rounded-md text-gray-500 hover:text-gray-900 hover:bg-gray-100 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+          title="重做 (Ctrl+Shift+Z)"
+        >
+          <Redo2 className="w-3.5 h-3.5" />
+        </button>
+
+        <div className="h-3.5 w-px bg-gray-200 mx-1" />
+
+        {/* Sleek Export Popover Trigger */}
+        <div className="relative" ref={exportMenuRef} data-no-drag>
+          <button
+            onClick={() => setExportMenuOpen((o) => !o)}
+            disabled={exportProgress !== null}
+            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111827] hover:bg-[#1F2937] disabled:bg-gray-700 text-white text-xs font-medium shadow-xs transition-colors cursor-pointer"
+          >
+            <Download className="w-3.5 h-3.5" />
+            <span className="font-mono-num">
+              {exportProgress !== null ? `导出中 ${exportProgress}%` : '导出'}
+            </span>
+            {exportProgress === null && <ChevronDown className="w-3 h-3 opacity-70" />}
+          </button>
+
+          {exportMenuOpen && (
+            <div className="absolute right-0 top-10 w-68 bg-white rounded-xl border border-gray-200/95 shadow-[0_16px_44px_rgba(15,23,42,0.14)] p-3 space-y-3 z-50">
+              {/* MP4 Export Section */}
+              <div className="space-y-2">
+                <div className="text-[11px] font-medium text-gray-400 uppercase tracking-wider">
+                  渲染导出 MP4
+                </div>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {EXPORT_PRESETS.map((p) => (
+                    <button
+                      key={p.id}
+                      onClick={() => setPreset(p.id)}
+                      className={`px-2 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                        preset === p.id
+                          ? 'bg-gray-900 border-gray-900 text-white'
+                          : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                      }`}
+                    >
+                      <div className="text-[11px] font-medium">{p.label}</div>
+                      <div
+                        className={`text-[9px] mt-0.5 ${
+                          preset === p.id ? 'text-gray-300' : 'text-gray-400'
+                        }`}
+                      >
+                        {p.desc.split(' · ')[0]}
+                      </div>
+                    </button>
+                  ))}
+                </div>
+                <button
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    onExportMp4(preset);
+                  }}
+                  className="w-full py-2 rounded-lg bg-[#111827] hover:bg-[#1F2937] text-white text-xs font-medium flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  <span>开始渲染 MP4</span>
+                </button>
+              </div>
+
+              {/* CapCut / Jianying Draft Bridge */}
+              <div className="pt-2.5 border-t border-gray-100 space-y-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-400 uppercase tracking-wider">
+                  <Sparkles className="w-3 h-3 text-blue-600" />
+                  <span>导入到 CapCut 精修</span>
+                </div>
+                <div className="space-y-1.5">
+                  {capCutTargets.length === 0 ? (
+                    <div className="px-2.5 py-2 rounded-lg bg-gray-50 text-[11px] text-gray-400 text-center">
+                      未检测到本机 CapCut 草稿目录
+                    </div>
+                  ) : (
+                    capCutTargets.map((t) => (
+                      <button
+                        key={t.id}
+                        onClick={() => {
+                          setExportMenuOpen(false);
+                          onExportCapCut(t.id);
+                        }}
+                        className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 text-xs font-medium text-gray-700 flex items-center justify-between transition-colors cursor-pointer"
+                      >
+                        <span>生成 {t.name} 多轨草稿</span>
+                        <span className="text-[10px] text-emerald-600 font-medium">已就绪</span>
+                      </button>
+                    ))
+                  )}
+                </div>
+              </div>
+
+              {/* Reverse Bridge: JsonCut -> JsonSound Original Scoring */}
+              <div className="pt-2.5 border-t border-gray-100 space-y-2">
+                <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-400 uppercase tracking-wider">
+                  <AudioLines className="w-3 h-3 text-emerald-600" />
+                  <span>反向协同 JsonSound</span>
+                </div>
+                <button
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    onSendToJsonSound();
+                  }}
+                  className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-emerald-50 hover:border-emerald-200 hover:text-emerald-800 text-xs font-medium text-gray-700 flex items-center justify-between transition-colors cursor-pointer"
+                >
+                  <span>发给 JsonSound 踩点编曲</span>
+                  <span className="text-[10px] text-gray-400">出动作点</span>
+                </button>
+              </div>
+
+              {/* Quick Reveal Last Export */}
+              {lastExportPath && (
+                <div className="pt-2 border-t border-gray-100">
+                  <button
+                    onClick={() => {
+                      onRevealPath(lastExportPath);
+                      setExportMenuOpen(false);
+                    }}
+                    className="w-full px-2.5 py-1.5 rounded-lg text-[11px] text-blue-600 hover:bg-blue-50 flex items-center justify-center gap-1.5 font-medium cursor-pointer"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    <span>打开上次导出位置</span>
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {isDesktop && (
+          <>
+            <div className="h-3.5 w-px bg-gray-200 ml-2 mr-1" />
+            <div className="flex items-center gap-0.5" data-no-drag>
+              <button
+                onClick={() => window.chrome?.webview?.postMessage({ type: 'window-minimize' })}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-gray-800 hover:bg-gray-100 transition-colors cursor-pointer"
+                title="最小化"
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                  <path d="M1.5 5H8.5" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+                </svg>
+              </button>
+              <button
+                onClick={() => window.chrome?.webview?.postMessage({ type: 'window-maximize' })}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-gray-800 hover:bg-gray-100 transition-colors cursor-pointer"
+                title={isMaximized ? '还原窗口' : '最大化'}
+              >
+                {isMaximized ? (
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                    <rect x="1.5" y="3" width="5.5" height="5.5" rx="1" stroke="currentColor" strokeWidth="1.15" />
+                    <path d="M3.5 3V2.2C3.5 1.81 3.81 1.5 4.2 1.5H7.8C8.19 1.5 8.5 1.81 8.5 2.2V5.8C8.5 6.19 8.19 6.5 7.8 6.5H7" stroke="currentColor" strokeWidth="1.15" strokeLinecap="round" />
+                  </svg>
+                ) : (
+                  <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                    <rect x="1.75" y="1.75" width="6.5" height="6.5" rx="1.2" stroke="currentColor" strokeWidth="1.2" />
+                  </svg>
+                )}
+              </button>
+              <button
+                onClick={() => window.chrome?.webview?.postMessage({ type: 'window-close' })}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-white hover:bg-red-500 transition-colors cursor-pointer"
+                title="关闭"
+              >
+                <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
+                  <path d="M2 2L8 8M8 2L2 8" stroke="currentColor" strokeWidth="1.25" strokeLinecap="round" />
+                </svg>
+              </button>
+            </div>
+          </>
+        )}
+      </div>
+    </header>
+  );
+}

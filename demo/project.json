@@ -1,0 +1,221 @@
+{
+  "version": "1.0",
+  "meta": {
+    "title": "JsonCut Demo Cut",
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "background": "#FFFFFF"
+  },
+  "assets": {
+    "scene_intro": {
+      "type": "video",
+      "src": "./media/scene_intro.mp4",
+      "duration": 5,
+      "width": 1280,
+      "height": 720
+    },
+    "scene_detail": {
+      "type": "video",
+      "src": "./media/scene_detail.mp4",
+      "duration": 5,
+      "width": 1280,
+      "height": 720
+    },
+    "ambient_bgm": {
+      "type": "audio",
+      "src": "./media/ambient_bgm.mp3",
+      "duration": 10
+    },
+    "jsonsound_bit8": {
+      "type": "audio",
+      "src": "C:\\Users\\39173\\Downloads\\Ed Sheeran - Shape of You (Lyrics).mp3",
+      "duration": 231.52
+    }
+  },
+  "tracks": [
+    {
+      "id": "track_video_1",
+      "type": "video",
+      "name": "主视频轨",
+      "clips": [
+        {
+          "id": "clip_intro",
+          "name": "开场画面",
+          "assetId": "scene_intro",
+          "start": 0.37,
+          "duration": 1.89,
+          "trimStart": 0.2,
+          "volume": 0.9,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          }
+        },
+        {
+          "id": "clip_detail",
+          "name": "细节展示",
+          "assetId": "scene_detail",
+          "start": 2.26,
+          "duration": 4.42,
+          "trimStart": 0.07,
+          "volume": 0.8,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1.05,
+            "rotation": 0,
+            "opacity": 1
+          },
+          "ffmpegFilter": "gblur=sigma=4",
+          "speed": 1
+        },
+        {
+          "id": "clip_intro_gej",
+          "name": "开场画面 (2)",
+          "assetId": "scene_intro",
+          "start": 7.12,
+          "duration": 2.28,
+          "trimStart": 2.09,
+          "volume": 0.9,
+          "transform": {
+            "scale": 1,
+            "x": 0,
+            "rotation": 0,
+            "opacity": 1,
+            "y": 0
+          },
+          "speed": 1.25,
+          "ffmpegFilter": "eq=contrast=1.18:saturation=1.12:brightness=-0.02"
+        }
+      ]
+    },
+    {
+      "id": "track_text_1",
+      "type": "text",
+      "name": "字幕轨",
+      "clips": [
+        {
+          "id": "txt_title",
+          "name": "主标题",
+          "text": "AI 写 JSON，你来随手微调",
+          "start": 0.16,
+          "duration": 3.41,
+          "transform": {
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1,
+            "x": 13,
+            "y": 77
+          },
+          "style": {
+            "fontSize": 44,
+            "fontWeight": 600,
+            "color": "#111827",
+            "backgroundColor": "rgba(255,255,255,0.88)",
+            "padding": 16,
+            "borderRadius": 12,
+            "align": "center"
+          }
+        },
+        {
+          "id": "txt_vw1r",
+          "name": "新字幕",
+          "text": "双击直接修改字幕",
+          "start": 3.57,
+          "duration": 6.62,
+          "transform": {
+            "x": 0,
+            "y": 220,
+            "scale": 1,
+            "opacity": 1
+          },
+          "style": {
+            "fontSize": 42,
+            "fontWeight": 600,
+            "color": "#111827",
+            "backgroundColor": "rgba(255,255,255,0.9)",
+            "padding": 14,
+            "borderRadius": 12,
+            "align": "center"
+          }
+        }
+      ]
+    },
+    {
+      "id": "track_text_vw1r",
+      "type": "text",
+      "name": "字幕轨 2",
+      "clips": [
+        {
+          "id": "txt_second",
+          "name": "副标题",
+          "text": "双击文字直接改，拖时间轴立刻写回 JSON",
+          "start": 10.03,
+          "duration": 3.6,
+          "transform": {
+            "x": 0,
+            "y": 220,
+            "scale": 1,
+            "opacity": 1
+          },
+          "style": {
+            "fontSize": 38,
+            "fontWeight": 500,
+            "color": "#FFFFFF",
+            "backgroundColor": "rgba(17,24,39,0.82)",
+            "padding": 14,
+            "borderRadius": 12,
+            "align": "center"
+          }
+        }
+      ]
+    },
+    {
+      "id": "track_audio_1",
+      "type": "audio",
+      "name": "背景音乐",
+      "clips": [
+        {
+          "id": "clip_jsonsound_bit8",
+          "name": "[JsonSound] Ed Sheeran - Shape of You (Lyrics)",
+          "assetId": "jsonsound_bit8",
+          "start": 0,
+          "duration": 231.52,
+          "trimStart": 0,
+          "volume": 0.85,
+          "fadeIn": 0.2,
+          "fadeOut": 0.5
+        }
+      ]
+    },
+    {
+      "id": "track_jsonsound_1",
+      "type": "audio",
+      "name": "JsonSound 轨 1",
+      "clips": [
+        {
+          "id": "clip_nuwf",
+          "name": "ambient_bgm",
+          "assetId": "ambient_bgm",
+          "start": 0,
+          "duration": 10,
+          "trimStart": 0,
+          "volume": 0.85,
+          "fadeIn": 0.1,
+          "fadeOut": 0.3
+        }
+      ]
+    },
+    {
+      "id": "track_video_7wcb",
+      "type": "video",
+      "name": "视频轨 2",
+      "clips": []
+    }
+  ],
+  "annotations": []
+}

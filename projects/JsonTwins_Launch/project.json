@@ -1,0 +1,310 @@
+{
+  "version": "1.0",
+  "meta": {
+    "title": "Json双子星 · 商业宣传片 (v4b 紧凑桑巴版)",
+    "width": 1920,
+    "height": 1080,
+    "fps": 30,
+    "background": "#F8F9FB"
+  },
+  "assets": {
+    "s01_hook": {
+      "type": "video",
+      "src": "./media/v4b/01_hook.mp4",
+      "duration": 1.88,
+      "width": 1920,
+      "height": 1080
+    },
+    "s02_twins": {
+      "type": "video",
+      "src": "./media/v4b/02_twins.mp4",
+      "duration": 1.88,
+      "width": 1920,
+      "height": 1080
+    },
+    "s03_livesync": {
+      "type": "video",
+      "src": "./media/v4b/03_livesync.mp4",
+      "duration": 3.75,
+      "width": 1920,
+      "height": 1080
+    },
+    "s04_control": {
+      "type": "video",
+      "src": "./media/v4b/04_control.mp4",
+      "duration": 3.75,
+      "width": 1920,
+      "height": 1080
+    },
+    "s05_jsonsound": {
+      "type": "video",
+      "src": "./media/v4b/05_jsonsound.mp4",
+      "duration": 2.81,
+      "width": 1920,
+      "height": 1080
+    },
+    "s06_loop": {
+      "type": "video",
+      "src": "./media/v4b/06_loop.mp4",
+      "duration": 2.81,
+      "width": 1920,
+      "height": 1080
+    },
+    "s07_climax": {
+      "type": "video",
+      "src": "./media/v4b/07_climax.mp4",
+      "duration": 1.88,
+      "width": 1920,
+      "height": 1080
+    },
+    "s08_outro": {
+      "type": "video",
+      "src": "./media/v4b/08_outro.mp4",
+      "duration": 2.81,
+      "width": 1920,
+      "height": 1080
+    },
+    "a_samba_score": {
+      "type": "audio",
+      "src": "./media/v4b/demon_shot_deluxe_128bpm.wav",
+      "sheetSrc": "./media/v4b/samba_score_128bpm.sheet.json",
+      "duration": 21.48
+    }
+  },
+  "tracks": [
+    {
+      "id": "track_video_main",
+      "type": "video",
+      "name": "主视频轨",
+      "clips": [
+        {
+          "id": "clip_01_hook",
+          "name": "01 浮空痛点",
+          "assetId": "s01_hook",
+          "start": 0,
+          "duration": 1.88,
+          "trimStart": 0,
+          "fadeIn": 0.12,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          }
+        },
+        {
+          "id": "clip_02_twins",
+          "name": "02 双子星亮相",
+          "assetId": "s02_twins",
+          "start": 1.88,
+          "duration": 1.87,
+          "trimStart": 0,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          }
+        },
+        {
+          "id": "clip_03_livesync",
+          "name": "03 实拍热同步·鼠标交互",
+          "assetId": "s03_livesync",
+          "start": 3.75,
+          "duration": 3.75,
+          "trimStart": 0,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          }
+        },
+        {
+          "id": "clip_04_control",
+          "name": "04 实拍镜头·标点与滤镜",
+          "assetId": "s04_control",
+          "start": 7.5,
+          "duration": 3.75,
+          "trimStart": 0,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          }
+        },
+        {
+          "id": "clip_05_jsonsound",
+          "name": "05 JsonSound 实拍听音与编曲",
+          "assetId": "s05_jsonsound",
+          "start": 11.25,
+          "duration": 2.81,
+          "trimStart": 0,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          }
+        },
+        {
+          "id": "clip_06_loop",
+          "name": "06 时序闭环",
+          "assetId": "s06_loop",
+          "start": 14.06,
+          "duration": 2.81,
+          "trimStart": 0,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          }
+        },
+        {
+          "id": "clip_07_climax",
+          "name": "07 桑巴四连重击",
+          "assetId": "s07_climax",
+          "start": 16.87,
+          "duration": 1.88,
+          "trimStart": 0,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          }
+        },
+        {
+          "id": "clip_08_outro",
+          "name": "08 纯白定版",
+          "assetId": "s08_outro",
+          "start": 18.75,
+          "duration": 2.81,
+          "trimStart": 0,
+          "fadeOut": 0.35,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          }
+        }
+      ]
+    },
+    {
+      "id": "track_audio_score",
+      "type": "audio",
+      "name": "JsonSound 原创配乐轨",
+      "clips": [
+        {
+          "id": "clip_samba_score",
+          "name": "[JsonSound] Demon's Groove Deluxe · 14轨立体声重低音 128 BPM",
+          "assetId": "a_samba_score",
+          "start": 0,
+          "duration": 21.48,
+          "trimStart": 0,
+          "volume": 1
+        }
+      ]
+    }
+  ],
+  "annotations": [
+    {
+      "id": "note_mgf5",
+      "time": 2.48,
+      "clipId": "clip_01_hook",
+      "text": "第一幕为什么好，因为是浮空的。",
+      "resolved": true
+    },
+    {
+      "id": "note_mog8",
+      "time": 2.48,
+      "clipId": "tag_01",
+      "text": "角标不要",
+      "resolved": true
+    },
+    {
+      "id": "note_onmj",
+      "time": 7.82,
+      "clipId": "clip_03_livesync",
+      "text": "这里观感差，要那种像精密仪器拆解的3D视频那样，前端是UI，后端是Json文件的改动",
+      "resolved": true
+    },
+    {
+      "id": "note_pqbr",
+      "time": 12.33,
+      "clipId": "clip_04_control",
+      "text": "后面观感差一样的原因。",
+      "resolved": true
+    },
+    {
+      "id": "note_qfyk",
+      "time": 19.6,
+      "clipId": "clip_06_loop",
+      "text": "这里卡片都没出完就有信息流动的",
+      "resolved": true
+    },
+    {
+      "id": "note_qw4d",
+      "time": 24.33,
+      "clipId": "clip_07_climax",
+      "text": "整体动效差点意思",
+      "resolved": true
+    },
+    {
+      "id": "note_rh8m",
+      "time": 24.33,
+      "clipId": "clip_07_climax",
+      "text": "节奏要快，像桑巴舞曲一样",
+      "resolved": true
+    },
+    {
+      "id": "note_ge3e",
+      "time": 11.76,
+      "clipId": "clip_03_livesync",
+      "text": "摇的有点头晕，动效慢点，屏幕放大，现在空的位置太多了，然后字幕也跟着做3D效果。",
+      "resolved": true
+    },
+    {
+      "id": "note_h1u0",
+      "time": 12.65,
+      "clipId": "clip_03_livesync",
+      "text": "用真实镜头最好。",
+      "resolved": true
+    },
+    {
+      "id": "note_izbn",
+      "time": 7.55,
+      "text": "03这段就是摇得太厉害了，做一个固定视角，放大，然后做那种鼠标在上面动的效果",
+      "resolved": true
+    },
+    {
+      "id": "note_ktx2",
+      "time": 15.71,
+      "text": "这里有点虚假宣传了，真实页面没有这个，所以用实拍页面更好",
+      "resolved": true
+    },
+    {
+      "id": "note_lfdv",
+      "time": 9.38,
+      "text": "这个感觉对胃了",
+      "resolved": true
+    },
+    {
+      "id": "note_lxrm",
+      "time": 2.69,
+      "text": "前面两幕有点拖沓。",
+      "resolved": true
+    }
+  ]
+}
