@@ -122,16 +122,23 @@ export function PreviewCanvas({
       src: string;
       rawSrc: string;
       posterUrl?: string;
+      tailPosterUrl?: string;
       assetType: 'video' | 'audio' | 'image';
       isProxied: boolean;
       proxyKey: string | null;
+      prevButtClipId?: string;
     }> = [];
     for (const track of project.tracks) {
       if (track.type !== 'video' && track.type !== 'audio') continue;
-      for (const clip of track.clips) {
+      const sortedClips = [...track.clips].sort((a, b) => a.start - b.start);
+      for (let idx = 0; idx < sortedClips.length; idx++) {
+        const clip = sortedClips[idx];
         if (!clip.assetId) continue;
         const asset = project.assets[clip.assetId];
         if (!asset) continue;
+        const prevClip = idx > 0 ? sortedClips[idx - 1] : undefined;
+        const isButtJoined =
+          prevClip && Math.abs(prevClip.start + prevClip.duration - clip.start) <= 0.06;
         const mediaVer = mediaVersions[asset.src] || 0;
         const needsProxy =
           asset.type === 'video' &&
@@ -148,6 +155,10 @@ export function PreviewCanvas({
           : null;
         const proxiedUrl = proxyKey ? proxyMap[proxyKey] : undefined;
         const posterTime = Math.max(0.05, clip.trimStart ?? 0);
+        const tailTime = Math.max(
+          0.05,
+          (clip.trimStart ?? 0) + Math.max(0, clip.duration - 0.06) * (clip.speed ?? 1)
+        );
         list.push({
           track,
           clip,
@@ -157,14 +168,36 @@ export function PreviewCanvas({
             asset.type === 'video'
               ? `/api/frame?src=${encodeURIComponent(asset.src)}&t=${posterTime.toFixed(2)}&v=${mediaVer}`
               : undefined,
+          tailPosterUrl:
+            asset.type === 'video'
+              ? `/api/frame?src=${encodeURIComponent(asset.src)}&t=${tailTime.toFixed(2)}&v=${mediaVer}`
+              : undefined,
           assetType: asset.type,
           isProxied: Boolean(proxiedUrl),
           proxyKey,
+          prevButtClipId: isButtJoined ? prevClip.id : undefined,
         });
       }
     }
     return list;
   }, [project, mediaVersions, proxyMap]);
+
+  // Identify outgoing clips that must stay visible underneath an active incoming dissolve transition
+  const dissolveUnderlayIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const item of mediaClips) {
+      if (item.track.type !== 'video' || item.track.hidden) continue;
+      const { clip, prevButtClipId } = item;
+      if (!prevButtClipId) continue;
+      const tr = clip.transitionIn;
+      if (tr?.type === 'dissolve' && tr.duration > 0.01) {
+        if (currentTime >= clip.start && currentTime < clip.start + Math.min(clip.duration, tr.duration)) {
+          ids.add(prevButtClipId);
+        }
+      }
+    }
+    return ids;
+  }, [mediaClips, currentTime]);
 
   // Request FFmpeg single-clip proxy lazily (debounced 280ms) whenever a clip has ffmpegFilter or custom speed
   useEffect(() => {
@@ -235,12 +268,17 @@ export function PreviewCanvas({
       const el = mediaRefs.current.get(clip.id);
       if (!el) continue;
 
+      const isUnderlay = dissolveUnderlayIds.has(clip.id);
       const isActive =
         !track.hidden && currentTime >= clip.start && currentTime < clip.start + clip.duration;
       const clipSpeed = isProxied ? 1 : Math.max(0.25, Math.min(4, clip.speed ?? 1));
-      const rawTargetTime = isProxied
-        ? Math.max(0, currentTime - clip.start)
-        : Math.max(0, (clip.trimStart ?? 0) + (currentTime - clip.start) * clipSpeed);
+      const rawTargetTime = isUnderlay
+        ? isProxied
+          ? Math.max(0, clip.duration - 0.04)
+          : Math.max(0, (clip.trimStart ?? 0) + Math.max(0, clip.duration - 0.04) * clipSpeed)
+        : isProxied
+          ? Math.max(0, currentTime - clip.start)
+          : Math.max(0, (clip.trimStart ?? 0) + (currentTime - clip.start) * clipSpeed);
       // At paused t=0, nudge 40ms into frame 1 so Chromium/WebView2 paints a crisp real frame immediately
       const targetTime =
         !isPlaying && track.type === 'video' && rawTargetTime < 0.04 ? 0.04 : rawTargetTime;
@@ -248,7 +286,7 @@ export function PreviewCanvas({
       // Volume + solo + fade calculation
       const isMutedBySolo = soloTrackIds.size > 0 && !soloTrackIds.has(track.id);
       const effectiveMuted = track.muted === true || isMutedBySolo;
-      let vol = effectiveMuted ? 0 : (clip.volume ?? 1);
+      let vol = effectiveMuted || isUnderlay ? 0 : (clip.volume ?? 1);
       if (isActive && vol > 0) {
         const localT = currentTime - clip.start;
         if (clip.fadeIn && localT < clip.fadeIn) {
@@ -261,7 +299,16 @@ export function PreviewCanvas({
       el.volume = Math.max(0, Math.min(1, vol));
       el.muted = !isActive || effectiveMuted;
 
-      if (isActive) {
+      if (isUnderlay) {
+        if (!el.paused) el.pause();
+        if (Math.abs(el.currentTime - targetTime) > 0.06) {
+          try {
+            el.currentTime = targetTime;
+          } catch {
+            // ignore before metadata loaded
+          }
+        }
+      } else if (isActive) {
         const isForward = isPlaying && playbackRate > 0;
         const absRate = Math.max(0.25, Math.min(4, Math.abs(playbackRate) * clipSpeed));
         if (isForward && Math.abs(el.playbackRate - absRate) > 0.05) {
@@ -284,7 +331,7 @@ export function PreviewCanvas({
         if (!el.paused) el.pause();
       }
     }
-  }, [mediaClips, currentTime, isPlaying, playbackRate, soloTrackIds]);
+  }, [mediaClips, dissolveUnderlayIds, currentTime, isPlaying, playbackRate, soloTrackIds]);
 
   // Direct drag-to-move on canvas
   const startDragMove = (e: React.PointerEvent, clip: Clip) => {
@@ -412,7 +459,7 @@ export function PreviewCanvas({
   };
 
   return (
-    <div className="flex-1 flex flex-col bg-[#F5F5F7] min-w-0 min-h-0 relative select-none">
+    <div className="flex-1 flex flex-col bg-[#F5F6F8] min-w-0 min-h-0 relative select-none">
       {/* Centered Preview Stage */}
       <div
         ref={containerRef}
@@ -452,14 +499,16 @@ export function PreviewCanvas({
               />
             ))}
 
-          {/* Video & Image Layers (with real-time 2-point motion & 4 lightweight transitions) */}
+          {/* Video & Image Layers (with real-time 2-point motion & true cross-dissolve / flash / fadeblack) */}
           {mediaClips
             .filter((item) => item.track.type === 'video')
-            .map(({ track, clip, src, posterUrl, assetType, isProxied }) => {
+            .map(({ track, clip, src, posterUrl, tailPosterUrl, assetType, isProxied, prevButtClipId }) => {
+              const isUnderlay = dissolveUnderlayIds.has(clip.id);
               const isActive =
                 !track.hidden && currentTime >= clip.start && currentTime < clip.start + clip.duration;
+              const isVisible = isActive || isUnderlay;
               const isSelected = selectedClipId === clip.id;
-              const localT = Math.max(0, currentTime - clip.start);
+              const localT = isUnderlay ? clip.duration : Math.max(0, currentTime - clip.start);
               const progress = clip.duration > 0 ? easeProgress(localT / clip.duration, clip.motion?.easing ?? 'easeInOut') : 0;
 
               const baseX = clip.transform?.x ?? 0;
@@ -486,11 +535,14 @@ export function PreviewCanvas({
                 const transType = clip.transitionIn?.type ?? 'none';
                 const transDur = Math.min(clip.duration, Math.max(0, clip.transitionIn?.duration ?? 0));
                 if (transType === 'dissolve' && transDur > 0.01 && localT < transDur) {
-                  opacity *= Math.max(0, localT / transDur);
+                  const ratio = Math.max(0, Math.min(1, localT / transDur));
+                  // If butt-joined over an outgoing clip, cross-dissolve smoothly 0->1 over the outgoing clip;
+                  // if standalone with no outgoing clip and paused right at t=start, keep faint preview (0.2) so canvas never looks broken.
+                  opacity *= !prevButtClipId && !isPlaying && ratio < 0.05 ? 0.2 : ratio;
                 } else if (transType === 'fadeblack' && transDur > 0.01 && localT < transDur) {
-                  blackDipOpacity = Math.max(0, 1 - localT / transDur);
+                  blackDipOpacity = Math.max(0, (1 - localT / transDur) * 0.9);
                 } else if (transType === 'flash' && transDur > 0.01 && localT < transDur) {
-                  flashOpacity = Math.max(0, 1 - localT / transDur);
+                  flashOpacity = Math.max(0, (1 - localT / transDur) * 0.85);
                 } else if (clip.fadeIn && clip.fadeIn > 0 && localT < clip.fadeIn) {
                   opacity *= Math.max(0, localT / clip.fadeIn);
                 }
@@ -501,18 +553,20 @@ export function PreviewCanvas({
 
               const videoRenderKey = `${clip.id}:${src}`;
               const isVideoReady = readyVideos.has(videoRenderKey);
+              const activePoster = isUnderlay ? tailPosterUrl || posterUrl : posterUrl;
 
               return (
                 <div key={clip.id} className="contents">
                   <div
                     onPointerDown={(e) => isActive && startDragMove(e, clip)}
                     className={`absolute inset-0 flex items-center justify-center ${
-                      isActive ? 'pointer-events-auto cursor-move' : 'pointer-events-none opacity-0'
+                      isActive ? 'pointer-events-auto cursor-move' : 'pointer-events-none'
                     }`}
                     style={{
-                      visibility: isActive ? 'visible' : 'hidden',
+                      visibility: isVisible ? 'visible' : 'hidden',
+                      zIndex: isUnderlay ? 1 : isActive ? 2 : 0,
                       transform: `translate(${x}px, ${y}px) scale(${scale}) rotate(${rotation}deg)`,
-                      opacity: isActive ? opacity : 0,
+                      opacity: isVisible ? opacity : 0,
                     }}
                   >
                     {assetType === 'image' ? (
@@ -523,9 +577,9 @@ export function PreviewCanvas({
                       />
                     ) : (
                       <>
-                        {posterUrl && !isVideoReady && (
+                        {activePoster && !isVideoReady && (
                           <img
-                            src={posterUrl}
+                            src={activePoster}
                             alt=""
                             className="absolute inset-0 w-full h-full object-contain pointer-events-none"
                           />
@@ -533,7 +587,7 @@ export function PreviewCanvas({
                         <video
                           key={videoRenderKey}
                           src={src}
-                          poster={posterUrl}
+                          poster={activePoster}
                           playsInline
                           muted={track.muted === true || (soloTrackIds.size > 0 && !soloTrackIds.has(track.id))}
                           preload="auto"
@@ -630,14 +684,14 @@ export function PreviewCanvas({
                   onSelectClip(clip.id);
                   setEditingTextId(clip.id);
                 }}
-                className="absolute left-1/2 top-1/2 cursor-move"
+                className="absolute left-1/2 top-1/2 cursor-move z-20"
                 style={{
                   transform: `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${scale})`,
                   opacity,
                 }}
               >
                 <div
-                  className={`relative whitespace-pre-wrap transition-shadow ${
+                  className={`relative whitespace-pre-wrap [text-wrap:balance] transition-shadow ${
                     isSelected ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-transparent' : ''
                   }`}
                   style={{
@@ -713,7 +767,7 @@ export function PreviewCanvas({
                 left: stageSize.width / 2 + (note.x ?? 0) * stageScale,
                 top: stageSize.height / 2 + (note.y ?? 0) * stageScale,
               }}
-              className="absolute -translate-x-1/2 -translate-y-1/2 z-30 w-6 h-6 rounded-full bg-blue-600 text-white text-[10px] font-mono-num font-semibold shadow-md ring-2 ring-white hover:scale-110 transition-transform flex items-center justify-center cursor-pointer"
+              className="absolute -translate-x-1/2 -translate-y-1/2 z-30 w-6 h-6 rounded-full bg-blue-600 text-white text-xs font-mono-num font-semibold shadow-md ring-2 ring-white hover:scale-110 transition-transform flex items-center justify-center cursor-pointer"
               title={`@${note.time.toFixed(2)}s (${note.x}, ${note.y}): ${note.text}`}
             >
               {idx + 1}
@@ -737,14 +791,15 @@ export function PreviewCanvas({
               className="absolute -translate-x-1/2 -translate-y-1/2 z-40"
             >
               <div className="w-3 h-3 rounded-full bg-blue-600 ring-2 ring-white shadow mx-auto mb-1.5" />
-              <div className="w-56 bg-white rounded-xl border border-gray-200 shadow-xl p-2 space-y-1.5">
-                <div className="text-[10px] font-mono-num text-gray-400 flex items-center justify-between">
+              <div className="w-60 bg-white rounded-xl border border-gray-200 shadow-xl p-2.5 space-y-2">
+                <div className="text-xs font-mono-num text-gray-600 flex items-center justify-between">
                   <span>
                     @{currentTime.toFixed(2)}s · ({draftPin.x}, {draftPin.y})
                   </span>
                   <button
                     onClick={() => setDraftPin(null)}
-                    className="text-gray-400 hover:text-gray-700 cursor-pointer"
+                    aria-label="取消插针"
+                    className="w-6 h-6 rounded-md flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
                   >
                     ×
                   </button>
@@ -844,7 +899,7 @@ export function PreviewCanvas({
 
           <div className="shrink-0 flex items-center gap-1 text-xs font-mono-num text-gray-600">
             <span className="text-gray-900 font-semibold">{formatTimecode(currentTime)}</span>
-            <span className="text-gray-400">/</span>
+            <span className="text-gray-500">/</span>
             <span>{formatTimecode(totalDuration)}</span>
             {isPlaying && playbackRate !== 1 && (
               <span className="ml-1 px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold">

@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
+  Check,
   Eye,
   EyeOff,
   Film,
@@ -63,7 +64,7 @@ interface TimelineProps {
   onOpenJsonSound: () => void;
 }
 
-const TRACK_HEADER_W = 216;
+const TRACK_HEADER_W = 240;
 const SNAP_THRESHOLD_PX = 8;
 const TRACK_ORDER: Record<Track['type'], number> = { video: 0, text: 1, audio: 2 };
 
@@ -384,8 +385,9 @@ export function Timeline({
 }: TimelineProps) {
   const [pxPerSec, setPxPerSec] = useState(96);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
-  const [panelHeight, setPanelHeight] = useState(276);
+  const [panelHeight, setPanelHeight] = useState(252);
   const [compact, setCompact] = useState(false);
+  const [openClusterKey, setOpenClusterKey] = useState<string | null>(null);
   const [snapLine, setSnapLine] = useState<{
     time: number;
     kind: 'clip' | 'beat';
@@ -399,6 +401,8 @@ export function Timeline({
   const scrollRef = useRef<HTMLDivElement>(null);
   const tracksContainerRef = useRef<HTMLDivElement>(null);
   const laneRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const userResizedRef = useRef(false);
+  const lastAutoFitKeyRef = useRef('');
 
   const orderedTracks = useMemo(() => {
     return [...project.tracks].sort((a, b) => TRACK_ORDER[a.type] - TRACK_ORDER[b.type]);
@@ -407,8 +411,30 @@ export function Timeline({
   const tracksRef = useRef<Track[]>(orderedTracks);
   tracksRef.current = orderedTracks;
 
+  // Adapt panel height tightly to track count unless user manually dragged the splitter
+  useEffect(() => {
+    if (userResizedRef.current) return;
+    const rowPx = compact ? 36 : 56;
+    const ideal = Math.min(320, Math.max(196, 86 + orderedTracks.length * rowPx));
+    setPanelHeight(ideal);
+  }, [orderedTracks.length, compact]);
+
+  // Auto-fit timeline zoom cleanly to content duration on initial load or project switch
+  useEffect(() => {
+    const key = `${project.meta.title}|${orderedTracks.length}|${Math.round(totalDuration)}`;
+    if (lastAutoFitKeyRef.current === key) return;
+    const scroller = scrollRef.current;
+    if (!scroller || totalDuration <= 0) return;
+    const avail = Math.max(360, scroller.clientWidth - TRACK_HEADER_W - 44);
+    const idealPx = Math.max(24, Math.min(180, Math.floor(avail / Math.max(totalDuration + 0.5, 4))));
+    setPxPerSec(idealPx);
+    scroller.scrollLeft = 0;
+    lastAutoFitKeyRef.current = key;
+  }, [project.meta.title, orderedTracks.length, totalDuration]);
+
   const startResizeTimeline = (e: React.PointerEvent) => {
     e.preventDefault();
+    userResizedRef.current = true;
     const startY = e.clientY;
     const origH = panelHeight;
     const maxH = Math.max(320, Math.round(window.innerHeight * 0.65));
@@ -484,8 +510,35 @@ export function Timeline({
     onMarkersChange?.(liveMarkers);
   }, [liveMarkers, onMarkersChange]);
 
-  const timelineSeconds = Math.max(totalDuration + 4, 12);
+  const timelineSeconds = Math.max(totalDuration + 0.8, 5);
   const timelineWidth = Math.round(timelineSeconds * pxPerSec);
+
+  // Cluster nearby annotations on the ruler so overlapping notes merge into crisp numbered pills
+  const annotationClusters = useMemo(() => {
+    const sorted = [...project.annotations].sort((a, b) => a.time - b.time);
+    const clusters: Array<{
+      key: string;
+      time: number;
+      notes: Annotation[];
+      hasUnresolved: boolean;
+    }> = [];
+    const mergeSec = 24 / Math.max(12, pxPerSec);
+    for (const note of sorted) {
+      const last = clusters[clusters.length - 1];
+      if (last && note.time - last.time <= mergeSec) {
+        last.notes.push(note);
+        if (!note.resolved) last.hasUnresolved = true;
+      } else {
+        clusters.push({
+          key: note.id,
+          time: note.time,
+          notes: [note],
+          hasUnresolved: !note.resolved,
+        });
+      }
+    }
+    return clusters;
+  }, [project.annotations, pxPerSec]);
 
   const fitToView = () => {
     const scroller = scrollRef.current;
@@ -1076,12 +1129,12 @@ export function Timeline({
                     style={{ left: t * pxPerSec }}
                   >
                     {isMajor && (
-                      <span className="text-[11px] font-mono-num text-gray-600 pl-1 pb-0.5">
+                      <span className="text-xs font-mono-num text-gray-600 pl-1 pb-0.5">
                         {t}s
                       </span>
                     )}
                     <div
-                      className={`w-px ${isMajor ? 'h-2.5 bg-gray-400/80' : 'h-1.5 bg-gray-300'}`}
+                      className={`w-px ${isMajor ? 'h-2.5 bg-gray-400/85' : 'h-1.5 bg-gray-300'}`}
                     />
                   </div>
                 );
@@ -1100,7 +1153,7 @@ export function Timeline({
                     title={m.label ? `${m.label} @ ${m.time.toFixed(2)}s` : `${m.time.toFixed(2)}s`}
                   >
                     {isSection && m.label && pxPerSec >= 34 && (
-                      <span className="absolute top-0.5 left-1 px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-300/80 text-[11px] font-medium text-emerald-800 whitespace-nowrap leading-tight">
+                      <span className="absolute top-0.5 left-1 px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-300/80 text-xs font-medium text-emerald-800 whitespace-nowrap leading-tight">
                         {m.label.replace(/\s*\(\d+\.\d+\)$/, '')}
                       </span>
                     )}
@@ -1132,24 +1185,100 @@ export function Timeline({
                 );
               })}
 
-              {project.annotations.map((note) => (
-                <button
-                  key={note.id}
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={() => {
-                    onSeek(note.time);
-                    onSelectAnnotation(note);
-                  }}
-                  aria-label={`跳转到批注 ${note.time.toFixed(2)}秒`}
-                  style={{ left: note.time * pxPerSec }}
-                  className={`absolute top-1.5 -translate-x-1/2 z-20 flex items-center justify-center w-5 h-5 rounded-full shadow-sm ring-2 ring-white transition-transform hover:scale-110 cursor-pointer ${
-                    note.resolved ? 'bg-gray-500 text-white' : 'bg-blue-600 text-white'
-                  }`}
-                  title={`批注 @ ${note.time.toFixed(2)}s: ${note.text}`}
-                >
-                  <MessageSquare className="w-3 h-3" />
-                </button>
-              ))}
+              {annotationClusters.map((cluster) => {
+                const isMulti = cluster.notes.length > 1;
+                const first = cluster.notes[0];
+                const isOpen = openClusterKey === cluster.key;
+                const badgeCls = cluster.hasUnresolved
+                  ? 'bg-blue-600 text-white border border-blue-700/40'
+                  : 'bg-white text-emerald-700 border border-emerald-500';
+                return (
+                  <div
+                    key={cluster.key}
+                    style={{ left: cluster.time * pxPerSec }}
+                    className="absolute top-1.5 -translate-x-1/2 z-20"
+                  >
+                    <button
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        if (isMulti) {
+                          setOpenClusterKey((prev) => (prev === cluster.key ? null : cluster.key));
+                          onSeek(first.time);
+                        } else {
+                          setOpenClusterKey(null);
+                          onSeek(first.time);
+                          onSelectAnnotation(first);
+                        }
+                      }}
+                      aria-label={
+                        isMulti
+                          ? `查看 ${cluster.time.toFixed(2)}秒附近的 ${cluster.notes.length} 条批注`
+                          : `跳转到${first.resolved ? '已解决' : '未解决'}批注 ${first.time.toFixed(2)}秒`
+                      }
+                      className={`h-5 ${
+                        isMulti ? 'min-w-6 px-1.5' : 'w-5'
+                      } rounded-full shadow-sm ring-2 ring-white flex items-center justify-center gap-0.5 text-xs font-mono-num font-semibold transition-transform hover:scale-110 cursor-pointer ${badgeCls}`}
+                      title={
+                        isMulti
+                          ? `${cluster.notes.length} 条批注（点击展开选择）`
+                          : `${first.resolved ? '[已解决] ' : '[待处理] '}@${first.time.toFixed(2)}s: ${first.text}`
+                      }
+                    >
+                      {isMulti ? (
+                        <span>{cluster.notes.length}</span>
+                      ) : cluster.hasUnresolved ? (
+                        <MessageSquare className="w-3 h-3" />
+                      ) : (
+                        <Check className="w-3 h-3 stroke-[2.5]" />
+                      )}
+                    </button>
+
+                    {isMulti && isOpen && (
+                      <div
+                        onPointerDown={(e) => e.stopPropagation()}
+                        onMouseLeave={() => setOpenClusterKey(null)}
+                        className="absolute left-1/2 -translate-x-1/2 top-6 z-50 w-64 bg-white rounded-xl border border-gray-200 shadow-lg p-1.5 space-y-1"
+                      >
+                        {cluster.notes.map((n) => (
+                          <button
+                            key={n.id}
+                            onClick={() => {
+                              setOpenClusterKey(null);
+                              onSeek(n.time);
+                              onSelectAnnotation(n);
+                            }}
+                            className="w-full px-2 py-1.5 rounded-lg hover:bg-gray-50 text-left flex items-start gap-2 cursor-pointer"
+                          >
+                            <span
+                              className={`mt-0.5 w-4 h-4 rounded-full shrink-0 flex items-center justify-center ${
+                                n.resolved
+                                  ? 'bg-emerald-50 text-emerald-700 border border-emerald-400'
+                                  : 'bg-blue-600 text-white'
+                              }`}
+                            >
+                              {n.resolved ? (
+                                <Check className="w-2.5 h-2.5 stroke-[2.5]" />
+                              ) : (
+                                <MessageSquare className="w-2.5 h-2.5" />
+                              )}
+                            </span>
+                            <div className="min-w-0 flex-1">
+                              <div className="text-xs font-mono-num font-medium text-gray-900">
+                                @{n.time.toFixed(2)}s{' '}
+                                <span className={n.resolved ? 'text-emerald-700' : 'text-blue-700'}>
+                                  {n.resolved ? '已解决' : '待处理'}
+                                </span>
+                              </div>
+                              <div className="text-xs text-gray-600 truncate">{n.text}</div>
+                            </div>
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
             </div>
           </div>
 
@@ -1169,14 +1298,14 @@ export function Timeline({
                     isNewGroup ? 'border-t border-t-gray-200/90' : ''
                   }`}
                 >
-                  {/* Sticky Track Header — Wider 216px with dedicated right icon slots so track names never get clipped */}
+                  {/* Sticky Track Header — 240px wide; inactive icons stay collapsed so full track names never truncate */}
                   <div
                     className="sticky left-0 z-30 shrink-0 bg-white border-r border-gray-200 px-3 flex items-center justify-between gap-2"
                     style={{ width: TRACK_HEADER_W }}
                   >
                     <div className="flex items-center gap-2 min-w-0 flex-1">
                       <Icon className={`w-3.5 h-3.5 shrink-0 ${accent.iconColor}`} />
-                      <span className="text-xs font-medium text-gray-800 truncate" title={track.name}>
+                      <span className="text-xs font-medium text-gray-900 truncate" title={track.name}>
                         {track.name}
                       </span>
                     </div>
@@ -1185,7 +1314,7 @@ export function Timeline({
                         <button
                           onClick={() => onDeleteTrack(track.id)}
                           aria-label={`删除空轨道 ${track.name}`}
-                          className="w-7 h-7 rounded-md items-center justify-center hover:bg-red-50 text-gray-400 hover:text-red-600 opacity-0 group-hover/track:opacity-100 focus-visible:opacity-100 inline-flex transition-all cursor-pointer"
+                          className="w-7 h-7 rounded-md items-center justify-center hover:bg-red-50 text-gray-500 hover:text-red-600 hidden group-hover/track:inline-flex focus-visible:inline-flex transition-colors cursor-pointer"
                           title="删除空轨道"
                         >
                           <Trash2 className="w-3.5 h-3.5" />
@@ -1196,10 +1325,10 @@ export function Timeline({
                           onClick={() => onToggleTrackFlag(track.id, 'hidden')}
                           aria-label={track.hidden ? `显示轨道 ${track.name}` : `隐藏轨道 ${track.name}`}
                           aria-pressed={Boolean(track.hidden)}
-                          className={`w-7 h-7 rounded-md inline-flex items-center justify-center hover:bg-gray-100 transition-all cursor-pointer ${
+                          className={`w-7 h-7 rounded-md items-center justify-center hover:bg-gray-100 transition-colors cursor-pointer ${
                             track.hidden
-                              ? 'text-amber-600 bg-amber-50 opacity-100'
-                              : 'text-gray-500 hover:text-gray-900 opacity-0 group-hover/track:opacity-100 focus-visible:opacity-100'
+                              ? 'inline-flex text-amber-700 bg-amber-50'
+                              : 'hidden group-hover/track:inline-flex focus-visible:inline-flex text-gray-600 hover:text-gray-900'
                           }`}
                           title={track.hidden ? '显示轨道' : '隐藏轨道'}
                         >
@@ -1216,10 +1345,10 @@ export function Timeline({
                             onClick={() => onToggleTrackSolo(track.id)}
                             aria-label={soloTrackIds.has(track.id) ? `取消独奏 ${track.name}` : `独奏 ${track.name}`}
                             aria-pressed={soloTrackIds.has(track.id)}
-                            className={`w-7 h-7 rounded-md text-xs font-bold inline-flex items-center justify-center transition-all cursor-pointer ${
+                            className={`w-7 h-7 rounded-md text-xs font-bold items-center justify-center transition-colors cursor-pointer ${
                               soloTrackIds.has(track.id)
-                                ? 'bg-amber-500 text-white shadow-2xs opacity-100'
-                                : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900 opacity-0 group-hover/track:opacity-100 focus-visible:opacity-100'
+                                ? 'inline-flex bg-amber-600 text-white shadow-2xs'
+                                : 'hidden group-hover/track:inline-flex focus-visible:inline-flex text-gray-600 hover:bg-gray-100 hover:text-gray-900'
                             }`}
                             title={soloTrackIds.has(track.id) ? '取消独奏 (S)' : '独奏此轨声音 (S)'}
                           >
@@ -1229,10 +1358,10 @@ export function Timeline({
                             onClick={() => onToggleTrackFlag(track.id, 'muted')}
                             aria-label={track.muted ? `取消静音 ${track.name}` : `静音 ${track.name}`}
                             aria-pressed={Boolean(track.muted)}
-                            className={`w-7 h-7 rounded-md inline-flex items-center justify-center hover:bg-gray-100 transition-all cursor-pointer ${
+                            className={`w-7 h-7 rounded-md items-center justify-center hover:bg-gray-100 transition-colors cursor-pointer ${
                               track.muted
-                                ? 'text-red-600 bg-red-50 opacity-100'
-                                : 'text-gray-500 hover:text-gray-900 opacity-0 group-hover/track:opacity-100 focus-visible:opacity-100'
+                                ? 'inline-flex text-red-600 bg-red-50'
+                                : 'hidden group-hover/track:inline-flex focus-visible:inline-flex text-gray-600 hover:text-gray-900'
                             }`}
                             title={track.muted ? '取消静音' : '静音'}
                           >
@@ -1316,13 +1445,13 @@ export function Timeline({
                               {(Boolean(clip.ffmpegFilter?.trim()) ||
                                 Math.abs((clip.speed ?? 1) - 1) > 0.005 ||
                                 Boolean(clip.motion?.from || clip.motion?.to)) && (
-                                <span className="px-1.5 py-0 rounded bg-blue-600 text-white text-[10px] font-mono-num font-semibold shrink-0">
+                                <span className="px-1.5 py-0 rounded bg-blue-600 text-white text-xs font-mono-num font-semibold shrink-0 leading-4">
                                   FX
                                 </span>
                               )}
                               {clip.transitionIn && clip.transitionIn.type !== 'none' && (
                                 <span
-                                  className="px-1.5 py-0 rounded bg-gray-900 text-white text-[10px] font-medium shrink-0"
+                                  className="px-1.5 py-0 rounded bg-gray-900 text-white text-xs font-medium shrink-0 leading-4"
                                   title={`入场转场：${clip.transitionIn.type} (${clip.transitionIn.duration}s)`}
                                 >
                                   {clip.transitionIn.type === 'flash'
@@ -1334,7 +1463,7 @@ export function Timeline({
                               )}
                               <span className="truncate">{clip.name || clip.text || clip.id}</span>
                             </span>
-                            <span className="text-[11px] font-mono-num text-gray-600 shrink-0">
+                            <span className="text-xs font-mono-num text-gray-600 shrink-0">
                               {clip.duration.toFixed(1)}s
                             </span>
                           </div>
@@ -1411,7 +1540,7 @@ export function Timeline({
               style={{ left: TRACK_HEADER_W + snapLine.time * pxPerSec }}
             >
               {snapLine.kind === 'beat' && (
-                <div className="px-2 py-0.5 -translate-x-1/2 rounded bg-emerald-700 text-white text-[11px] font-medium whitespace-nowrap shadow-xs">
+                <div className="px-2 py-0.5 -translate-x-1/2 rounded bg-emerald-700 text-white text-xs font-medium whitespace-nowrap shadow-xs">
                   ♩ {snapLine.label || `${snapLine.time.toFixed(2)}s`}
                 </div>
               )}
@@ -1429,7 +1558,7 @@ export function Timeline({
               className="pointer-events-none absolute top-0 bottom-0 z-15"
               style={{ left: TRACK_HEADER_W + hoverTime * pxPerSec }}
             >
-              <div className="px-1.5 py-0.5 -translate-x-1/2 rounded bg-gray-900 text-white text-[11px] font-mono-num shadow-xs">
+              <div className="px-2 py-0.5 -translate-x-1/2 rounded bg-gray-900 text-white text-xs font-mono-num shadow-xs">
                 {hoverTime.toFixed(2)}s
               </div>
               <div className="w-px -translate-x-1/2 bg-gray-400/50 h-full" />

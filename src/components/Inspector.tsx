@@ -277,7 +277,7 @@ export function Inspector({
             <MessageSquare className="w-3.5 h-3.5" />
             <span>AI 批注</span>
             {unresolvedCount > 0 && (
-              <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-[11px] font-mono-num font-semibold">
+              <span className="px-1.5 py-0.2 rounded-full bg-blue-600 text-white text-xs font-mono-num font-semibold">
                 {unresolvedCount}
               </span>
             )}

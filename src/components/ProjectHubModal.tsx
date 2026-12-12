@@ -202,13 +202,13 @@ export function ProjectHubModal({
                         {item.title}
                       </span>
                       {isCurrent && (
-                        <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-blue-600 text-white text-[10px] font-medium shrink-0">
-                          <Check className="w-2.5 h-2.5" />
+                        <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-600 text-white text-xs font-medium shrink-0">
+                          <Check className="w-3 h-3" />
                           当前
                         </span>
                       )}
                       {!item.exists && (
-                        <span className="px-1.5 py-0.5 rounded-full bg-red-50 text-red-600 text-[10px] shrink-0">
+                        <span className="px-2 py-0.5 rounded-full bg-red-50 text-red-700 text-xs font-medium shrink-0">
                           文件已移动
                         </span>
                       )}
@@ -220,7 +220,7 @@ export function ProjectHubModal({
                       <span>·</span>
                       <span>{item.clipCount} 片段</span>
                     </div>
-                    <div className="text-[11px] text-gray-500 font-mono-num truncate mt-0.5">
+                    <div className="text-xs text-gray-600 font-mono-num truncate mt-0.5">
                       {item.path}
                     </div>
                   </div>

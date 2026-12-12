@@ -1,5 +1,24 @@
 @import "tailwindcss";
 
+:root {
+  /* Unified JsonTwins (JsonCut + JsonSound) Design Tokens */
+  --jt-desk: #F5F6F8;
+  --jt-paper: #FFFFFF;
+  --jt-surface: #F8FAFC;
+  --jt-line: #E5E7EB;
+  --jt-line-strong: #D1D5DB;
+  --jt-ink: #111827;
+  --jt-ink2: #374151;
+  --jt-ink3: #525B66;
+  --jt-accent: #2563EB;
+  --jt-red: #DC2626;
+  --jt-green: #059669;
+  --jt-amber: #D97706;
+  --jt-radius-control: 8px;
+  --jt-radius-card: 12px;
+  --jt-control-h: 32px;
+}
+
 @layer base {
   html,
   body,
@@ -8,9 +27,9 @@
     margin: 0;
     padding: 0;
     overflow: hidden;
-    font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', sans-serif;
-    background-color: #F7F8FA;
-    color: #111827;
+    font-family: 'Inter', 'Segoe UI Variable Text', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei UI', 'Microsoft YaHei', -apple-system, BlinkMacSystemFont, sans-serif;
+    background-color: var(--jt-desk);
+    color: var(--jt-ink);
     -webkit-font-smoothing: antialiased;
   }
 
@@ -19,7 +38,7 @@
   textarea:focus-visible,
   select:focus-visible,
   [tabindex]:focus-visible {
-    outline: 2px solid #2563EB;
+    outline: 2px solid var(--jt-accent);
     outline-offset: 2px;
   }
 }

@@ -255,7 +255,7 @@ export function TopBar({
                     >
                       <div className="text-xs font-medium">{p.label}</div>
                       <div
-                        className={`text-[11px] mt-0.5 ${
+                        className={`text-xs mt-0.5 ${
                           preset === p.id ? 'text-gray-200' : 'text-gray-600'
                         }`}
                       >

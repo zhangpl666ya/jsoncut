@@ -144,7 +144,7 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
                   }`}
                 >
                   <span>{k}</span>
-                  <span className="text-[11px] font-mono-num text-gray-600">{count}</span>
+                  <span className="text-xs font-mono-num text-gray-600">{count}</span>
                 </button>
               );
             })}
@@ -195,7 +195,7 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
           )}
 
           {filtered.length === 0 ? (
-            <div className="py-12 text-center text-xs text-gray-400">
+            <div className="py-12 text-center text-xs text-gray-600">
               {loading ? '正在扫描 JsonSound 记录...' : `暂无「${tab}」记录`}
             </div>
           ) : (
@@ -226,13 +226,13 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
                           {item.name}
                         </span>
                         {item.hasMarkers && (
-                          <span className="inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-600 text-[10px] font-medium shrink-0">
-                            <Sparkles className="w-2.5 h-2.5" />
-                            含卡点
+                          <span className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-xs font-medium shrink-0">
+                            <Sparkles className="w-3 h-3" />
+                            含拍点
                           </span>
                         )}
                       </div>
-                      <div className="text-[11px] text-gray-500 truncate mt-0.5">
+                      <div className="text-xs text-gray-600 truncate mt-0.5">
                         {item.summary}
                       </div>
                     </div>
@@ -249,7 +249,7 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
                         sheetPath: item.sheetPath,
                       })
                     }
-                    className="shrink-0 px-3 py-1.5 rounded-lg bg-[#111827] hover:bg-[#1F2937] disabled:bg-gray-200 disabled:text-gray-400 text-white text-xs font-medium transition-colors cursor-pointer flex items-center gap-1"
+                    className="shrink-0 h-8 px-3 rounded-lg bg-[#111827] hover:bg-[#1F2937] disabled:bg-gray-200 disabled:text-gray-500 text-white text-xs font-medium transition-colors cursor-pointer flex items-center gap-1"
                   >
                     {isBusy ? (
                       <span>导入中...</span>

@@ -204,7 +204,7 @@ export function AssetsPanel({
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-mono-num text-gray-600">
+                  <div className="flex items-center gap-1.5 mt-0.5 text-xs font-mono-num text-gray-600">
                     {asset.duration ? <span>{asset.duration.toFixed(1)}s</span> : null}
                     <span>·</span>
                     <span className={used > 0 ? 'text-blue-700 font-medium' : 'text-gray-500'}>

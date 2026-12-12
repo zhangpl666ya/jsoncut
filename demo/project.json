@@ -116,7 +116,7 @@
         {
           "id": "txt_second",
           "name": "副标题",
-          "text": "拖动时间轴与转场，修改实时写回本地 JSON",
+          "text": "拖动时间轴，修改实时写回 JSON",
           "start": 4.3,
           "duration": 3.8,
           "transform": {
@@ -129,7 +129,7 @@
             "fontSize": 36,
             "fontWeight": 500,
             "color": "#FFFFFF",
-            "backgroundColor": "rgba(17,24,39,0.85)",
+            "backgroundColor": "rgba(17,24,39,0.86)",
             "padding": 14,
             "borderRadius": 12,
             "align": "center"
