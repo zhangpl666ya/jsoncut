@@ -81,6 +81,7 @@ export function PreviewCanvas({
   };
 
   const mediaRefs = useRef<Map<string, HTMLMediaElement>>(new Map());
+  const [readyVideos, setReadyVideos] = useState<Set<string>>(() => new Set());
   const [proxyMap, setProxyMap] = useState<Record<string, string>>({});
   const [inflightKeys, setInflightKeys] = useState<Set<string>>(new Set());
   const [proxyError, setProxyError] = useState<string | null>(null);
@@ -120,6 +121,7 @@ export function PreviewCanvas({
       clip: Clip;
       src: string;
       rawSrc: string;
+      posterUrl?: string;
       assetType: 'video' | 'audio' | 'image';
       isProxied: boolean;
       proxyKey: string | null;
@@ -145,11 +147,16 @@ export function PreviewCanvas({
             ])
           : null;
         const proxiedUrl = proxyKey ? proxyMap[proxyKey] : undefined;
+        const posterTime = Math.max(0.05, clip.trimStart ?? 0);
         list.push({
           track,
           clip,
           rawSrc: asset.src,
           src: proxiedUrl || `/api/media?src=${encodeURIComponent(asset.src)}&v=${mediaVer}`,
+          posterUrl:
+            asset.type === 'video'
+              ? `/api/frame?src=${encodeURIComponent(asset.src)}&t=${posterTime.toFixed(2)}&v=${mediaVer}`
+              : undefined,
           assetType: asset.type,
           isProxied: Boolean(proxiedUrl),
           proxyKey,
@@ -231,9 +238,12 @@ export function PreviewCanvas({
       const isActive =
         !track.hidden && currentTime >= clip.start && currentTime < clip.start + clip.duration;
       const clipSpeed = isProxied ? 1 : Math.max(0.25, Math.min(4, clip.speed ?? 1));
-      const targetTime = isProxied
+      const rawTargetTime = isProxied
         ? Math.max(0, currentTime - clip.start)
         : Math.max(0, (clip.trimStart ?? 0) + (currentTime - clip.start) * clipSpeed);
+      // At paused t=0, nudge 40ms into frame 1 so Chromium/WebView2 paints a crisp real frame immediately
+      const targetTime =
+        !isPlaying && track.type === 'video' && rawTargetTime < 0.04 ? 0.04 : rawTargetTime;
 
       // Volume + solo + fade calculation
       const isMutedBySolo = soloTrackIds.size > 0 && !soloTrackIds.has(track.id);
@@ -258,7 +268,7 @@ export function PreviewCanvas({
           el.playbackRate = absRate;
         }
         const drift = Math.abs(el.currentTime - targetTime);
-        if (!isForward || drift > 0.25) {
+        if ((!isForward && (drift > 0.02 || el.readyState >= 2 && rawTargetTime === 0 && el.currentTime === 0)) || drift > 0.25) {
           try {
             el.currentTime = targetTime;
           } catch {
@@ -445,7 +455,7 @@ export function PreviewCanvas({
           {/* Video & Image Layers (with real-time 2-point motion & 4 lightweight transitions) */}
           {mediaClips
             .filter((item) => item.track.type === 'video')
-            .map(({ track, clip, src, assetType, isProxied }) => {
+            .map(({ track, clip, src, posterUrl, assetType, isProxied }) => {
               const isActive =
                 !track.hidden && currentTime >= clip.start && currentTime < clip.start + clip.duration;
               const isSelected = selectedClipId === clip.id;
@@ -470,7 +480,9 @@ export function PreviewCanvas({
               let opacity = clip.transform?.opacity ?? 1;
               let flashOpacity = 0;
               let blackDipOpacity = 0;
-              if (isActive) {
+              // When paused on the very first frame (t === 0), preserve visible poster frame even if clip has fadeIn/transitionIn
+              const isInitialPosterFrame = !isPlaying && currentTime < 0.005 && localT < 0.005;
+              if (isActive && !isInitialPosterFrame) {
                 const transType = clip.transitionIn?.type ?? 'none';
                 const transDur = Math.min(clip.duration, Math.max(0, clip.transitionIn?.duration ?? 0));
                 if (transType === 'dissolve' && transDur > 0.01 && localT < transDur) {
@@ -486,6 +498,9 @@ export function PreviewCanvas({
                   opacity *= Math.max(0, (clip.duration - localT) / clip.fadeOut);
                 }
               }
+
+              const videoRenderKey = `${clip.id}:${src}`;
+              const isVideoReady = readyVideos.has(videoRenderKey);
 
               return (
                 <div key={clip.id} className="contents">
@@ -507,26 +522,66 @@ export function PreviewCanvas({
                         className="w-full h-full object-contain pointer-events-none"
                       />
                     ) : (
-                      <video
-                        key={`${clip.id}:${src}`}
-                        src={src}
-                        playsInline
-                        preload="auto"
-                        onLoadedMetadata={(e) => {
-                          const v = e.currentTarget;
-                          const initT = isProxied
-                            ? Math.max(0, currentTime - clip.start)
-                            : Math.max(0, (clip.trimStart ?? 0) + Math.max(0, currentTime - clip.start) * (clip.speed ?? 1));
-                          if (Math.abs(v.currentTime - initT) > 0.05) {
-                            v.currentTime = initT;
-                          }
-                        }}
-                        className="w-full h-full object-contain pointer-events-none"
-                        ref={(el) => {
-                          if (el) mediaRefs.current.set(clip.id, el);
-                          else mediaRefs.current.delete(clip.id);
-                        }}
-                      />
+                      <>
+                        {posterUrl && !isVideoReady && (
+                          <img
+                            src={posterUrl}
+                            alt=""
+                            className="absolute inset-0 w-full h-full object-contain pointer-events-none"
+                          />
+                        )}
+                        <video
+                          key={videoRenderKey}
+                          src={src}
+                          poster={posterUrl}
+                          playsInline
+                          muted={track.muted === true || (soloTrackIds.size > 0 && !soloTrackIds.has(track.id))}
+                          preload="auto"
+                          onLoadedMetadata={(e) => {
+                            const v = e.currentTarget;
+                            const rawInit = isProxied
+                              ? Math.max(0, currentTime - clip.start)
+                              : Math.max(0, (clip.trimStart ?? 0) + Math.max(0, currentTime - clip.start) * (clip.speed ?? 1));
+                            const initT = rawInit < 0.04 ? 0.04 : rawInit;
+                            try {
+                              v.currentTime = Math.min(v.duration || initT, initT);
+                            } catch {
+                              // ignore
+                            }
+                          }}
+                          onLoadedData={() => {
+                            setReadyVideos((prev) => {
+                              if (prev.has(videoRenderKey)) return prev;
+                              const next = new Set(prev);
+                              next.add(videoRenderKey);
+                              return next;
+                            });
+                          }}
+                          onCanPlay={() => {
+                            setReadyVideos((prev) => {
+                              if (prev.has(videoRenderKey)) return prev;
+                              const next = new Set(prev);
+                              next.add(videoRenderKey);
+                              return next;
+                            });
+                          }}
+                          onSeeked={() => {
+                            setReadyVideos((prev) => {
+                              if (prev.has(videoRenderKey)) return prev;
+                              const next = new Set(prev);
+                              next.add(videoRenderKey);
+                              return next;
+                            });
+                          }}
+                          className={`w-full h-full object-contain pointer-events-none transition-opacity duration-150 ${
+                            isVideoReady ? 'opacity-100' : 'opacity-0'
+                          }`}
+                          ref={(el) => {
+                            if (el) mediaRefs.current.set(clip.id, el);
+                            else mediaRefs.current.delete(clip.id);
+                          }}
+                        />
+                      </>
                     )}
                     {isActive && isSelected && (
                       <div className="absolute inset-0 ring-2 ring-blue-500 pointer-events-none">
@@ -720,13 +775,13 @@ export function PreviewCanvas({
 
           {/* Subtle FFmpeg Proxy Indicator */}
           {isProxyBusy && (
-            <div className="pointer-events-none absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-white/92 border border-gray-200 shadow-xs text-[11px] text-blue-600 font-medium flex items-center gap-1.5">
+            <div className="pointer-events-none absolute top-3 right-3 px-3 py-1 rounded-full bg-white/95 border border-gray-200 shadow-xs text-xs text-blue-700 font-medium flex items-center gap-1.5">
               <span className="w-2 h-2 rounded-full bg-blue-600 animate-pulse" />
               <span>生成滤镜代理中…</span>
             </div>
           )}
           {!isProxyBusy && proxyError && (
-            <div className="pointer-events-none absolute top-2.5 right-2.5 px-2.5 py-1 rounded-full bg-red-50/95 border border-red-200 shadow-xs text-[11px] text-red-600 font-medium">
+            <div className="pointer-events-none absolute top-3 right-3 px-3 py-1 rounded-full bg-red-50/95 border border-red-200 shadow-xs text-xs text-red-700 font-medium">
               {proxyError}
             </div>
           )}
@@ -734,17 +789,18 @@ export function PreviewCanvas({
       </div>
 
       {/* Zen Integrated Transport & Wide Scrubber Bar */}
-      <div className="h-12 shrink-0 flex items-center justify-center px-6 pb-2.5">
+      <div className="h-14 shrink-0 flex items-center justify-center px-6 pb-3">
         <div
-          style={{ width: Math.min(Math.max(stageSize.width, 420), 680) }}
-          className="flex items-center gap-3 bg-white/95 border border-gray-200/85 rounded-full px-3.5 py-1.5 shadow-xs"
+          style={{ width: Math.min(Math.max(stageSize.width, 460), 700) }}
+          className="flex items-center gap-3 bg-white border border-gray-200/90 rounded-full px-3.5 py-1.5 shadow-xs"
         >
           <button
             onClick={onTogglePlay}
-            className="w-7 h-7 shrink-0 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white flex items-center justify-center transition-colors cursor-pointer"
-            title="播放 / 暂停 (Space)"
+            aria-label={isPlaying ? '暂停播放' : '开始播放'}
+            className="w-8 h-8 shrink-0 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white flex items-center justify-center transition-colors cursor-pointer"
+            title="播放 / 暂停 (空格)"
           >
-            {isPlaying ? <Pause className="w-3.5 h-3.5" /> : <Play className="w-3.5 h-3.5 ml-0.5" />}
+            {isPlaying ? <Pause className="w-4 h-4" /> : <Play className="w-4 h-4 ml-0.5" />}
           </button>
 
           {/* Wide Effortless Progress Scrubber */}
@@ -757,12 +813,12 @@ export function PreviewCanvas({
               setScrubHoverSec(frac * totalDuration);
             }}
             onPointerLeave={() => setScrubHoverSec(null)}
-            className="group relative flex-1 h-6 flex items-center cursor-pointer select-none"
+            className="group relative flex-1 h-7 flex items-center cursor-pointer select-none"
             title="按住任意位置左右拖动进度"
           >
-            <div className="w-full h-1.5 group-hover:h-2 rounded-full bg-gray-200/90 overflow-hidden transition-all">
+            <div className="w-full h-1.5 group-hover:h-2 rounded-full bg-gray-200 overflow-hidden transition-all">
               <div
-                className="h-full bg-[#EF4444] rounded-full"
+                className="h-full bg-[#DC2626] rounded-full"
                 style={{
                   width: `${totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0}%`,
                 }}
@@ -770,7 +826,7 @@ export function PreviewCanvas({
             </div>
             {/* Grab Knob */}
             <div
-              className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#EF4444] ring-2 ring-white shadow-sm opacity-90 group-hover:scale-115 transition-transform"
+              className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#DC2626] ring-2 ring-white shadow-sm opacity-95 group-hover:scale-115 transition-transform"
               style={{
                 left: `${totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0}%`,
               }}
@@ -778,7 +834,7 @@ export function PreviewCanvas({
             {/* Hover Ghost Preview + Timecode */}
             {scrubHoverSec !== null && totalDuration > 0 && (
               <div
-                className="pointer-events-none absolute -top-6 -translate-x-1/2 px-1.5 py-0.5 rounded bg-gray-900 text-white text-[10px] font-mono-num shadow-xs"
+                className="pointer-events-none absolute -top-7 -translate-x-1/2 px-2 py-0.5 rounded bg-gray-900 text-white text-xs font-mono-num shadow-xs"
                 style={{ left: `${Math.min(100, Math.max(0, (scrubHoverSec / totalDuration) * 100))}%` }}
               >
                 {formatTimecode(scrubHoverSec)}
@@ -786,12 +842,12 @@ export function PreviewCanvas({
             )}
           </div>
 
-          <div className="shrink-0 flex items-center gap-1 text-[11px] font-mono-num text-gray-500">
-            <span className="text-gray-900 font-medium">{formatTimecode(currentTime)}</span>
-            <span className="text-gray-300">/</span>
+          <div className="shrink-0 flex items-center gap-1 text-xs font-mono-num text-gray-600">
+            <span className="text-gray-900 font-semibold">{formatTimecode(currentTime)}</span>
+            <span className="text-gray-400">/</span>
             <span>{formatTimecode(totalDuration)}</span>
             {isPlaying && playbackRate !== 1 && (
-              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-600 text-[10px] font-semibold">
+              <span className="ml-1 px-1.5 py-0.5 rounded-full bg-blue-50 text-blue-700 text-xs font-semibold">
                 {playbackRate}×
               </span>
             )}
@@ -799,10 +855,11 @@ export function PreviewCanvas({
 
           <button
             onClick={onTogglePinMode}
-            className={`shrink-0 inline-flex items-center gap-1 px-2 py-1 rounded-full text-[11px] font-medium transition-colors cursor-pointer ${
+            aria-label={pinMode ? '退出画面插针批注模式' : '点击画面插针留批注'}
+            className={`shrink-0 inline-flex items-center gap-1 px-2.5 h-7 rounded-full text-xs font-medium transition-colors cursor-pointer ${
               pinMode
                 ? 'bg-blue-600 text-white'
-                : 'text-gray-400 hover:text-gray-900 hover:bg-gray-100'
+                : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
             }`}
             title="点画面插针留批注（快捷键 P）"
           >

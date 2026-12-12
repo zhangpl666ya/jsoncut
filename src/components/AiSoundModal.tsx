@@ -103,8 +103,8 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
             </div>
             <div>
               <div className="text-sm font-semibold text-gray-900">从 JsonSound 导入</div>
-              <div className="text-[11px] text-gray-400">
-                自动读取桌面「JsonSound」的听音与编曲成品，自动分轨防重叠并关联卡点
+              <div className="text-xs text-gray-600">
+                自动读取桌面「JsonSound」的听音与编曲成品，自动分轨防重叠并关联拍点
               </div>
             </div>
           </div>
@@ -112,14 +112,16 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
           <div className="flex items-center gap-1">
             <button
               onClick={() => void loadList()}
-              className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 cursor-pointer"
+              aria-label="刷新 JsonSound 列表"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
               title="刷新列表"
             >
-              <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} />
             </button>
             <button
               onClick={onClose}
-              className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 cursor-pointer"
+              aria-label="关闭弹窗"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -142,30 +144,30 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
                   }`}
                 >
                   <span>{k}</span>
-                  <span className="text-[10px] font-mono-num text-gray-400">{count}</span>
+                  <span className="text-[11px] font-mono-num text-gray-600">{count}</span>
                 </button>
               );
             })}
           </div>
 
-          <div className="flex items-center gap-3 text-[11px] text-gray-600">
+          <div className="flex items-center gap-3 text-xs text-gray-700">
             <div className="flex items-center gap-1.5">
               <button
                 onClick={() => setInsertAt('zero')}
-                className={`px-2 py-1 rounded-md border cursor-pointer ${
+                className={`px-2.5 py-1 rounded-md border cursor-pointer ${
                   insertAt === 'zero'
                     ? 'bg-white border-gray-300 text-gray-900 font-medium'
-                    : 'border-transparent text-gray-400 hover:text-gray-700'
+                    : 'border-transparent text-gray-600 hover:text-gray-900'
                 }`}
               >
                 放在 0s
               </button>
               <button
                 onClick={() => setInsertAt('playhead')}
-                className={`px-2 py-1 rounded-md border cursor-pointer font-mono-num ${
+                className={`px-2.5 py-1 rounded-md border cursor-pointer font-mono-num ${
                   insertAt === 'playhead'
                     ? 'bg-white border-gray-300 text-gray-900 font-medium'
-                    : 'border-transparent text-gray-400 hover:text-gray-700'
+                    : 'border-transparent text-gray-600 hover:text-gray-900'
                 }`}
               >
                 播放头 {currentTime.toFixed(1)}s

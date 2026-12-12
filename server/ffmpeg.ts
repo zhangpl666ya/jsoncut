@@ -100,6 +100,51 @@ export async function extractWaveformPeaks(
   return { peaks, duration: finalDuration };
 }
 
+const frameJpegCache = new Map<string, { mtimeMs: number; buf: Buffer }>();
+
+export async function extractSingleFrameJpeg(filePath: string, timeSec = 0): Promise<Buffer> {
+  const stat = fs.statSync(filePath);
+  const safeT = Math.max(0, Number(timeSec.toFixed(2)));
+  const cacheKey = `${filePath}:${safeT}`;
+  const cached = frameJpegCache.get(cacheKey);
+  if (cached && cached.mtimeMs === stat.mtimeMs) {
+    return cached.buf;
+  }
+
+  const runExtract = (seekSec: number) =>
+    new Promise<Buffer>((resolve, reject) => {
+      const bin = getFfmpegPath();
+      const args = [
+        '-v', 'error',
+        '-ss', seekSec.toFixed(3),
+        '-i', filePath,
+        '-frames:v', '1',
+        '-q:v', '4',
+        '-f', 'image2pipe',
+        '-vcodec', 'mjpeg',
+        '-',
+      ];
+      const proc = spawn(bin, args, { windowsHide: true });
+      const chunks: Buffer[] = [];
+      proc.stdout.on('data', (c: Buffer) => chunks.push(c));
+      proc.on('error', reject);
+      proc.on('close', () => resolve(Buffer.concat(chunks)));
+    });
+
+  let buf = await runExtract(safeT);
+  if (buf.length < 100 && safeT > 0) {
+    buf = await runExtract(0);
+  }
+  if (buf.length > 0) {
+    if (frameJpegCache.size > 160) {
+      const firstKey = frameJpegCache.keys().next().value;
+      if (firstKey) frameJpegCache.delete(firstKey);
+    }
+    frameJpegCache.set(cacheKey, { mtimeMs: stat.mtimeMs, buf });
+  }
+  return buf;
+}
+
 const thumbMemoryCache = new Map<string, { mtimeMs: number; frames: string[]; duration: number }>();
 
 export async function extractVideoThumbnails(

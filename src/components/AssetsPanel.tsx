@@ -121,14 +121,15 @@ export function AssetsPanel({
     <aside className="w-62 shrink-0 bg-white border-r border-gray-200/90 flex flex-col select-none">
       {/* Header */}
       <div className="px-3.5 py-2.5 border-b border-gray-100 flex items-center justify-between gap-2">
-        <span className="text-xs font-semibold text-gray-800">
-          素材库 <span className="text-gray-400 font-normal font-mono-num">({Object.keys(project.assets).length})</span>
+        <span className="text-xs font-semibold text-gray-900">
+          素材库 <span className="text-gray-500 font-normal font-mono-num">({Object.keys(project.assets).length})</span>
         </span>
         <div className="flex items-center gap-1">
           {unusedCount > 0 && (
             <button
               onClick={onPruneUnused}
-              className="p-1 rounded-md text-gray-400 hover:text-amber-700 hover:bg-amber-50 transition-colors cursor-pointer"
+              aria-label={`清理 ${unusedCount} 个未上轨素材`}
+              className="w-7 h-7 rounded-lg flex items-center justify-center text-gray-600 hover:text-amber-700 hover:bg-amber-50 transition-colors cursor-pointer"
               title={`清理 ${unusedCount} 个未上轨的冗余素材引用`}
             >
               <Eraser className="w-3.5 h-3.5" />
@@ -136,10 +137,11 @@ export function AssetsPanel({
           )}
           <button
             onClick={onPickLocalMedia}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md bg-gray-900 hover:bg-gray-800 text-white text-[11px] font-medium cursor-pointer"
+            aria-label="导入本地素材"
+            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-xs font-medium cursor-pointer"
             title="导入本地视频、图片或音频素材"
           >
-            <FolderPlus className="w-3 h-3" />
+            <FolderPlus className="w-3.5 h-3.5" />
             <span>导入</span>
           </button>
         </div>
@@ -147,7 +149,7 @@ export function AssetsPanel({
 
       {/* Filter Pills */}
       <div className="px-3 py-2 border-b border-gray-100">
-        <div className="grid grid-cols-3 bg-gray-100/90 p-0.5 rounded-lg text-[11px] font-medium">
+        <div className="grid grid-cols-3 bg-gray-100 p-0.5 rounded-lg text-xs font-medium">
           {(
             [
               ['all', '全部'],
@@ -159,7 +161,7 @@ export function AssetsPanel({
               key={key}
               onClick={() => setFilter(key)}
               className={`py-1 rounded-md transition-all cursor-pointer ${
-                filter === key ? 'bg-white text-gray-900 shadow-2xs' : 'text-gray-500 hover:text-gray-800'
+                filter === key ? 'bg-white text-gray-900 shadow-2xs font-semibold' : 'text-gray-600 hover:text-gray-900'
               }`}
             >
               {label}
@@ -171,7 +173,7 @@ export function AssetsPanel({
       {/* Asset Cards */}
       <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
         {entries.length === 0 ? (
-          <div className="py-10 px-3 text-center text-[11px] text-gray-400 leading-relaxed">
+          <div className="py-10 px-3 text-center text-xs text-gray-600 leading-relaxed">
             暂无素材。点击上方「导入」，或直接把视频 / 图片 / 音频拖进窗口。
           </div>
         ) : (
@@ -185,27 +187,27 @@ export function AssetsPanel({
                 key={id}
                 className={`group p-2 rounded-xl border transition-colors flex items-center gap-2.5 ${
                   exists
-                    ? 'bg-white border-gray-200/80 hover:border-gray-300'
-                    : 'bg-red-50/40 border-red-200/70'
+                    ? 'bg-white border-gray-200 hover:border-gray-300'
+                    : 'bg-red-50/40 border-red-200'
                 }`}
               >
                 <AssetThumb asset={asset} version={mediaVersions[asset.src] || 0} />
 
                 <div className="min-w-0 flex-1">
                   <div className="flex items-center gap-1">
-                    <span className="text-[11px] font-medium text-gray-800 truncate" title={asset.src}>
+                    <span className="text-xs font-medium text-gray-900 truncate" title={asset.src}>
                       {fileName}
                     </span>
                     {!exists && (
                       <span title="本地文件不存在或已移动">
-                        <AlertCircle className="w-3 h-3 text-red-500 shrink-0" />
+                        <AlertCircle className="w-3.5 h-3.5 text-red-500 shrink-0" />
                       </span>
                     )}
                   </div>
-                  <div className="flex items-center gap-1.5 mt-0.5 text-[10px] font-mono-num text-gray-400">
+                  <div className="flex items-center gap-1.5 mt-0.5 text-[11px] font-mono-num text-gray-600">
                     {asset.duration ? <span>{asset.duration.toFixed(1)}s</span> : null}
                     <span>·</span>
-                    <span className={used > 0 ? 'text-blue-600' : 'text-gray-400'}>
+                    <span className={used > 0 ? 'text-blue-700 font-medium' : 'text-gray-500'}>
                       {used > 0 ? `已用 ${used}` : '未用'}
                     </span>
                   </div>
@@ -213,8 +215,9 @@ export function AssetsPanel({
 
                 <button
                   disabled={!exists}
+                  aria-label={`添加 ${fileName} 到时间轴`}
                   onClick={() => onAddAssetToTimeline(id, asset)}
-                  className="p-1.5 rounded-lg border border-gray-200 bg-white hover:bg-blue-600 hover:border-blue-600 hover:text-white text-gray-600 disabled:opacity-30 transition-colors cursor-pointer shrink-0"
+                  className="w-7 h-7 rounded-lg border border-gray-200 bg-white hover:bg-blue-600 hover:border-blue-600 hover:text-white text-gray-700 disabled:opacity-35 flex items-center justify-center transition-colors cursor-pointer shrink-0"
                   title="在播放头位置添加到时间轴"
                 >
                   <Plus className="w-3.5 h-3.5" />

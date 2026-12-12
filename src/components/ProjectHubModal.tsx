@@ -101,7 +101,7 @@ export function ProjectHubModal({
             </div>
             <div>
               <div className="text-sm font-semibold text-gray-900">工程管理</div>
-              <div className="text-[11px] text-gray-400">快速切换最近打开的 JSON 工程，或新建空白工程</div>
+              <div className="text-xs text-gray-600">快速切换最近打开的 JSON 工程，或新建空白工程</div>
             </div>
           </div>
 
@@ -120,7 +120,8 @@ export function ProjectHubModal({
             )}
             <button
               onClick={onClose}
-              className="p-1.5 rounded-lg text-gray-400 hover:text-gray-700 hover:bg-gray-100 cursor-pointer"
+              aria-label="关闭工程管理弹窗"
+              className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 cursor-pointer"
             >
               <X className="w-4 h-4" />
             </button>
@@ -150,15 +151,15 @@ export function ProjectHubModal({
           </div>
 
           <div className="flex items-center gap-2">
-            <span className="text-[11px] text-gray-400">画幅预设：</span>
+            <span className="text-xs text-gray-600">画幅预设：</span>
             {PRESETS.map((p, idx) => (
               <button
                 key={p.label}
                 onClick={() => setPresetIdx(idx)}
-                className={`px-2.5 py-1 rounded-md text-[11px] border transition-colors cursor-pointer ${
+                className={`px-2.5 py-1 rounded-md text-xs border transition-colors cursor-pointer ${
                   presetIdx === idx
                     ? 'bg-white border-gray-900 text-gray-900 font-medium shadow-2xs'
-                    : 'bg-transparent border-gray-200 text-gray-500 hover:text-gray-800'
+                    : 'bg-transparent border-gray-200 text-gray-600 hover:text-gray-900'
                 }`}
               >
                 {p.label}
@@ -169,12 +170,12 @@ export function ProjectHubModal({
 
         {/* Recent Projects List */}
         <div className="flex-1 overflow-y-auto p-4 space-y-2">
-          <div className="px-1 text-[11px] font-medium text-gray-400 uppercase tracking-wider">
+          <div className="px-1 text-xs font-semibold text-gray-700">
             最近打开 ({items.length})
           </div>
 
           {items.length === 0 ? (
-            <div className="py-10 text-center text-xs text-gray-400">
+            <div className="py-10 text-center text-xs text-gray-600">
               {loading ? '正在读取最近工程...' : '暂无工程记录'}
             </div>
           ) : (
@@ -212,14 +213,14 @@ export function ProjectHubModal({
                         </span>
                       )}
                     </div>
-                    <div className="flex items-center gap-2 mt-1 text-[11px] text-gray-400 font-mono-num">
+                    <div className="flex items-center gap-2 mt-1 text-xs text-gray-600 font-mono-num">
                       <span>
                         {item.width}×{item.height} · {item.fps}fps
                       </span>
                       <span>·</span>
                       <span>{item.clipCount} 片段</span>
                     </div>
-                    <div className="text-[10px] text-gray-400 font-mono-num truncate mt-0.5">
+                    <div className="text-[11px] text-gray-500 font-mono-num truncate mt-0.5">
                       {item.path}
                     </div>
                   </div>
@@ -227,7 +228,8 @@ export function ProjectHubModal({
                   {!isCurrent && (
                     <button
                       onClick={(e) => void handleRemove(e, item.path)}
-                      className="p-1.5 rounded-lg text-gray-300 hover:text-red-500 hover:bg-red-50 opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer shrink-0"
+                      aria-label={`从列表移除 ${item.title}`}
+                      className="w-7 h-7 rounded-lg flex items-center justify-center text-gray-500 hover:text-red-600 hover:bg-red-50 opacity-0 group-hover:opacity-100 focus-visible:opacity-100 transition-opacity cursor-pointer shrink-0"
                       title="从最近列表中移除"
                     >
                       <Trash2 className="w-3.5 h-3.5" />

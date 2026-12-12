@@ -63,7 +63,7 @@ interface TimelineProps {
   onOpenJsonSound: () => void;
 }
 
-const TRACK_HEADER_W = 156;
+const TRACK_HEADER_W = 216;
 const SNAP_THRESHOLD_PX = 8;
 const TRACK_ORDER: Record<Track['type'], number> = { video: 0, text: 1, audio: 2 };
 
@@ -876,12 +876,13 @@ export function Timeline({
       </div>
 
       {/* Zen Minimalist Timeline Sub-toolbar */}
-      <div className="h-9 shrink-0 px-3 border-b border-gray-100 flex items-center justify-between text-xs text-gray-500">
+      <div className="h-10 shrink-0 px-3 border-b border-gray-100 flex items-center justify-between text-xs text-gray-700">
         <div className="flex items-center gap-1">
           <button
             onClick={onSplitClip}
             disabled={!canSplit}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-gray-100 disabled:opacity-30 disabled:pointer-events-none text-[11px] font-medium text-gray-600 hover:text-gray-900 transition-colors cursor-pointer"
+            aria-label="在播放头位置切断片段"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg hover:bg-gray-100 disabled:opacity-35 disabled:pointer-events-none text-xs font-medium text-gray-700 hover:text-gray-900 transition-colors cursor-pointer"
             title="在播放头位置一刀切断 (快捷键 S)"
           >
             <Scissors className="w-3.5 h-3.5" />
@@ -890,7 +891,8 @@ export function Timeline({
 
           <button
             onClick={onAddSubtitle}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-gray-100 text-[11px] font-medium text-gray-600 hover:text-gray-900 transition-colors cursor-pointer"
+            aria-label="添加字幕"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg hover:bg-gray-100 text-xs font-medium text-gray-700 hover:text-gray-900 transition-colors cursor-pointer"
             title="在当前播放头位置添加一条字幕"
           >
             <Type className="w-3.5 h-3.5 text-amber-600" />
@@ -899,7 +901,8 @@ export function Timeline({
 
           <button
             onClick={onOpenJsonSound}
-            className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-blue-50 text-[11px] font-medium text-blue-600 transition-colors cursor-pointer"
+            aria-label="从 JsonSound 导入音频与拍点"
+            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg hover:bg-blue-50 text-xs font-medium text-blue-700 transition-colors cursor-pointer"
             title="从桌面 JsonSound 导入听音/编曲成品及卡点"
           >
             <AudioLines className="w-3.5 h-3.5" />
@@ -910,7 +913,9 @@ export function Timeline({
           <div className="relative">
             <button
               onClick={() => setAddTrackMenuOpen((o) => !o)}
-              className="inline-flex items-center gap-1 px-2 py-1 rounded-md hover:bg-gray-100 text-[11px] font-medium text-gray-500 hover:text-gray-900 transition-colors cursor-pointer"
+              aria-label="新建轨道"
+              aria-expanded={addTrackMenuOpen}
+              className="inline-flex items-center gap-1 h-8 px-2.5 rounded-lg hover:bg-gray-100 text-xs font-medium text-gray-700 hover:text-gray-900 transition-colors cursor-pointer"
               title="新建轨道（视频 / 字幕 / 音频）"
             >
               <Plus className="w-3.5 h-3.5" />
@@ -918,7 +923,7 @@ export function Timeline({
             </button>
             {addTrackMenuOpen && (
               <div
-                className="absolute left-0 bottom-8 z-50 w-32 bg-white rounded-lg border border-gray-200 shadow-lg py-1 text-xs"
+                className="absolute left-0 bottom-9 z-50 w-36 bg-white rounded-xl border border-gray-200 shadow-lg py-1 text-xs"
                 onMouseLeave={() => setAddTrackMenuOpen(false)}
               >
                 <button
@@ -926,7 +931,7 @@ export function Timeline({
                     onAddTrack('video');
                     setAddTrackMenuOpen(false);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-gray-50 flex items-center gap-2 text-gray-700 cursor-pointer"
+                  className="w-full px-3 py-2 text-left hover:bg-gray-50 flex items-center gap-2 text-gray-800 cursor-pointer"
                 >
                   <Film className="w-3.5 h-3.5 text-blue-600" />
                   <span>视频轨</span>
@@ -936,7 +941,7 @@ export function Timeline({
                     onAddTrack('text');
                     setAddTrackMenuOpen(false);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-gray-50 flex items-center gap-2 text-gray-700 cursor-pointer"
+                  className="w-full px-3 py-2 text-left hover:bg-gray-50 flex items-center gap-2 text-gray-800 cursor-pointer"
                 >
                   <Type className="w-3.5 h-3.5 text-amber-600" />
                   <span>字幕轨</span>
@@ -946,7 +951,7 @@ export function Timeline({
                     onAddTrack('audio');
                     setAddTrackMenuOpen(false);
                   }}
-                  className="w-full px-3 py-1.5 text-left hover:bg-gray-50 flex items-center gap-2 text-gray-700 cursor-pointer"
+                  className="w-full px-3 py-2 text-left hover:bg-gray-50 flex items-center gap-2 text-gray-800 cursor-pointer"
                 >
                   <Music className="w-3.5 h-3.5 text-emerald-600" />
                   <span>音频轨</span>
@@ -956,8 +961,8 @@ export function Timeline({
           </div>
 
           {selectedClipIds.size > 1 && (
-            <span className="ml-1 px-2 py-0.5 rounded-full bg-blue-50 text-blue-700 text-[11px] font-medium">
-              已选 {selectedClipIds.size} 个片段（可整体拖动或 Delete 删除）
+            <span className="ml-1 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 text-xs font-medium">
+              已选 {selectedClipIds.size} 个片段
             </span>
           )}
         </div>
@@ -966,47 +971,53 @@ export function Timeline({
         <div className="flex items-center gap-1">
           <button
             onClick={() => setCompact((c) => !c)}
-            className={`p-1.5 rounded-md transition-colors cursor-pointer ${
+            aria-label={compact ? '切换为标准轨道高度' : '切换为紧凑轨道高度'}
+            aria-pressed={compact}
+            className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors cursor-pointer ${
               compact
                 ? 'bg-gray-900 text-white'
-                : 'text-gray-400 hover:bg-gray-100 hover:text-gray-800'
+                : 'text-gray-600 hover:bg-gray-100 hover:text-gray-900'
             }`}
             title={compact ? '切换为标准轨道高度' : '切换为紧凑轨道高度'}
           >
-            <Rows3 className="w-3.5 h-3.5" />
+            <Rows3 className="w-4 h-4" />
           </button>
 
           <button
             onClick={fitToView}
-            className="p-1.5 rounded-md text-gray-400 hover:bg-gray-100 hover:text-gray-800 transition-colors cursor-pointer"
+            aria-label="一键缩放适配全长"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:bg-gray-100 hover:text-gray-900 transition-colors cursor-pointer"
             title="一键缩放适配全长"
           >
-            <Maximize2 className="w-3.5 h-3.5" />
+            <Maximize2 className="w-4 h-4" />
           </button>
 
-          <div className="h-3 w-px bg-gray-200 mx-0.5" />
+          <div className="h-4 w-px bg-gray-200 mx-1" />
 
           <button
             onClick={() => setPxPerSec((z) => Math.max(8, Math.round(z * 0.75)))}
-            className="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-800 cursor-pointer"
+            aria-label="缩小时间轴"
+            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-gray-100 text-gray-600 hover:text-gray-900 cursor-pointer"
             title="缩小时间轴"
           >
-            <ZoomOut className="w-3.5 h-3.5" />
+            <ZoomOut className="w-4 h-4" />
           </button>
           <input
             type="range"
             min={8}
             max={240}
+            aria-label="时间轴缩放滑块"
             value={pxPerSec}
             onChange={(e) => setPxPerSec(Number(e.target.value))}
-            className="w-18 accent-gray-800 h-1 cursor-pointer"
+            className="w-20 accent-gray-800 h-1.5 cursor-pointer"
           />
           <button
             onClick={() => setPxPerSec((z) => Math.min(240, Math.round(z * 1.3)))}
-            className="p-1 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-800 cursor-pointer"
+            aria-label="放大时间轴"
+            className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-gray-100 text-gray-600 hover:text-gray-900 cursor-pointer"
             title="放大时间轴"
           >
-            <ZoomIn className="w-3.5 h-3.5" />
+            <ZoomIn className="w-4 h-4" />
           </button>
         </div>
       </div>
@@ -1042,13 +1053,13 @@ export function Timeline({
           onPointerLeave={() => setHoverTime(null)}
         >
           {/* Generous 36px Scrub Ruler Row (Section badges on top, clean second ticks & beat dots below) */}
-          <div className="sticky top-0 z-30 h-9 flex bg-[#FAFAFA] border-b border-gray-200/80">
+          <div className="sticky top-0 z-30 h-9 flex bg-[#F8F9FB] border-b border-gray-200">
             <div
-              className="sticky left-0 z-40 shrink-0 bg-[#FAFAFA] border-r border-gray-200/90 px-3 flex items-center text-[11px] font-medium text-gray-400"
+              className="sticky left-0 z-40 shrink-0 bg-[#F8F9FB] border-r border-gray-200 px-3 flex items-center text-xs font-medium text-gray-600"
               style={{ width: TRACK_HEADER_W }}
             >
-              <span className="font-mono-num text-[10px] text-gray-400">
-                {orderedTracks.length} 轨道
+              <span className="font-mono-num text-xs text-gray-600">
+                {orderedTracks.length} 条轨道
               </span>
             </div>
             <div
@@ -1065,12 +1076,12 @@ export function Timeline({
                     style={{ left: t * pxPerSec }}
                   >
                     {isMajor && (
-                      <span className="text-[10px] font-mono-num text-gray-400 pl-1 pb-0.5">
+                      <span className="text-[11px] font-mono-num text-gray-600 pl-1 pb-0.5">
                         {t}s
                       </span>
                     )}
                     <div
-                      className={`w-px ${isMajor ? 'h-2.5 bg-gray-300' : 'h-1.5 bg-gray-200'}`}
+                      className={`w-px ${isMajor ? 'h-2.5 bg-gray-400/80' : 'h-1.5 bg-gray-300'}`}
                     />
                   </div>
                 );
@@ -1089,13 +1100,13 @@ export function Timeline({
                     title={m.label ? `${m.label} @ ${m.time.toFixed(2)}s` : `${m.time.toFixed(2)}s`}
                   >
                     {isSection && m.label && pxPerSec >= 34 && (
-                      <span className="absolute top-0.5 left-1 px-1 rounded bg-emerald-50/95 border border-emerald-200/80 text-[9px] font-medium text-emerald-700 whitespace-nowrap leading-tight">
+                      <span className="absolute top-0.5 left-1 px-1.5 py-0.2 rounded bg-emerald-50 border border-emerald-300/80 text-[11px] font-medium text-emerald-800 whitespace-nowrap leading-tight">
                         {m.label.replace(/\s*\(\d+\.\d+\)$/, '')}
                       </span>
                     )}
                     <div
                       className={`-translate-x-1/2 flex flex-col items-center ${
-                        isStrong ? '' : 'opacity-45'
+                        isStrong ? '' : 'opacity-50'
                       }`}
                     >
                       {isStrong && (
@@ -1103,17 +1114,17 @@ export function Timeline({
                           className={`rounded-full mb-0.5 ${
                             isSection
                               ? 'w-1.5 h-1.5 bg-emerald-600'
-                              : 'w-1 h-1 bg-emerald-500/85'
+                              : 'w-1 h-1 bg-emerald-500'
                           }`}
                         />
                       )}
                       <div
                         className={`w-px ${
                           isSection
-                            ? 'h-2.5 bg-emerald-500/80'
+                            ? 'h-2.5 bg-emerald-600'
                             : isStrong
-                              ? 'h-2 bg-emerald-400/75'
-                              : 'h-1.5 bg-emerald-400/50'
+                              ? 'h-2 bg-emerald-500/80'
+                              : 'h-1.5 bg-emerald-400/60'
                         }`}
                       />
                     </div>
@@ -1129,13 +1140,14 @@ export function Timeline({
                     onSeek(note.time);
                     onSelectAnnotation(note);
                   }}
+                  aria-label={`跳转到批注 ${note.time.toFixed(2)}秒`}
                   style={{ left: note.time * pxPerSec }}
-                  className={`absolute top-1 -translate-x-1/2 z-20 flex items-center justify-center w-4 h-4 rounded-full shadow-xs transition-transform hover:scale-110 cursor-pointer ${
-                    note.resolved ? 'bg-gray-300 text-white' : 'bg-blue-600 text-white'
+                  className={`absolute top-1.5 -translate-x-1/2 z-20 flex items-center justify-center w-5 h-5 rounded-full shadow-sm ring-2 ring-white transition-transform hover:scale-110 cursor-pointer ${
+                    note.resolved ? 'bg-gray-500 text-white' : 'bg-blue-600 text-white'
                   }`}
                   title={`批注 @ ${note.time.toFixed(2)}s: ${note.text}`}
                 >
-                  <MessageSquare className="w-2.5 h-2.5" />
+                  <MessageSquare className="w-3 h-3" />
                 </button>
               ))}
             </div>
@@ -1157,34 +1169,37 @@ export function Timeline({
                     isNewGroup ? 'border-t border-t-gray-200/90' : ''
                   }`}
                 >
-                  {/* Sticky Track Header — z-30 */}
+                  {/* Sticky Track Header — Wider 216px with dedicated right icon slots so track names never get clipped */}
                   <div
-                    className="sticky left-0 z-30 shrink-0 bg-white border-r border-gray-200/90 px-3 flex items-center justify-between gap-1.5"
+                    className="sticky left-0 z-30 shrink-0 bg-white border-r border-gray-200 px-3 flex items-center justify-between gap-2"
                     style={{ width: TRACK_HEADER_W }}
                   >
-                    <div className="flex items-center gap-1.5 min-w-0">
+                    <div className="flex items-center gap-2 min-w-0 flex-1">
                       <Icon className={`w-3.5 h-3.5 shrink-0 ${accent.iconColor}`} />
-                      <span className="text-xs font-medium text-gray-700 truncate">
+                      <span className="text-xs font-medium text-gray-800 truncate" title={track.name}>
                         {track.name}
                       </span>
                     </div>
-                    <div className="flex items-center gap-0.5 shrink-0">
+                    <div className="flex items-center justify-end gap-0.5 shrink-0">
                       {track.clips.length === 0 && (
                         <button
                           onClick={() => onDeleteTrack(track.id)}
-                          className="hidden group-hover/track:inline-flex p-1 rounded hover:bg-red-50 text-gray-300 hover:text-red-500 transition-colors cursor-pointer"
+                          aria-label={`删除空轨道 ${track.name}`}
+                          className="w-7 h-7 rounded-md items-center justify-center hover:bg-red-50 text-gray-400 hover:text-red-600 opacity-0 group-hover/track:opacity-100 focus-visible:opacity-100 inline-flex transition-all cursor-pointer"
                           title="删除空轨道"
                         >
-                          <Trash2 className="w-3 h-3" />
+                          <Trash2 className="w-3.5 h-3.5" />
                         </button>
                       )}
                       {track.type !== 'audio' && (
                         <button
                           onClick={() => onToggleTrackFlag(track.id, 'hidden')}
-                          className={`p-1 rounded hover:bg-gray-100 transition-colors cursor-pointer ${
+                          aria-label={track.hidden ? `显示轨道 ${track.name}` : `隐藏轨道 ${track.name}`}
+                          aria-pressed={Boolean(track.hidden)}
+                          className={`w-7 h-7 rounded-md inline-flex items-center justify-center hover:bg-gray-100 transition-all cursor-pointer ${
                             track.hidden
-                              ? 'inline-flex text-amber-600'
-                              : 'hidden group-hover/track:inline-flex text-gray-400 hover:text-gray-700'
+                              ? 'text-amber-600 bg-amber-50 opacity-100'
+                              : 'text-gray-500 hover:text-gray-900 opacity-0 group-hover/track:opacity-100 focus-visible:opacity-100'
                           }`}
                           title={track.hidden ? '显示轨道' : '隐藏轨道'}
                         >
@@ -1199,10 +1214,12 @@ export function Timeline({
                         <>
                           <button
                             onClick={() => onToggleTrackSolo(track.id)}
-                            className={`w-5 h-5 rounded text-[10px] font-bold items-center justify-center transition-colors cursor-pointer ${
+                            aria-label={soloTrackIds.has(track.id) ? `取消独奏 ${track.name}` : `独奏 ${track.name}`}
+                            aria-pressed={soloTrackIds.has(track.id)}
+                            className={`w-7 h-7 rounded-md text-xs font-bold inline-flex items-center justify-center transition-all cursor-pointer ${
                               soloTrackIds.has(track.id)
-                                ? 'inline-flex bg-amber-500 text-white shadow-2xs'
-                                : 'hidden group-hover/track:inline-flex text-gray-400 hover:bg-gray-100 hover:text-gray-800'
+                                ? 'bg-amber-500 text-white shadow-2xs opacity-100'
+                                : 'text-gray-500 hover:bg-gray-100 hover:text-gray-900 opacity-0 group-hover/track:opacity-100 focus-visible:opacity-100'
                             }`}
                             title={soloTrackIds.has(track.id) ? '取消独奏 (S)' : '独奏此轨声音 (S)'}
                           >
@@ -1210,10 +1227,12 @@ export function Timeline({
                           </button>
                           <button
                             onClick={() => onToggleTrackFlag(track.id, 'muted')}
-                            className={`p-1 rounded hover:bg-gray-100 transition-colors cursor-pointer ${
+                            aria-label={track.muted ? `取消静音 ${track.name}` : `静音 ${track.name}`}
+                            aria-pressed={Boolean(track.muted)}
+                            className={`w-7 h-7 rounded-md inline-flex items-center justify-center hover:bg-gray-100 transition-all cursor-pointer ${
                               track.muted
-                                ? 'inline-flex text-red-500'
-                                : 'hidden group-hover/track:inline-flex text-gray-400 hover:text-gray-700'
+                                ? 'text-red-600 bg-red-50 opacity-100'
+                                : 'text-gray-500 hover:text-gray-900 opacity-0 group-hover/track:opacity-100 focus-visible:opacity-100'
                             }`}
                             title={track.muted ? '取消静音' : '静音'}
                           >
@@ -1293,17 +1312,17 @@ export function Timeline({
                                 : ''
                             }`}
                           >
-                            <span className="text-[11px] font-medium text-gray-800 truncate flex items-center gap-1">
+                            <span className="text-xs font-medium text-gray-900 truncate flex items-center gap-1.5">
                               {(Boolean(clip.ffmpegFilter?.trim()) ||
                                 Math.abs((clip.speed ?? 1) - 1) > 0.005 ||
                                 Boolean(clip.motion?.from || clip.motion?.to)) && (
-                                <span className="px-1 py-0 rounded bg-blue-600 text-white text-[9px] font-mono-num shrink-0">
+                                <span className="px-1.5 py-0 rounded bg-blue-600 text-white text-[10px] font-mono-num font-semibold shrink-0">
                                   FX
                                 </span>
                               )}
                               {clip.transitionIn && clip.transitionIn.type !== 'none' && (
                                 <span
-                                  className="px-1 py-0 rounded bg-gray-900/80 text-white text-[9px] shrink-0"
+                                  className="px-1.5 py-0 rounded bg-gray-900 text-white text-[10px] font-medium shrink-0"
                                   title={`入场转场：${clip.transitionIn.type} (${clip.transitionIn.duration}s)`}
                                 >
                                   {clip.transitionIn.type === 'flash'
@@ -1315,7 +1334,7 @@ export function Timeline({
                               )}
                               <span className="truncate">{clip.name || clip.text || clip.id}</span>
                             </span>
-                            <span className="text-[10px] font-mono-num text-gray-500 shrink-0">
+                            <span className="text-[11px] font-mono-num text-gray-600 shrink-0">
                               {clip.duration.toFixed(1)}s
                             </span>
                           </div>
@@ -1392,7 +1411,7 @@ export function Timeline({
               style={{ left: TRACK_HEADER_W + snapLine.time * pxPerSec }}
             >
               {snapLine.kind === 'beat' && (
-                <div className="px-1.5 py-0.5 -translate-x-1/2 rounded bg-emerald-600 text-white text-[9px] font-medium whitespace-nowrap shadow-xs">
+                <div className="px-2 py-0.5 -translate-x-1/2 rounded bg-emerald-700 text-white text-[11px] font-medium whitespace-nowrap shadow-xs">
                   ♩ {snapLine.label || `${snapLine.time.toFixed(2)}s`}
                 </div>
               )}
@@ -1410,7 +1429,7 @@ export function Timeline({
               className="pointer-events-none absolute top-0 bottom-0 z-15"
               style={{ left: TRACK_HEADER_W + hoverTime * pxPerSec }}
             >
-              <div className="px-1.5 py-0.5 -translate-x-1/2 rounded bg-gray-900/85 text-white text-[9px] font-mono-num shadow-xs">
+              <div className="px-1.5 py-0.5 -translate-x-1/2 rounded bg-gray-900 text-white text-[11px] font-mono-num shadow-xs">
                 {hoverTime.toFixed(2)}s
               </div>
               <div className="w-px -translate-x-1/2 bg-gray-400/50 h-full" />

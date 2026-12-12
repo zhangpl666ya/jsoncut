@@ -127,7 +127,8 @@ export function TopBar({
       <div className="flex items-center gap-2 min-w-0">
         <button
           onClick={onOpenProjectHub}
-          className="flex items-center gap-2 px-1.5 py-1 rounded-lg hover:bg-gray-100/90 transition-colors min-w-0 cursor-pointer"
+          aria-label="切换或管理工程"
+          className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-100/90 transition-colors min-w-0 cursor-pointer"
           title={`切换或新建工程\n当前文件: ${projectPath}\n规格: ${project.meta.width}×${project.meta.height} · ${project.meta.fps}fps`}
         >
           <img
@@ -139,24 +140,26 @@ export function TopBar({
             {project.meta.title || 'JsonCut'}
           </span>
           <span
-            className={`w-1.5 h-1.5 rounded-full shrink-0 transition-colors ${
-              !connected ? 'bg-gray-300' : saving ? 'bg-amber-400 animate-pulse' : 'bg-emerald-500'
+            className={`w-2 h-2 rounded-full shrink-0 transition-colors ${
+              !connected ? 'bg-gray-400' : saving ? 'bg-amber-500 animate-pulse' : 'bg-emerald-500'
             }`}
             title={!connected ? '重连中' : saving ? '同步中' : '实时热同步已连接'}
           />
-          <ChevronDown className="w-3 h-3 text-gray-400 shrink-0" />
+          <ChevronDown className="w-3.5 h-3.5 text-gray-500 shrink-0" />
         </button>
 
         <button
           onClick={onToggleAssets}
-          className={`p-1.5 rounded-md transition-colors shrink-0 cursor-pointer ${
+          aria-label={assetsOpen ? '收起素材库' : '展开素材库'}
+          aria-pressed={assetsOpen}
+          className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
             assetsOpen
               ? 'bg-gray-900 text-white'
-              : 'text-gray-400 hover:text-gray-800 hover:bg-gray-100'
+              : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
           }`}
           title="展开 / 收起左侧素材库"
         >
-          <PanelLeft className="w-3.5 h-3.5" />
+          <PanelLeft className="w-4 h-4" />
         </button>
 
         {editingPath && (
@@ -198,41 +201,45 @@ export function TopBar({
         <button
           onClick={onUndo}
           disabled={!canUndo}
-          className="p-1.5 rounded-md text-gray-500 hover:text-gray-900 hover:bg-gray-100 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+          aria-label="撤销"
+          className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
           title="撤销 (Ctrl+Z)"
         >
-          <Undo2 className="w-3.5 h-3.5" />
+          <Undo2 className="w-4 h-4" />
         </button>
         <button
           onClick={onRedo}
           disabled={!canRedo}
-          className="p-1.5 rounded-md text-gray-500 hover:text-gray-900 hover:bg-gray-100 disabled:opacity-30 disabled:pointer-events-none transition-colors cursor-pointer"
+          aria-label="重做"
+          className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
           title="重做 (Ctrl+Shift+Z)"
         >
-          <Redo2 className="w-3.5 h-3.5" />
+          <Redo2 className="w-4 h-4" />
         </button>
 
-        <div className="h-3.5 w-px bg-gray-200 mx-1" />
+        <div className="h-4 w-px bg-gray-200 mx-1" />
 
         {/* Sleek Export Popover Trigger */}
         <div className="relative" ref={exportMenuRef} data-no-drag>
           <button
             onClick={() => setExportMenuOpen((o) => !o)}
             disabled={exportProgress !== null}
-            className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#111827] hover:bg-[#1F2937] disabled:bg-gray-700 text-white text-xs font-medium shadow-xs transition-colors cursor-pointer"
+            aria-label="打开导出菜单"
+            aria-expanded={exportMenuOpen}
+            className="flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#111827] hover:bg-[#1F2937] disabled:bg-gray-700 text-white text-xs font-medium shadow-xs transition-colors cursor-pointer"
           >
             <Download className="w-3.5 h-3.5" />
             <span className="font-mono-num">
               {exportProgress !== null ? `导出中 ${exportProgress}%` : '导出'}
             </span>
-            {exportProgress === null && <ChevronDown className="w-3 h-3 opacity-70" />}
+            {exportProgress === null && <ChevronDown className="w-3.5 h-3.5 opacity-80" />}
           </button>
 
           {exportMenuOpen && (
-            <div className="absolute right-0 top-10 w-68 bg-white rounded-xl border border-gray-200/95 shadow-[0_16px_44px_rgba(15,23,42,0.14)] p-3 space-y-3 z-50">
+            <div className="absolute right-0 top-10 w-72 bg-white rounded-xl border border-gray-200/95 shadow-[0_16px_44px_rgba(15,23,42,0.14)] p-3.5 space-y-3.5 z-50">
               {/* MP4 Export Section */}
               <div className="space-y-2">
-                <div className="text-[11px] font-medium text-gray-400 uppercase tracking-wider">
+                <div className="text-xs font-semibold text-gray-900">
                   渲染导出 MP4
                 </div>
                 <div className="grid grid-cols-3 gap-1.5">
@@ -240,16 +247,16 @@ export function TopBar({
                     <button
                       key={p.id}
                       onClick={() => setPreset(p.id)}
-                      className={`px-2 py-1.5 rounded-lg border text-left transition-colors cursor-pointer ${
+                      className={`px-2 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
                         preset === p.id
                           ? 'bg-gray-900 border-gray-900 text-white'
                           : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
                       }`}
                     >
-                      <div className="text-[11px] font-medium">{p.label}</div>
+                      <div className="text-xs font-medium">{p.label}</div>
                       <div
-                        className={`text-[9px] mt-0.5 ${
-                          preset === p.id ? 'text-gray-300' : 'text-gray-400'
+                        className={`text-[11px] mt-0.5 ${
+                          preset === p.id ? 'text-gray-200' : 'text-gray-600'
                         }`}
                       >
                         {p.desc.split(' · ')[0]}
@@ -270,14 +277,14 @@ export function TopBar({
               </div>
 
               {/* CapCut / Jianying Draft Bridge */}
-              <div className="pt-2.5 border-t border-gray-100 space-y-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-400 uppercase tracking-wider">
-                  <Sparkles className="w-3 h-3 text-blue-600" />
+              <div className="pt-3 border-t border-gray-100 space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
+                  <Sparkles className="w-3.5 h-3.5 text-blue-600" />
                   <span>导入到 CapCut 精修</span>
                 </div>
                 <div className="space-y-1.5">
                   {capCutTargets.length === 0 ? (
-                    <div className="px-2.5 py-2 rounded-lg bg-gray-50 text-[11px] text-gray-400 text-center">
+                    <div className="px-2.5 py-2 rounded-lg bg-gray-50 text-xs text-gray-600 text-center">
                       未检测到本机 CapCut 草稿目录
                     </div>
                   ) : (
@@ -291,7 +298,7 @@ export function TopBar({
                         className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-blue-50 hover:border-blue-200 hover:text-blue-700 text-xs font-medium text-gray-700 flex items-center justify-between transition-colors cursor-pointer"
                       >
                         <span>生成 {t.name} 多轨草稿</span>
-                        <span className="text-[10px] text-emerald-600 font-medium">已就绪</span>
+                        <span className="text-xs text-emerald-700 font-medium">已就绪</span>
                       </button>
                     ))
                   )}
@@ -299,9 +306,9 @@ export function TopBar({
               </div>
 
               {/* Reverse Bridge: JsonCut -> JsonSound Original Scoring */}
-              <div className="pt-2.5 border-t border-gray-100 space-y-2">
-                <div className="flex items-center gap-1.5 text-[11px] font-medium text-gray-400 uppercase tracking-wider">
-                  <AudioLines className="w-3 h-3 text-emerald-600" />
+              <div className="pt-3 border-t border-gray-100 space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
+                  <AudioLines className="w-3.5 h-3.5 text-emerald-600" />
                   <span>反向协同 JsonSound</span>
                 </div>
                 <button
@@ -312,21 +319,21 @@ export function TopBar({
                   className="w-full px-3 py-2 rounded-lg border border-gray-200 bg-white hover:bg-emerald-50 hover:border-emerald-200 hover:text-emerald-800 text-xs font-medium text-gray-700 flex items-center justify-between transition-colors cursor-pointer"
                 >
                   <span>发给 JsonSound 踩点编曲</span>
-                  <span className="text-[10px] text-gray-400">出动作点</span>
+                  <span className="text-xs text-gray-500">出动作点</span>
                 </button>
               </div>
 
               {/* Quick Reveal Last Export */}
               {lastExportPath && (
-                <div className="pt-2 border-t border-gray-100">
+                <div className="pt-2.5 border-t border-gray-100">
                   <button
                     onClick={() => {
                       onRevealPath(lastExportPath);
                       setExportMenuOpen(false);
                     }}
-                    className="w-full px-2.5 py-1.5 rounded-lg text-[11px] text-blue-600 hover:bg-blue-50 flex items-center justify-center gap-1.5 font-medium cursor-pointer"
+                    className="w-full px-2.5 py-1.5 rounded-lg text-xs text-blue-700 hover:bg-blue-50 flex items-center justify-center gap-1.5 font-medium cursor-pointer"
                   >
-                    <ExternalLink className="w-3 h-3" />
+                    <ExternalLink className="w-3.5 h-3.5" />
                     <span>打开上次导出位置</span>
                   </button>
                 </div>
@@ -337,11 +344,12 @@ export function TopBar({
 
         {isDesktop && (
           <>
-            <div className="h-3.5 w-px bg-gray-200 ml-2 mr-1" />
+            <div className="h-4 w-px bg-gray-200 ml-2 mr-1" />
             <div className="flex items-center gap-0.5" data-no-drag>
               <button
                 onClick={() => window.chrome?.webview?.postMessage({ type: 'window-minimize' })}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-gray-800 hover:bg-gray-100 transition-colors cursor-pointer"
+                aria-label="最小化窗口"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition-colors cursor-pointer"
                 title="最小化"
               >
                 <svg width="10" height="10" viewBox="0 0 10 10" fill="none">
@@ -350,7 +358,8 @@ export function TopBar({
               </button>
               <button
                 onClick={() => window.chrome?.webview?.postMessage({ type: 'window-maximize' })}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-gray-800 hover:bg-gray-100 transition-colors cursor-pointer"
+                aria-label={isMaximized ? '还原窗口' : '最大化窗口'}
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition-colors cursor-pointer"
                 title={isMaximized ? '还原窗口' : '最大化'}
               >
                 {isMaximized ? (
@@ -366,7 +375,8 @@ export function TopBar({
               </button>
               <button
                 onClick={() => window.chrome?.webview?.postMessage({ type: 'window-close' })}
-                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-400 hover:text-white hover:bg-red-500 transition-colors cursor-pointer"
+                aria-label="关闭窗口"
+                className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-white hover:bg-red-500 transition-colors cursor-pointer"
                 title="关闭"
               >
                 <svg width="10" height="10" viewBox="0 0 10 10" fill="none">

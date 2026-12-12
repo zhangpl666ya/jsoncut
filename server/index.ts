@@ -9,6 +9,7 @@ import { WebSocketServer, WebSocket } from 'ws';
 import {
   ensureDemoProject,
   exportProjectToMp4,
+  extractSingleFrameJpeg,
   extractVideoThumbnails,
   extractWaveformPeaks,
   renderClipProxy,
@@ -602,6 +603,37 @@ async function start() {
           timestamp: Date.now(),
         });
         sendJson(res, 200, { ok: true, project: blank, path: activeProjectPath });
+        return;
+      }
+
+      if (url.pathname === '/api/frame' && req.method === 'GET') {
+        const src = url.searchParams.get('src');
+        const t = Math.max(0, Number(url.searchParams.get('t') || 0) || 0);
+        if (!src) {
+          res.writeHead(400);
+          res.end('Missing src');
+          return;
+        }
+        const projectDir = path.dirname(activeProjectPath);
+        const absPath = path.isAbsolute(src) ? src : path.resolve(projectDir, src);
+        if (!fs.existsSync(absPath)) {
+          res.writeHead(404);
+          res.end('File not found');
+          return;
+        }
+        const buf = await extractSingleFrameJpeg(absPath, t);
+        if (!buf.length) {
+          res.writeHead(404);
+          res.end('Unable to extract frame');
+          return;
+        }
+        res.writeHead(200, {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': buf.length,
+          'Cache-Control': 'no-cache',
+          'Access-Control-Allow-Origin': '*',
+        });
+        res.end(buf);
         return;
       }
 
