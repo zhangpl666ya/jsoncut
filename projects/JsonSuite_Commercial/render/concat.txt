@@ -1,0 +1,8 @@
+file 'C:\Users\39173\Desktop\jsoncut\projects\JsonSuite_Commercial\media\s01_hook.mp4'
+file 'C:\Users\39173\Desktop\jsoncut\projects\JsonSuite_Commercial\media\s02_reveal.mp4'
+file 'C:\Users\39173\Desktop\jsoncut\projects\JsonSuite_Commercial\media\s03_hotreload.mp4'
+file 'C:\Users\39173\Desktop\jsoncut\projects\JsonSuite_Commercial\media\s04_annotate.mp4'
+file 'C:\Users\39173\Desktop\jsoncut\projects\JsonSuite_Commercial\media\s05_stems.mp4'
+file 'C:\Users\39173\Desktop\jsoncut\projects\JsonSuite_Commercial\media\s06_composer.mp4'
+file 'C:\Users\39173\Desktop\jsoncut\projects\JsonSuite_Commercial\media\s07_climax.mp4'
+file 'C:\Users\39173\Desktop\jsoncut\projects\JsonSuite_Commercial\media\s08_outro.mp4'

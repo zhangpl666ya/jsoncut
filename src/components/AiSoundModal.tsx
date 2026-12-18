@@ -4,12 +4,12 @@ import type { JsonSoundItem } from '../types.ts';
 
 interface AiSoundModalProps {
   open: boolean;
-  currentTime: number;
+  getCurrentTime: () => number;
   onClose: () => void;
   onImported: (info: { name: string; clipId: string; markerCount: number }) => void;
 }
 
-export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSoundModalProps) {
+export function AiSoundModal({ open, getCurrentTime, onClose, onImported }: AiSoundModalProps) {
   const [items, setItems] = useState<JsonSoundItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [tab, setTab] = useState<'编曲' | '听音'>('编曲');
@@ -18,6 +18,7 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
   const [importingId, setImportingId] = useState<string | null>(null);
   const [manualPath, setManualPath] = useState('');
   const [error, setError] = useState<string | null>(null);
+  const [playheadTime, setPlayheadTime] = useState(0);
 
   const loadList = async () => {
     setLoading(true);
@@ -39,8 +40,11 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
   };
 
   useEffect(() => {
-    if (open) void loadList();
-  }, [open]);
+    if (open) {
+      setPlayheadTime(getCurrentTime());
+      void loadList();
+    }
+  }, [open, getCurrentTime]);
 
   if (!open) return null;
 
@@ -64,7 +68,7 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
           sourcePath: payload.sourcePath,
           audioPath: payload.audioPath,
           sheetPath: payload.sheetPath,
-          start: insertAt === 'playhead' ? currentTime : 0,
+          start: insertAt === 'playhead' ? playheadTime : 0,
           includeMarkers,
         }),
       });
@@ -170,7 +174,7 @@ export function AiSoundModal({ open, currentTime, onClose, onImported }: AiSound
                     : 'border-transparent text-gray-600 hover:text-gray-900'
                 }`}
               >
-                播放头 {currentTime.toFixed(1)}s
+                播放头 {playheadTime.toFixed(1)}s
               </button>
             </div>
 

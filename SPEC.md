@@ -118,3 +118,17 @@ JsonCut 会按音频片段的 `start / trimStart / duration` 动态映射蓝色�
 }
 ```
 > 坐标 `(x, y)` 同样采用**画布中心原点**。当用户让你“处理 `project.json` 里的批注”时，请逐条解决 `resolved: false` 的条目，并在完成后将其改为 `resolved: true`。JsonCut 会自动弹出改动摘要浮窗供用户验收或一键回滚。
+
+## 交付铁律：AI 必须主动导入并在 JsonCut 中打开工程（供主人直接审片）
+
+**严禁只把视频文件或 `project.json` 路径留在硬盘上让主人自己找！** 每当 AI 新建工程、生成/替换视频素材，或完成一轮剪辑交付前，**必须主动完成以下三步**：
+
+1. **写入标准 `project.json`**：将所有视频片段（或整段成片 MP4）、字幕与配乐（含 `sheetSrc` / `scoreSrc` 关联 JsonSound）完整写入工程的 `project.json`。
+2. **置顶登记到 JsonCut 最近项目列表**：把该 `project.json` 的绝对路径写入 `%LOCALAPPDATA%\JsonCut\recent.json` 数组首位（`{"path": "<绝对路径>", "updatedAt": <毫秒时间戳>}`），确保主人在 JsonCut 顶部项目中心一眼可见。
+3. **主动拉起或切换 JsonCut 窗口加载该工程**：
+   - 若 JsonCut 未打开（或新建了独立工程）：直接执行命令行启动加载：
+     ```powershell
+     Start-Process -FilePath "C:\Users\39173\Desktop\jsoncut\app\JsonCut.exe" -ArgumentList '"<project.json绝对路径>"'
+     ```
+   - 若 JsonCut 服务已在运行且已知端口，也可调用 `POST http://127.0.0.1:<port>/api/project/open`（Body：`{"path": "<project.json绝对路径>"}`）无缝热切。
+   - 若只是修改了当前已打开工程的 `project.json`，保存即可在 100ms 内自动热更新预览，无需重复启动新窗口。

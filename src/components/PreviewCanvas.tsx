@@ -1,24 +1,215 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { MapPin, Pause, Play } from 'lucide-react';
 import type { Annotation, Clip, ProjectData, Track } from '../types.ts';
+import {
+  computeClipEffectiveGain,
+  isClipInMountWindow,
+  shouldCorrectMediaDrift,
+  type PlaybackClock,
+} from '../hooks/usePlaybackClock.ts';
 
 interface PreviewCanvasProps {
   project: ProjectData;
   mediaVersions: Record<string, number>;
   soloTrackIds: Set<string>;
-  currentTime: number;
+  clock: PlaybackClock;
   totalDuration: number;
   isPlaying: boolean;
   playbackRate: number;
   selectedClipId: string | null;
   pinMode: boolean;
   onTogglePinMode: () => void;
-  onAddSpatialAnnotation: (payload: { x: number; y: number; text: string }) => void;
+  onAddSpatialAnnotation: (payload: { x: number; y: number; text: string; time?: number }) => void;
   onSelectAnnotationPin: (note: Annotation) => void;
   onTogglePlay: () => void;
   onSeek: (time: number) => void;
   onSelectClip: (clipId: string | null) => void;
   onUpdateClip: (clipId: string, updater: (clip: Clip) => Clip, options?: { recordHistory?: boolean }) => void;
+}
+
+interface MediaClipEntry {
+  track: Track;
+  clip: Clip;
+  src: string;
+  rawSrc: string;
+  posterUrl?: string;
+  tailPosterUrl?: string;
+  assetType: 'video' | 'audio' | 'image';
+  isProxied: boolean;
+  proxyKey: string | null;
+  prevButtClipId?: string;
+}
+
+interface BoundaryState {
+  key: string;
+  activeVideoIds: Set<string>;
+  underlayIds: Set<string>;
+  activeTextIds: Set<string>;
+  visiblePinIds: Set<string>;
+  mountedMediaIds: Set<string>;
+}
+
+interface MediaSyncEntry {
+  isSeeking: boolean;
+  lastSeekMs: number;
+  playStartedAtMs: number;
+  pendingSeekTime: number | null;
+}
+
+interface WebAudioRoute {
+  ctx: AudioContext;
+  source: MediaElementAudioSourceNode;
+  gainNode: GainNode;
+  connected: boolean;
+}
+
+let sharedAudioCtx: AudioContext | null = null;
+const mediaAudioRoutes = new WeakMap<HTMLMediaElement, WebAudioRoute>();
+
+function getOrCreateAudioContext(): AudioContext | null {
+  if (sharedAudioCtx) return sharedAudioCtx;
+  try {
+    const Ctor =
+      window.AudioContext ||
+      (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+    if (!Ctor) return null;
+    sharedAudioCtx = new Ctor();
+    return sharedAudioCtx;
+  } catch {
+    return null;
+  }
+}
+
+function resumeAudioContextIfNeeded() {
+  try {
+    const ctx = getOrCreateAudioContext();
+    if (ctx && ctx.state === 'suspended') {
+      ctx.resume().catch(() => {});
+    }
+  } catch {
+    // ignore in headless/restricted environments
+  }
+}
+
+function ensureMediaAudioRoute(el: HTMLMediaElement): WebAudioRoute | null {
+  const existing = mediaAudioRoutes.get(el);
+  if (existing) {
+    if (!existing.connected) {
+      try {
+        existing.source.connect(existing.gainNode);
+        existing.gainNode.connect(existing.ctx.destination);
+        existing.connected = true;
+      } catch {
+        return null;
+      }
+    }
+    return existing;
+  }
+
+  const ctx = getOrCreateAudioContext();
+  if (!ctx) return null;
+  try {
+    const source = ctx.createMediaElementSource(el);
+    const gainNode = ctx.createGain();
+    source.connect(gainNode);
+    gainNode.connect(ctx.destination);
+    const route: WebAudioRoute = { ctx, source, gainNode, connected: true };
+    mediaAudioRoutes.set(el, route);
+    return route;
+  } catch {
+    return null;
+  }
+}
+
+function disconnectMediaAudioRoute(el: HTMLMediaElement) {
+  const route = mediaAudioRoutes.get(el);
+  if (!route || !route.connected) return;
+  try {
+    route.gainNode.disconnect();
+  } catch {
+    // ignore
+  }
+  try {
+    route.source.disconnect();
+  } catch {
+    // ignore
+  }
+  route.connected = false;
+}
+
+function serializeSet(set: Set<string>): string {
+  if (set.size === 0) return '';
+  return [...set].sort().join(',');
+}
+
+function computeBoundaryState(
+  project: ProjectData,
+  mediaClips: MediaClipEntry[],
+  t: number
+): BoundaryState {
+  const activeVideoIds = new Set<string>();
+  const underlayIds = new Set<string>();
+  const activeTextIds = new Set<string>();
+  const visiblePinIds = new Set<string>();
+  const mountedMediaIds = new Set<string>();
+
+  for (const item of mediaClips) {
+    if (item.track.type !== 'video' || item.track.hidden) continue;
+    const { clip, prevButtClipId } = item;
+    if (t >= clip.start && t < clip.start + clip.duration) {
+      activeVideoIds.add(clip.id);
+    }
+    if (prevButtClipId) {
+      const tr = clip.transitionIn;
+      if (tr?.type === 'dissolve' && tr.duration > 0.01) {
+        if (t >= clip.start && t < clip.start + Math.min(clip.duration, tr.duration)) {
+          underlayIds.add(prevButtClipId);
+        }
+      }
+    }
+  }
+
+  for (const track of project.tracks) {
+    if (track.type !== 'text' || track.hidden) continue;
+    for (const clip of track.clips) {
+      if (t >= clip.start && t < clip.start + clip.duration) {
+        activeTextIds.add(clip.id);
+      }
+    }
+  }
+
+  for (const n of project.annotations || []) {
+    if (!n.resolved && n.x !== undefined && n.y !== undefined && Math.abs(n.time - t) <= 1.2) {
+      visiblePinIds.add(n.id);
+    }
+  }
+
+  for (const item of mediaClips) {
+    if (item.track.type !== 'audio' && item.assetType !== 'video') continue;
+    if (
+      isClipInMountWindow(item.clip.start, item.clip.duration, t, 10) ||
+      underlayIds.has(item.clip.id)
+    ) {
+      mountedMediaIds.add(item.clip.id);
+    }
+  }
+
+  const key = [
+    serializeSet(activeVideoIds),
+    serializeSet(underlayIds),
+    serializeSet(activeTextIds),
+    serializeSet(visiblePinIds),
+    serializeSet(mountedMediaIds),
+  ].join('|');
+
+  return {
+    key,
+    activeVideoIds,
+    underlayIds,
+    activeTextIds,
+    visiblePinIds,
+    mountedMediaIds,
+  };
 }
 
 function easeProgress(p: number, easing: 'linear' | 'easeInOut' = 'easeInOut'): number {
@@ -34,11 +225,167 @@ function formatTimecode(sec: number): string {
   return `${String(mins).padStart(2, '0')}:${rem.toFixed(2).padStart(5, '0')}`;
 }
 
+function computeClipVisualStyle(
+  item: MediaClipEntry,
+  t: number,
+  isPlaying: boolean,
+  stageScale: number,
+  isUnderlay: boolean
+) {
+  const { track, clip, prevButtClipId } = item;
+  const isActive = !track.hidden && t >= clip.start && t < clip.start + clip.duration;
+  const isVisible = isActive || isUnderlay;
+  const localT = isUnderlay ? clip.duration : Math.max(0, t - clip.start);
+  const progress =
+    clip.duration > 0 ? easeProgress(localT / clip.duration, clip.motion?.easing ?? 'easeInOut') : 0;
+
+  const baseX = clip.transform?.x ?? 0;
+  const baseY = clip.transform?.y ?? 0;
+  const baseScale = clip.transform?.scale ?? 1;
+  const mFromX = clip.motion?.from?.x ?? 0;
+  const mToX = clip.motion?.to?.x ?? mFromX;
+  const mFromY = clip.motion?.from?.y ?? 0;
+  const mToY = clip.motion?.to?.y ?? mFromY;
+  const mFromScale = clip.motion?.from?.scale ?? baseScale;
+  const mToScale = clip.motion?.to?.scale ?? mFromScale;
+
+  const x = (baseX + mFromX + (mToX - mFromX) * progress) * stageScale;
+  const y = (baseY + mFromY + (mToY - mFromY) * progress) * stageScale;
+  const scale = mFromScale + (mToScale - mFromScale) * progress;
+  const rotation = clip.transform?.rotation ?? 0;
+
+  let opacity = clip.transform?.opacity ?? 1;
+  let flashOpacity = 0;
+  let blackDipOpacity = 0;
+  const isInitialPosterFrame = !isPlaying && t < 0.005 && localT < 0.005;
+  if (isActive && !isInitialPosterFrame) {
+    const transType = clip.transitionIn?.type ?? 'none';
+    const transDur = Math.min(clip.duration, Math.max(0, clip.transitionIn?.duration ?? 0));
+    if (transType === 'dissolve' && transDur > 0.01 && localT < transDur) {
+      const ratio = Math.max(0, Math.min(1, localT / transDur));
+      opacity *= !prevButtClipId && !isPlaying && ratio < 0.05 ? 0.2 : ratio;
+    } else if (transType === 'fadeblack' && transDur > 0.01 && localT < transDur) {
+      blackDipOpacity = Math.max(0, (1 - localT / transDur) * 0.9);
+    } else if (transType === 'flash' && transDur > 0.01 && localT < transDur) {
+      flashOpacity = Math.max(0, (1 - localT / transDur) * 0.85);
+    } else if (clip.fadeIn && clip.fadeIn > 0 && localT < clip.fadeIn) {
+      opacity *= Math.max(0, localT / clip.fadeIn);
+    }
+    if (clip.fadeOut && clip.fadeOut > 0 && clip.duration - localT < clip.fadeOut) {
+      opacity *= Math.max(0, (clip.duration - localT) / clip.fadeOut);
+    }
+  }
+
+  return {
+    isActive,
+    isVisible,
+    x,
+    y,
+    scale,
+    rotation,
+    opacity,
+    flashOpacity,
+    blackDipOpacity,
+  };
+}
+
+const MountedAudio = memo(function MountedAudio({
+  clipId,
+  src,
+  onRegisterMedia,
+  onUnregisterMedia,
+  onAudioLoadedMetadata,
+  onMediaSeeked,
+}: {
+  clipId: string;
+  src: string;
+  onRegisterMedia: (clipId: string, el: HTMLMediaElement) => void;
+  onUnregisterMedia: (clipId: string, el: HTMLMediaElement, videoRenderKey?: string) => void;
+  onAudioLoadedMetadata: (clipId: string, el: HTMLAudioElement) => void;
+  onMediaSeeked: (el: HTMLMediaElement, videoRenderKey?: string) => void;
+}) {
+  const refCb = useCallback(
+    (el: HTMLAudioElement | null) => {
+      if (!el) return;
+      onRegisterMedia(clipId, el);
+      return () => {
+        onUnregisterMedia(clipId, el);
+      };
+    },
+    [clipId, onRegisterMedia, onUnregisterMedia]
+  );
+
+  return (
+    <audio
+      src={src}
+      preload="auto"
+      onLoadedMetadata={(e) => onAudioLoadedMetadata(clipId, e.currentTarget)}
+      onSeeked={(e) => onMediaSeeked(e.currentTarget)}
+      ref={refCb}
+    />
+  );
+});
+
+const MountedVideo = memo(function MountedVideo({
+  clipId,
+  src,
+  videoRenderKey,
+  activePoster,
+  defaultMuted,
+  isVideoReady,
+  onRegisterMedia,
+  onUnregisterMedia,
+  onVideoLoadedMetadata,
+  onMarkVideoReady,
+  onMediaSeeked,
+}: {
+  clipId: string;
+  src: string;
+  videoRenderKey: string;
+  activePoster?: string;
+  defaultMuted: boolean;
+  isVideoReady: boolean;
+  onRegisterMedia: (clipId: string, el: HTMLMediaElement, videoRenderKey?: string) => void;
+  onUnregisterMedia: (clipId: string, el: HTMLMediaElement, videoRenderKey?: string) => void;
+  onVideoLoadedMetadata: (clipId: string, el: HTMLVideoElement) => void;
+  onMarkVideoReady: (videoRenderKey: string) => void;
+  onMediaSeeked: (el: HTMLMediaElement, videoRenderKey?: string) => void;
+}) {
+  const refCb = useCallback(
+    (el: HTMLVideoElement | null) => {
+      if (!el) return;
+      onRegisterMedia(clipId, el, videoRenderKey);
+      return () => {
+        onUnregisterMedia(clipId, el, videoRenderKey);
+      };
+    },
+    [clipId, videoRenderKey, onRegisterMedia, onUnregisterMedia]
+  );
+
+  return (
+    <video
+      src={src}
+      poster={activePoster}
+      playsInline
+      muted={defaultMuted}
+      preload="auto"
+      onLoadedMetadata={(e) => onVideoLoadedMetadata(clipId, e.currentTarget)}
+      onLoadedData={() => onMarkVideoReady(videoRenderKey)}
+      onCanPlay={() => onMarkVideoReady(videoRenderKey)}
+      onSeeked={(e) => onMediaSeeked(e.currentTarget, videoRenderKey)}
+      className={`w-full h-full object-contain pointer-events-none transition-opacity duration-150 ${
+        isVideoReady ? 'opacity-100' : 'opacity-0'
+      }`}
+      ref={refCb}
+    />
+  );
+});
+
 export function PreviewCanvas({
   project,
   mediaVersions,
   soloTrackIds,
-  currentTime,
+  clock,
   totalDuration,
   isPlaying,
   playbackRate,
@@ -56,37 +403,38 @@ export function PreviewCanvas({
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
   const [editingTextId, setEditingTextId] = useState<string | null>(null);
+  const editingTextRecordedRef = useRef(false);
   const [snapGuide, setSnapGuide] = useState<{ x: boolean; y: boolean }>({ x: false, y: false });
-  const [draftPin, setDraftPin] = useState<{ x: number; y: number; text: string } | null>(null);
+  const [draftPin, setDraftPin] = useState<{ x: number; y: number; time: number; text: string } | null>(
+    null
+  );
   const [scrubHoverSec, setScrubHoverSec] = useState<number | null>(null);
   const scrubTrackRef = useRef<HTMLDivElement>(null);
-
-  const handlePreviewScrubDown = (e: React.PointerEvent<HTMLDivElement>) => {
-    const el = scrubTrackRef.current;
-    if (!el || totalDuration <= 0) return;
-    e.preventDefault();
-    const seekAt = (clientX: number) => {
-      const rect = el.getBoundingClientRect();
-      const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
-      onSeek(Number((frac * totalDuration).toFixed(2)));
-    };
-    seekAt(e.clientX);
-    const onMove = (ev: PointerEvent) => seekAt(ev.clientX);
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
-  };
+  const scrubFillRef = useRef<HTMLDivElement>(null);
+  const scrubKnobRef = useRef<HTMLDivElement>(null);
+  const timecodeRef = useRef<HTMLSpanElement>(null);
 
   const mediaRefs = useRef<Map<string, HTMLMediaElement>>(new Map());
+  const mediaSyncRef = useRef<WeakMap<HTMLMediaElement, MediaSyncEntry>>(new WeakMap());
+  const videoLayerRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const blackDipRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const flashRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+
   const [readyVideos, setReadyVideos] = useState<Set<string>>(() => new Set());
   const [proxyMap, setProxyMap] = useState<Record<string, string>>({});
   const [inflightKeys, setInflightKeys] = useState<Set<string>>(new Set());
   const [proxyError, setProxyError] = useState<string | null>(null);
   const proxyCacheRef = useRef<Map<string, string>>(new Map());
   const proxyInflightRef = useRef<Set<string>>(new Set());
+
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const playbackRateRef = useRef(playbackRate);
+  playbackRateRef.current = playbackRate;
+  const totalDurationRef = useRef(totalDuration);
+  totalDurationRef.current = totalDuration;
+  const soloTrackIdsRef = useRef(soloTrackIds);
+  soloTrackIdsRef.current = soloTrackIds;
 
   // Fit 16:9 (or custom aspect ratio) stage cleanly inside available center workspace
   useEffect(() => {
@@ -113,21 +461,12 @@ export function PreviewCanvas({
   }, [project.meta.width, project.meta.height]);
 
   const stageScale = stageSize.width / project.meta.width;
+  const stageScaleRef = useRef(stageScale);
+  stageScaleRef.current = stageScale;
 
   // Gather all media clips (video + image + audio), swapping in FFmpeg proxy when ffmpegFilter or speed !== 1
   const mediaClips = useMemo(() => {
-    const list: Array<{
-      track: Track;
-      clip: Clip;
-      src: string;
-      rawSrc: string;
-      posterUrl?: string;
-      tailPosterUrl?: string;
-      assetType: 'video' | 'audio' | 'image';
-      isProxied: boolean;
-      proxyKey: string | null;
-      prevButtClipId?: string;
-    }> = [];
+    const list: MediaClipEntry[] = [];
     for (const track of project.tracks) {
       if (track.type !== 'video' && track.type !== 'audio') continue;
       const sortedClips = [...track.clips].sort((a, b) => a.start - b.start);
@@ -182,22 +521,63 @@ export function PreviewCanvas({
     return list;
   }, [project, mediaVersions, proxyMap]);
 
-  // Identify outgoing clips that must stay visible underneath an active incoming dissolve transition
-  const dissolveUnderlayIds = useMemo(() => {
-    const ids = new Set<string>();
+  const mediaClipsRef = useRef(mediaClips);
+  mediaClipsRef.current = mediaClips;
+  const mediaClipByIdRef = useRef<Map<string, MediaClipEntry>>(new Map());
+  mediaClipByIdRef.current = useMemo(() => {
+    const map = new Map<string, MediaClipEntry>();
+    for (const item of mediaClips) map.set(item.clip.id, item);
+    return map;
+  }, [mediaClips]);
+
+  const projectRef = useRef(project);
+  projectRef.current = project;
+
+  const [boundaryState, setBoundaryState] = useState<BoundaryState>(() =>
+    computeBoundaryState(project, mediaClips, clock.getTime())
+  );
+  const boundaryKeyRef = useRef(boundaryState.key);
+  const boundaryStateRef = useRef(boundaryState);
+  boundaryStateRef.current = boundaryState;
+
+  // Recompute boundary memberships immediately if project or mediaClips change
+  useLayoutEffect(() => {
+    const next = computeBoundaryState(project, mediaClips, clock.getTime());
+    if (next.key !== boundaryKeyRef.current) {
+      boundaryKeyRef.current = next.key;
+      setBoundaryState(next);
+    }
+  }, [project, mediaClips, clock]);
+
+  // Prune readyVideos whenever mounted video keys change (e.g. exiting +-10s or src swap)
+  const mountedVideoKeys = useMemo(() => {
+    const keys = new Set<string>();
     for (const item of mediaClips) {
-      if (item.track.type !== 'video' || item.track.hidden) continue;
-      const { clip, prevButtClipId } = item;
-      if (!prevButtClipId) continue;
-      const tr = clip.transitionIn;
-      if (tr?.type === 'dissolve' && tr.duration > 0.01) {
-        if (currentTime >= clip.start && currentTime < clip.start + Math.min(clip.duration, tr.duration)) {
-          ids.add(prevButtClipId);
-        }
+      if (item.track.type !== 'video' || item.assetType !== 'video') continue;
+      if (boundaryState.mountedMediaIds.has(item.clip.id)) {
+        keys.add(`${item.clip.id}:${item.src}`);
       }
     }
-    return ids;
-  }, [mediaClips, currentTime]);
+    return keys;
+  }, [mediaClips, boundaryState.mountedMediaIds]);
+
+  useEffect(() => {
+    setReadyVideos((prev) => {
+      let changed = false;
+      for (const key of prev) {
+        if (!mountedVideoKeys.has(key)) {
+          changed = true;
+          break;
+        }
+      }
+      if (!changed) return prev;
+      const next = new Set<string>();
+      for (const key of prev) {
+        if (mountedVideoKeys.has(key)) next.add(key);
+      }
+      return next;
+    });
+  }, [mountedVideoKeys]);
 
   // Request FFmpeg single-clip proxy lazily (debounced 280ms) whenever a clip has ffmpegFilter or custom speed
   useEffect(() => {
@@ -262,76 +642,339 @@ export function PreviewCanvas({
     [mediaClips, inflightKeys]
   );
 
-  // Synchronize HTMLVideoElement & HTMLAudioElement playback/seeking with timeline clock
+  const markVideoReady = useCallback((videoRenderKey: string) => {
+    setReadyVideos((prev) => {
+      if (prev.has(videoRenderKey)) return prev;
+      const next = new Set(prev);
+      next.add(videoRenderKey);
+      return next;
+    });
+  }, []);
+
+  const registerMedia = useCallback(
+    (clipId: string, el: HTMLMediaElement, videoRenderKey?: string) => {
+      mediaRefs.current.set(clipId, el);
+      if (!mediaSyncRef.current.has(el)) {
+        mediaSyncRef.current.set(el, {
+          isSeeking: false,
+          lastSeekMs: 0,
+          playStartedAtMs: 0,
+          pendingSeekTime: null,
+        });
+      }
+      if (videoRenderKey && el.readyState >= 2) {
+        markVideoReady(videoRenderKey);
+      }
+    },
+    [markVideoReady]
+  );
+
+  const unregisterMedia = useCallback(
+    (clipId: string, el: HTMLMediaElement, videoRenderKey?: string) => {
+      try {
+        el.pause();
+      } catch {
+        // ignore
+      }
+      disconnectMediaAudioRoute(el);
+      if (mediaRefs.current.get(clipId) === el) {
+        mediaRefs.current.delete(clipId);
+      }
+      mediaSyncRef.current.delete(el);
+      if (videoRenderKey) {
+        setReadyVideos((prev) => {
+          if (!prev.has(videoRenderKey)) return prev;
+          const next = new Set(prev);
+          next.delete(videoRenderKey);
+          return next;
+        });
+      }
+    },
+    []
+  );
+
+  const handleVideoLoadedMetadata = useCallback(
+    (clipId: string, v: HTMLVideoElement) => {
+      const item = mediaClipByIdRef.current.get(clipId);
+      if (!item) return;
+      const t = clock.getTime();
+      const clipSpeed = item.isProxied ? 1 : Math.max(0.25, Math.min(4, item.clip.speed ?? 1));
+      const rawInit = item.isProxied
+        ? Math.max(0, t - item.clip.start)
+        : Math.max(0, (item.clip.trimStart ?? 0) + Math.max(0, t - item.clip.start) * clipSpeed);
+      const initT = rawInit < 0.04 ? 0.04 : rawInit;
+      try {
+        v.currentTime = Math.min(v.duration || initT, initT);
+      } catch {
+        // ignore
+      }
+    },
+    [clock]
+  );
+
+  const handleAudioLoadedMetadata = useCallback(
+    (clipId: string, a: HTMLAudioElement) => {
+      const item = mediaClipByIdRef.current.get(clipId);
+      if (!item) return;
+      const t = clock.getTime();
+      const clipSpeed = item.isProxied ? 1 : Math.max(0.25, Math.min(4, item.clip.speed ?? 1));
+      const initT = Math.max(
+        0,
+        (item.clip.trimStart ?? 0) + Math.max(0, t - item.clip.start) * clipSpeed
+      );
+      try {
+        a.currentTime = Math.min(a.duration || initT, initT);
+      } catch {
+        // ignore
+      }
+    },
+    [clock]
+  );
+
+  const handleMediaSeeked = useCallback(
+    (el: HTMLMediaElement, videoRenderKey?: string) => {
+      if (videoRenderKey) {
+        markVideoReady(videoRenderKey);
+      }
+      const syncState = mediaSyncRef.current.get(el);
+      if (!syncState) return;
+      syncState.isSeeking = false;
+      if (syncState.pendingSeekTime !== null) {
+        const nextTarget = syncState.pendingSeekTime;
+        syncState.pendingSeekTime = null;
+        if (Math.abs(el.currentTime - nextTarget) > 0.005) {
+          syncState.isSeeking = true;
+          syncState.lastSeekMs = performance.now();
+          try {
+            el.currentTime = nextTarget;
+            if (el.seeking === false) {
+              syncState.isSeeking = false;
+            }
+          } catch {
+            syncState.isSeeking = false;
+          }
+        }
+      }
+    },
+    [markVideoReady]
+  );
+
+  // Direct DOM + Media sync function (runs on 60fps clock ticks AND synchronously after React renders)
+  const syncAtTime = useCallback(
+    (t: number, allowBoundaryUpdate: boolean) => {
+      const curProject = projectRef.current;
+      const curMediaClips = mediaClipsRef.current;
+      const curPlaying = isPlayingRef.current;
+      const curRate = playbackRateRef.current;
+      const curTotalDur = totalDurationRef.current;
+      const curScale = stageScaleRef.current;
+      const curSolo = soloTrackIdsRef.current;
+
+      const nextBoundary = computeBoundaryState(curProject, curMediaClips, t);
+      if (allowBoundaryUpdate && nextBoundary.key !== boundaryKeyRef.current) {
+        boundaryKeyRef.current = nextBoundary.key;
+        boundaryStateRef.current = nextBoundary;
+        setBoundaryState(nextBoundary);
+      }
+
+      // 1. Update timecode & scrubber bar directly in DOM
+      if (timecodeRef.current) {
+        timecodeRef.current.textContent = formatTimecode(t);
+      }
+      const pct = curTotalDur > 0 ? Math.min(100, Math.max(0, (t / curTotalDur) * 100)) : 0;
+      if (scrubFillRef.current) {
+        scrubFillRef.current.style.width = `${pct}%`;
+      }
+      if (scrubKnobRef.current) {
+        scrubKnobRef.current.style.left = `${pct}%`;
+      }
+
+      const nowMs = performance.now();
+      const isForward = curPlaying && curRate > 0;
+      if (curPlaying) {
+        resumeAudioContextIfNeeded();
+      }
+
+      // 2. Update video/image layer transforms, opacity, overlays, and audio/video playback
+      for (const item of curMediaClips) {
+        const { track, clip, isProxied } = item;
+        const isUnderlay = nextBoundary.underlayIds.has(clip.id);
+
+        if (track.type === 'video') {
+          const layerEl = videoLayerRefs.current.get(clip.id);
+          const vis = computeClipVisualStyle(item, t, curPlaying, curScale, isUnderlay);
+          if (layerEl) {
+            layerEl.style.visibility = vis.isVisible ? 'visible' : 'hidden';
+            layerEl.style.zIndex = isUnderlay ? '1' : vis.isActive ? '2' : '0';
+            layerEl.style.transform = `translate(${vis.x}px, ${vis.y}px) scale(${vis.scale}) rotate(${vis.rotation}deg)`;
+            layerEl.style.opacity = vis.isVisible ? String(vis.opacity) : '0';
+            layerEl.style.pointerEvents = vis.isActive ? 'auto' : 'none';
+            layerEl.style.cursor = vis.isActive ? 'move' : 'default';
+          }
+          const blackEl = blackDipRefs.current.get(clip.id);
+          if (blackEl) {
+            const showBlack = vis.isActive && vis.blackDipOpacity > 0.005;
+            blackEl.style.display = showBlack ? 'block' : 'none';
+            if (showBlack) blackEl.style.opacity = String(vis.blackDipOpacity);
+          }
+          const flashEl = flashRefs.current.get(clip.id);
+          if (flashEl) {
+            const showFlash = vis.isActive && vis.flashOpacity > 0.005;
+            flashEl.style.display = showFlash ? 'block' : 'none';
+            if (showFlash) flashEl.style.opacity = String(vis.flashOpacity);
+          }
+        }
+
+        const el = mediaRefs.current.get(clip.id);
+        if (!el) continue;
+
+        let syncState = mediaSyncRef.current.get(el);
+        if (!syncState) {
+          syncState = {
+            isSeeking: false,
+            lastSeekMs: 0,
+            playStartedAtMs: 0,
+            pendingSeekTime: null,
+          };
+          mediaSyncRef.current.set(el, syncState);
+        }
+
+        const isActive = !track.hidden && t >= clip.start && t < clip.start + clip.duration;
+        const clipSpeed = isProxied ? 1 : Math.max(0.25, Math.min(4, clip.speed ?? 1));
+        const rawTargetTime = isUnderlay
+          ? isProxied
+            ? Math.max(0, clip.duration - 0.04)
+            : Math.max(0, (clip.trimStart ?? 0) + Math.max(0, clip.duration - 0.04) * clipSpeed)
+          : isProxied
+            ? Math.max(0, t - clip.start)
+            : Math.max(0, (clip.trimStart ?? 0) + (t - clip.start) * clipSpeed);
+        const targetTime =
+          !curPlaying && track.type === 'video' && rawTargetTime < 0.04 ? 0.04 : rawTargetTime;
+
+        const { gain, muted } = computeClipEffectiveGain(clip, track, t, curSolo, isUnderlay);
+        const route = ensureMediaAudioRoute(el);
+        if (route) {
+          el.volume = 1;
+          el.muted = muted;
+          route.gainNode.gain.value = muted ? 0 : gain;
+        } else {
+          el.volume = Math.max(0, Math.min(1, gain));
+          el.muted = muted;
+        }
+
+        const seekingNow = Boolean(el.seeking || syncState.isSeeking);
+
+        if (isUnderlay) {
+          if (!el.paused) el.pause();
+          if (shouldCorrectMediaDrift(el.currentTime, targetTime, false, el.readyState, seekingNow, nowMs, syncState.lastSeekMs, syncState.playStartedAtMs)) {
+            if (seekingNow) {
+              syncState.pendingSeekTime = targetTime;
+            } else {
+              syncState.lastSeekMs = nowMs;
+              syncState.isSeeking = true;
+              syncState.pendingSeekTime = null;
+              try {
+                el.currentTime = targetTime;
+                if (el.seeking === false) syncState.isSeeking = false;
+              } catch {
+                syncState.isSeeking = false;
+              }
+            }
+          }
+        } else if (isActive) {
+          const absRate = Math.max(0.25, Math.min(4, Math.abs(curRate) * clipSpeed));
+          if (isForward && Math.abs(el.playbackRate - absRate) > 0.05) {
+            el.playbackRate = absRate;
+          }
+
+          if (isForward && el.paused) {
+            syncState.playStartedAtMs = nowMs;
+            el.play().catch(() => {});
+          } else if (!isForward && !el.paused) {
+            el.pause();
+          }
+
+          if (
+            shouldCorrectMediaDrift(
+              el.currentTime,
+              targetTime,
+              isForward,
+              el.readyState,
+              seekingNow,
+              nowMs,
+              syncState.lastSeekMs,
+              syncState.playStartedAtMs
+            )
+          ) {
+            if (!isForward && seekingNow) {
+              syncState.pendingSeekTime = targetTime;
+            } else {
+              syncState.lastSeekMs = nowMs;
+              syncState.isSeeking = true;
+              syncState.pendingSeekTime = null;
+              try {
+                el.currentTime = targetTime;
+                if (el.seeking === false) syncState.isSeeking = false;
+              } catch {
+                syncState.isSeeking = false;
+              }
+            }
+          }
+        } else {
+          if (!el.paused) el.pause();
+          // Pre-seek upcoming clips inside +-10s window so frame-0 is ready before entry
+          if (t < clip.start && el.readyState >= 1 && !seekingNow) {
+            const entryTime = isProxied ? 0 : Math.max(0, clip.trimStart ?? 0);
+            const preTarget = track.type === 'video' && entryTime < 0.04 ? 0.04 : entryTime;
+            if (Math.abs(el.currentTime - preTarget) > 0.05) {
+              syncState.lastSeekMs = nowMs;
+              syncState.isSeeking = true;
+              try {
+                el.currentTime = preTarget;
+                if (el.seeking === false) syncState.isSeeking = false;
+              } catch {
+                syncState.isSeeking = false;
+              }
+            }
+          }
+        }
+      }
+    },
+    []
+  );
+
+  // Subscribe to playback clock (0 React re-renders per 60fps tick except at clip/window boundaries)
   useEffect(() => {
-    for (const { track, clip, isProxied } of mediaClips) {
-      const el = mediaRefs.current.get(clip.id);
-      if (!el) continue;
+    syncAtTime(clock.getTime(), true);
+    return clock.subscribe((t) => {
+      syncAtTime(t, true);
+    });
+  }, [clock, syncAtTime]);
 
-      const isUnderlay = dissolveUnderlayIds.has(clip.id);
-      const isActive =
-        !track.hidden && currentTime >= clip.start && currentTime < clip.start + clip.duration;
-      const clipSpeed = isProxied ? 1 : Math.max(0.25, Math.min(4, clip.speed ?? 1));
-      const rawTargetTime = isUnderlay
-        ? isProxied
-          ? Math.max(0, clip.duration - 0.04)
-          : Math.max(0, (clip.trimStart ?? 0) + Math.max(0, clip.duration - 0.04) * clipSpeed)
-        : isProxied
-          ? Math.max(0, currentTime - clip.start)
-          : Math.max(0, (clip.trimStart ?? 0) + (currentTime - clip.start) * clipSpeed);
-      // At paused t=0, nudge 40ms into frame 1 so Chromium/WebView2 paints a crisp real frame immediately
-      const targetTime =
-        !isPlaying && track.type === 'video' && rawTargetTime < 0.04 ? 0.04 : rawTargetTime;
+  // Synchronously re-sync DOM styles & media after any React re-render
+  useLayoutEffect(() => {
+    syncAtTime(clock.getTime(), false);
+  }, [clock, syncAtTime, project, mediaClips, boundaryState, stageScale, totalDuration, isPlaying, playbackRate, soloTrackIds]);
 
-      // Volume + solo + fade calculation
-      const isMutedBySolo = soloTrackIds.size > 0 && !soloTrackIds.has(track.id);
-      const effectiveMuted = track.muted === true || isMutedBySolo;
-      let vol = effectiveMuted || isUnderlay ? 0 : (clip.volume ?? 1);
-      if (isActive && vol > 0) {
-        const localT = currentTime - clip.start;
-        if (clip.fadeIn && localT < clip.fadeIn) {
-          vol *= Math.max(0, localT / clip.fadeIn);
-        }
-        if (clip.fadeOut && clip.duration - localT < clip.fadeOut) {
-          vol *= Math.max(0, (clip.duration - localT) / clip.fadeOut);
-        }
-      }
-      el.volume = Math.max(0, Math.min(1, vol));
-      el.muted = !isActive || effectiveMuted;
-
-      if (isUnderlay) {
-        if (!el.paused) el.pause();
-        if (Math.abs(el.currentTime - targetTime) > 0.06) {
-          try {
-            el.currentTime = targetTime;
-          } catch {
-            // ignore before metadata loaded
-          }
-        }
-      } else if (isActive) {
-        const isForward = isPlaying && playbackRate > 0;
-        const absRate = Math.max(0.25, Math.min(4, Math.abs(playbackRate) * clipSpeed));
-        if (isForward && Math.abs(el.playbackRate - absRate) > 0.05) {
-          el.playbackRate = absRate;
-        }
-        const drift = Math.abs(el.currentTime - targetTime);
-        if ((!isForward && (drift > 0.02 || el.readyState >= 2 && rawTargetTime === 0 && el.currentTime === 0)) || drift > 0.25) {
-          try {
-            el.currentTime = targetTime;
-          } catch {
-            // ignore before metadata loaded
-          }
-        }
-        if (isForward && el.paused) {
-          el.play().catch(() => {});
-        } else if (!isForward && !el.paused) {
-          el.pause();
-        }
-      } else {
-        if (!el.paused) el.pause();
-      }
-    }
-  }, [mediaClips, dissolveUnderlayIds, currentTime, isPlaying, playbackRate, soloTrackIds]);
+  const handlePreviewScrubDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = scrubTrackRef.current;
+    if (!el || totalDuration <= 0) return;
+    e.preventDefault();
+    resumeAudioContextIfNeeded();
+    const seekAt = (clientX: number) => {
+      const rect = el.getBoundingClientRect();
+      const frac = Math.max(0, Math.min(1, (clientX - rect.left) / Math.max(1, rect.width)));
+      onSeek(Number((frac * totalDuration).toFixed(2)));
+    };
+    seekAt(e.clientX);
+    const onMove = (ev: PointerEvent) => seekAt(ev.clientX);
+    const onUp = () => {
+      window.removeEventListener('pointermove', onMove);
+      window.removeEventListener('pointerup', onUp);
+    };
+    window.addEventListener('pointermove', onMove);
+    window.addEventListener('pointerup', onUp);
+  };
 
   // Direct drag-to-move on canvas
   const startDragMove = (e: React.PointerEvent, clip: Clip) => {
@@ -392,10 +1035,14 @@ export function PreviewCanvas({
     e.stopPropagation();
     const startX = e.clientX;
     const origScale = clip.transform?.scale ?? 1;
+    let moved = false;
 
     const onMove = (ev: PointerEvent) => {
       const delta = (ev.clientX - startX) / 220;
       const nextScale = Math.max(0.15, Math.min(3, Number((origScale + delta).toFixed(2))));
+      if (!moved && Math.abs(ev.clientX - startX) < 2 && nextScale === origScale) return;
+      const isFirstMove = !moved;
+      moved = true;
       onUpdateClip(
         clip.id,
         (c) => ({
@@ -409,7 +1056,7 @@ export function PreviewCanvas({
             scale: nextScale,
           },
         }),
-        { recordHistory: false }
+        { recordHistory: isFirstMove }
       );
     };
 
@@ -427,23 +1074,17 @@ export function PreviewCanvas({
     for (const track of project.tracks) {
       if (track.type !== 'text' || track.hidden) continue;
       for (const clip of track.clips) {
-        if (currentTime >= clip.start && currentTime < clip.start + clip.duration) {
+        if (boundaryState.activeTextIds.has(clip.id)) {
           list.push({ track, clip });
         }
       }
     }
     return list;
-  }, [project, currentTime]);
+  }, [project, boundaryState.activeTextIds]);
 
   const visibleSpatialNotes = useMemo(() => {
-    return (project.annotations || []).filter(
-      (n) =>
-        !n.resolved &&
-        n.x !== undefined &&
-        n.y !== undefined &&
-        Math.abs(n.time - currentTime) <= 1.2
-    );
-  }, [project.annotations, currentTime]);
+    return (project.annotations || []).filter((n) => boundaryState.visiblePinIds.has(n.id));
+  }, [project.annotations, boundaryState.visiblePinIds]);
 
   const handleStagePointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
     if (!pinMode) return;
@@ -455,8 +1096,12 @@ export function PreviewCanvas({
     const py = e.clientY - rect.top - rect.height / 2;
     const x = Math.round(px / stageScale);
     const y = Math.round(py / stageScale);
-    setDraftPin({ x, y, text: '' });
+    setDraftPin({ x, y, time: clock.getTime(), text: '' });
   };
+
+  const renderTime = clock.getTime();
+  const initialScrubPct =
+    totalDuration > 0 ? Math.min(100, Math.max(0, (renderTime / totalDuration) * 100)) : 0;
 
   return (
     <div className="flex-1 flex flex-col bg-[#F5F6F8] min-w-0 min-h-0 relative select-none">
@@ -467,6 +1112,7 @@ export function PreviewCanvas({
         onPointerDown={() => {
           if (!pinMode) {
             onSelectClip(null);
+            editingTextRecordedRef.current = false;
             setEditingTextId(null);
           }
           setDraftPin(null);
@@ -484,89 +1130,68 @@ export function PreviewCanvas({
             backgroundColor: project.meta.background || '#FFFFFF',
           }}
         >
-          {/* Hidden Audio Elements */}
+          {/* Windowed Audio Elements (+-10s around playhead) */}
           {mediaClips
-            .filter((item) => item.track.type === 'audio')
+            .filter(
+              (item) =>
+                item.track.type === 'audio' && boundaryState.mountedMediaIds.has(item.clip.id)
+            )
             .map(({ clip, src }) => (
-              <audio
+              <MountedAudio
                 key={`${clip.id}:${src}`}
+                clipId={clip.id}
                 src={src}
-                preload="auto"
-                ref={(el) => {
-                  if (el) mediaRefs.current.set(clip.id, el);
-                  else mediaRefs.current.delete(clip.id);
-                }}
+                onRegisterMedia={registerMedia}
+                onUnregisterMedia={unregisterMedia}
+                onAudioLoadedMetadata={handleAudioLoadedMetadata}
+                onMediaSeeked={handleMediaSeeked}
               />
             ))}
 
-          {/* Video & Image Layers (with real-time 2-point motion & true cross-dissolve / flash / fadeblack) */}
+          {/* Windowed Video (+-10s or dissolve underlay) & Image Layers */}
           {mediaClips
-            .filter((item) => item.track.type === 'video')
-            .map(({ track, clip, src, posterUrl, tailPosterUrl, assetType, isProxied, prevButtClipId }) => {
-              const isUnderlay = dissolveUnderlayIds.has(clip.id);
-              const isActive =
-                !track.hidden && currentTime >= clip.start && currentTime < clip.start + clip.duration;
-              const isVisible = isActive || isUnderlay;
+            .filter(
+              (item) =>
+                item.track.type === 'video' &&
+                (item.assetType === 'image' || boundaryState.mountedMediaIds.has(item.clip.id))
+            )
+            .map((item) => {
+              const { track, clip, src, posterUrl, tailPosterUrl, assetType } = item;
+              const isUnderlay = boundaryState.underlayIds.has(clip.id);
+              const vis = computeClipVisualStyle(item, renderTime, isPlaying, stageScale, isUnderlay);
+              const isActiveBoundary = boundaryState.activeVideoIds.has(clip.id);
               const isSelected = selectedClipId === clip.id;
-              const localT = isUnderlay ? clip.duration : Math.max(0, currentTime - clip.start);
-              const progress = clip.duration > 0 ? easeProgress(localT / clip.duration, clip.motion?.easing ?? 'easeInOut') : 0;
-
-              const baseX = clip.transform?.x ?? 0;
-              const baseY = clip.transform?.y ?? 0;
-              const baseScale = clip.transform?.scale ?? 1;
-              const mFromX = clip.motion?.from?.x ?? 0;
-              const mToX = clip.motion?.to?.x ?? mFromX;
-              const mFromY = clip.motion?.from?.y ?? 0;
-              const mToY = clip.motion?.to?.y ?? mFromY;
-              const mFromScale = clip.motion?.from?.scale ?? baseScale;
-              const mToScale = clip.motion?.to?.scale ?? mFromScale;
-
-              const x = (baseX + mFromX + (mToX - mFromX) * progress) * stageScale;
-              const y = (baseY + mFromY + (mToY - mFromY) * progress) * stageScale;
-              const scale = mFromScale + (mToScale - mFromScale) * progress;
-              const rotation = clip.transform?.rotation ?? 0;
-
-              let opacity = clip.transform?.opacity ?? 1;
-              let flashOpacity = 0;
-              let blackDipOpacity = 0;
-              // When paused on the very first frame (t === 0), preserve visible poster frame even if clip has fadeIn/transitionIn
-              const isInitialPosterFrame = !isPlaying && currentTime < 0.005 && localT < 0.005;
-              if (isActive && !isInitialPosterFrame) {
-                const transType = clip.transitionIn?.type ?? 'none';
-                const transDur = Math.min(clip.duration, Math.max(0, clip.transitionIn?.duration ?? 0));
-                if (transType === 'dissolve' && transDur > 0.01 && localT < transDur) {
-                  const ratio = Math.max(0, Math.min(1, localT / transDur));
-                  // If butt-joined over an outgoing clip, cross-dissolve smoothly 0->1 over the outgoing clip;
-                  // if standalone with no outgoing clip and paused right at t=start, keep faint preview (0.2) so canvas never looks broken.
-                  opacity *= !prevButtClipId && !isPlaying && ratio < 0.05 ? 0.2 : ratio;
-                } else if (transType === 'fadeblack' && transDur > 0.01 && localT < transDur) {
-                  blackDipOpacity = Math.max(0, (1 - localT / transDur) * 0.9);
-                } else if (transType === 'flash' && transDur > 0.01 && localT < transDur) {
-                  flashOpacity = Math.max(0, (1 - localT / transDur) * 0.85);
-                } else if (clip.fadeIn && clip.fadeIn > 0 && localT < clip.fadeIn) {
-                  opacity *= Math.max(0, localT / clip.fadeIn);
-                }
-                if (clip.fadeOut && clip.fadeOut > 0 && clip.duration - localT < clip.fadeOut) {
-                  opacity *= Math.max(0, (clip.duration - localT) / clip.fadeOut);
-                }
-              }
 
               const videoRenderKey = `${clip.id}:${src}`;
               const isVideoReady = readyVideos.has(videoRenderKey);
               const activePoster = isUnderlay ? tailPosterUrl || posterUrl : posterUrl;
+              const defaultMuted =
+                track.muted === true || (soloTrackIds.size > 0 && !soloTrackIds.has(track.id));
 
               return (
                 <div key={clip.id} className="contents">
                   <div
-                    onPointerDown={(e) => isActive && startDragMove(e, clip)}
-                    className={`absolute inset-0 flex items-center justify-center ${
-                      isActive ? 'pointer-events-auto cursor-move' : 'pointer-events-none'
-                    }`}
+                    ref={(el) => {
+                      if (el) videoLayerRefs.current.set(clip.id, el);
+                      else videoLayerRefs.current.delete(clip.id);
+                    }}
+                    onPointerDown={(e) => {
+                      if (
+                        !track.hidden &&
+                        clock.getTime() >= clip.start &&
+                        clock.getTime() < clip.start + clip.duration
+                      ) {
+                        startDragMove(e, clip);
+                      }
+                    }}
+                    className="absolute inset-0 flex items-center justify-center"
                     style={{
-                      visibility: isVisible ? 'visible' : 'hidden',
-                      zIndex: isUnderlay ? 1 : isActive ? 2 : 0,
-                      transform: `translate(${x}px, ${y}px) scale(${scale}) rotate(${rotation}deg)`,
-                      opacity: isVisible ? opacity : 0,
+                      visibility: vis.isVisible ? 'visible' : 'hidden',
+                      zIndex: isUnderlay ? 1 : vis.isActive ? 2 : 0,
+                      transform: `translate(${vis.x}px, ${vis.y}px) scale(${vis.scale}) rotate(${vis.rotation}deg)`,
+                      opacity: vis.isVisible ? vis.opacity : 0,
+                      pointerEvents: vis.isActive ? 'auto' : 'none',
+                      cursor: vis.isActive ? 'move' : 'default',
                     }}
                   >
                     {assetType === 'image' ? (
@@ -584,60 +1209,23 @@ export function PreviewCanvas({
                             className="absolute inset-0 w-full h-full object-contain pointer-events-none"
                           />
                         )}
-                        <video
+                        <MountedVideo
                           key={videoRenderKey}
+                          clipId={clip.id}
                           src={src}
-                          poster={activePoster}
-                          playsInline
-                          muted={track.muted === true || (soloTrackIds.size > 0 && !soloTrackIds.has(track.id))}
-                          preload="auto"
-                          onLoadedMetadata={(e) => {
-                            const v = e.currentTarget;
-                            const rawInit = isProxied
-                              ? Math.max(0, currentTime - clip.start)
-                              : Math.max(0, (clip.trimStart ?? 0) + Math.max(0, currentTime - clip.start) * (clip.speed ?? 1));
-                            const initT = rawInit < 0.04 ? 0.04 : rawInit;
-                            try {
-                              v.currentTime = Math.min(v.duration || initT, initT);
-                            } catch {
-                              // ignore
-                            }
-                          }}
-                          onLoadedData={() => {
-                            setReadyVideos((prev) => {
-                              if (prev.has(videoRenderKey)) return prev;
-                              const next = new Set(prev);
-                              next.add(videoRenderKey);
-                              return next;
-                            });
-                          }}
-                          onCanPlay={() => {
-                            setReadyVideos((prev) => {
-                              if (prev.has(videoRenderKey)) return prev;
-                              const next = new Set(prev);
-                              next.add(videoRenderKey);
-                              return next;
-                            });
-                          }}
-                          onSeeked={() => {
-                            setReadyVideos((prev) => {
-                              if (prev.has(videoRenderKey)) return prev;
-                              const next = new Set(prev);
-                              next.add(videoRenderKey);
-                              return next;
-                            });
-                          }}
-                          className={`w-full h-full object-contain pointer-events-none transition-opacity duration-150 ${
-                            isVideoReady ? 'opacity-100' : 'opacity-0'
-                          }`}
-                          ref={(el) => {
-                            if (el) mediaRefs.current.set(clip.id, el);
-                            else mediaRefs.current.delete(clip.id);
-                          }}
+                          videoRenderKey={videoRenderKey}
+                          activePoster={activePoster}
+                          defaultMuted={defaultMuted}
+                          isVideoReady={isVideoReady}
+                          onRegisterMedia={registerMedia}
+                          onUnregisterMedia={unregisterMedia}
+                          onVideoLoadedMetadata={handleVideoLoadedMetadata}
+                          onMarkVideoReady={markVideoReady}
+                          onMediaSeeked={handleMediaSeeked}
                         />
                       </>
                     )}
-                    {isActive && isSelected && (
+                    {isActiveBoundary && isSelected && (
                       <div className="absolute inset-0 ring-2 ring-blue-500 pointer-events-none">
                         <div
                           onPointerDown={(e) => startDragScale(e, clip)}
@@ -647,16 +1235,30 @@ export function PreviewCanvas({
                       </div>
                     )}
                   </div>
-                  {isActive && blackDipOpacity > 0.005 && (
+                  {clip.transitionIn?.type === 'fadeblack' && (
                     <div
+                      ref={(el) => {
+                        if (el) blackDipRefs.current.set(clip.id, el);
+                        else blackDipRefs.current.delete(clip.id);
+                      }}
                       className="pointer-events-none absolute inset-0 bg-black z-10"
-                      style={{ opacity: blackDipOpacity }}
+                      style={{
+                        display: vis.isActive && vis.blackDipOpacity > 0.005 ? 'block' : 'none',
+                        opacity: vis.blackDipOpacity,
+                      }}
                     />
                   )}
-                  {isActive && flashOpacity > 0.005 && (
+                  {clip.transitionIn?.type === 'flash' && (
                     <div
+                      ref={(el) => {
+                        if (el) flashRefs.current.set(clip.id, el);
+                        else flashRefs.current.delete(clip.id);
+                      }}
                       className="pointer-events-none absolute inset-0 bg-white z-10"
-                      style={{ opacity: flashOpacity }}
+                      style={{
+                        display: vis.isActive && vis.flashOpacity > 0.005 ? 'block' : 'none',
+                        opacity: vis.flashOpacity,
+                      }}
                     />
                   )}
                 </div>
@@ -670,6 +1272,7 @@ export function PreviewCanvas({
             const x = (clip.transform?.x ?? 0) * stageScale;
             const y = (clip.transform?.y ?? 0) * stageScale;
             const scale = clip.transform?.scale ?? 1;
+            const rotation = clip.transform?.rotation ?? 0;
             const opacity = clip.transform?.opacity ?? 1;
             const fontSize = (clip.style?.fontSize ?? 42) * stageScale;
             const padding = (clip.style?.padding ?? 14) * stageScale;
@@ -682,11 +1285,14 @@ export function PreviewCanvas({
                 onDoubleClick={(e) => {
                   e.stopPropagation();
                   onSelectClip(clip.id);
-                  setEditingTextId(clip.id);
+                  if (editingTextId !== clip.id) {
+                    editingTextRecordedRef.current = false;
+                    setEditingTextId(clip.id);
+                  }
                 }}
                 className="absolute left-1/2 top-1/2 cursor-move z-20"
                 style={{
-                  transform: `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${scale})`,
+                  transform: `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${scale}) rotate(${rotation}deg)`,
                   opacity,
                 }}
               >
@@ -715,19 +1321,31 @@ export function PreviewCanvas({
                     <input
                       value={clip.text ?? ''}
                       autoFocus
+                      onDoubleClick={(e) => e.stopPropagation()}
                       onChange={(e) => {
                         const val = e.target.value;
-                        onUpdateClip(clip.id, (c) => ({ ...c, text: val }), { recordHistory: false });
+                        const shouldRecord = !editingTextRecordedRef.current;
+                        editingTextRecordedRef.current = true;
+                        onUpdateClip(clip.id, (c) => ({ ...c, text: val }), {
+                          recordHistory: shouldRecord,
+                        });
                       }}
-                      onBlur={() => setEditingTextId(null)}
+                      onBlur={() => {
+                        editingTextRecordedRef.current = false;
+                        setEditingTextId(null);
+                      }}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === 'Escape') setEditingTextId(null);
+                        if (e.key === 'Enter' || e.key === 'Escape') {
+                          editingTextRecordedRef.current = false;
+                          setEditingTextId(null);
+                        }
                       }}
-                      className="bg-transparent outline-none text-center min-w-[120px]"
+                      className="bg-transparent outline-none min-w-[120px]"
                       style={{
                         color: clip.style?.color ?? '#111827',
                         fontSize,
                         fontWeight: clip.style?.fontWeight ?? 600,
+                        textAlign: clip.style?.align ?? 'center',
                       }}
                     />
                   ) : (
@@ -794,7 +1412,7 @@ export function PreviewCanvas({
               <div className="w-60 bg-white rounded-xl border border-gray-200 shadow-xl p-2.5 space-y-2">
                 <div className="text-xs font-mono-num text-gray-600 flex items-center justify-between">
                   <span>
-                    @{currentTime.toFixed(2)}s · ({draftPin.x}, {draftPin.y})
+                    @{draftPin.time.toFixed(2)}s · ({draftPin.x}, {draftPin.y})
                   </span>
                   <button
                     onClick={() => setDraftPin(null)}
@@ -813,6 +1431,7 @@ export function PreviewCanvas({
                       onAddSpatialAnnotation({
                         x: draftPin.x,
                         y: draftPin.y,
+                        time: draftPin.time,
                         text: draftPin.text.trim(),
                       });
                       setDraftPin(null);
@@ -850,7 +1469,10 @@ export function PreviewCanvas({
           className="flex items-center gap-3 bg-white border border-gray-200/90 rounded-full px-3.5 py-1.5 shadow-xs"
         >
           <button
-            onClick={onTogglePlay}
+            onClick={() => {
+              resumeAudioContextIfNeeded();
+              onTogglePlay();
+            }}
             aria-label={isPlaying ? '暂停播放' : '开始播放'}
             className="w-8 h-8 shrink-0 rounded-full bg-[#111827] hover:bg-[#1F2937] text-white flex items-center justify-center transition-colors cursor-pointer"
             title="播放 / 暂停 (空格)"
@@ -873,18 +1495,16 @@ export function PreviewCanvas({
           >
             <div className="w-full h-1.5 group-hover:h-2 rounded-full bg-gray-200 overflow-hidden transition-all">
               <div
+                ref={scrubFillRef}
                 className="h-full bg-[#DC2626] rounded-full"
-                style={{
-                  width: `${totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0}%`,
-                }}
+                style={{ width: `${initialScrubPct}%` }}
               />
             </div>
             {/* Grab Knob */}
             <div
+              ref={scrubKnobRef}
               className="pointer-events-none absolute top-1/2 -translate-y-1/2 -translate-x-1/2 w-3.5 h-3.5 rounded-full bg-[#DC2626] ring-2 ring-white shadow-sm opacity-95 group-hover:scale-115 transition-transform"
-              style={{
-                left: `${totalDuration > 0 ? Math.min(100, (currentTime / totalDuration) * 100) : 0}%`,
-              }}
+              style={{ left: `${initialScrubPct}%` }}
             />
             {/* Hover Ghost Preview + Timecode */}
             {scrubHoverSec !== null && totalDuration > 0 && (
@@ -898,7 +1518,9 @@ export function PreviewCanvas({
           </div>
 
           <div className="shrink-0 flex items-center gap-1 text-xs font-mono-num text-gray-600">
-            <span className="text-gray-900 font-semibold">{formatTimecode(currentTime)}</span>
+            <span ref={timecodeRef} className="text-gray-900 font-semibold">
+              {formatTimecode(renderTime)}
+            </span>
             <span className="text-gray-500">/</span>
             <span>{formatTimecode(totalDuration)}</span>
             {isPlaying && playbackRate !== 1 && (

@@ -39,7 +39,7 @@
           "name": "开场画面",
           "assetId": "scene_intro",
           "start": 0,
-          "duration": 4,
+          "duration": 4.2,
           "trimStart": 0.2,
           "volume": 0.8,
           "transform": {
@@ -54,27 +54,10 @@
           "id": "clip_detail",
           "name": "细节展示",
           "assetId": "scene_detail",
-          "start": 4,
-          "duration": 4.5,
+          "start": 4.2,
+          "duration": 5,
           "trimStart": 0,
           "volume": 0.8,
-          "transitionIn": {
-            "type": "dissolve",
-            "duration": 0.35
-          },
-          "motion": {
-            "from": {
-              "scale": 1,
-              "x": 0,
-              "y": 0
-            },
-            "to": {
-              "scale": 1.08,
-              "x": 0,
-              "y": 0
-            },
-            "easing": "easeInOut"
-          },
           "transform": {
             "x": 0,
             "y": 0,
@@ -94,20 +77,19 @@
           "id": "txt_title",
           "name": "主标题",
           "text": "AI 写 JSON，你来随手微调",
-          "start": 0.2,
-          "duration": 3.5,
+          "start": 0.34,
+          "duration": 3.27,
           "transform": {
-            "scale": 1,
-            "rotation": 0,
-            "opacity": 1,
             "x": 0,
-            "y": 210
+            "y": 220,
+            "scale": 1,
+            "opacity": 1
           },
           "style": {
-            "fontSize": 42,
+            "fontSize": 44,
             "fontWeight": 600,
             "color": "#111827",
-            "backgroundColor": "rgba(255,255,255,0.92)",
+            "backgroundColor": "rgba(255,255,255,0.88)",
             "padding": 16,
             "borderRadius": 12,
             "align": "center"
@@ -116,20 +98,20 @@
         {
           "id": "txt_second",
           "name": "副标题",
-          "text": "拖动时间轴，修改实时写回 JSON",
-          "start": 4.3,
-          "duration": 3.8,
+          "text": "双击文字直接改，拖时间轴立刻写回 JSON",
+          "start": 4.47,
+          "duration": 3.6,
           "transform": {
             "x": 0,
-            "y": 210,
+            "y": 220,
             "scale": 1,
             "opacity": 1
           },
           "style": {
-            "fontSize": 36,
+            "fontSize": 38,
             "fontWeight": 500,
             "color": "#FFFFFF",
-            "backgroundColor": "rgba(17,24,39,0.86)",
+            "backgroundColor": "rgba(17,24,39,0.82)",
             "padding": 14,
             "borderRadius": 12,
             "align": "center"
@@ -144,24 +126,24 @@
       "clips": [
         {
           "id": "bgm_main",
-          "name": "环境配乐",
+          "name": "Ambient BGM",
           "assetId": "ambient_bgm",
           "start": 0,
-          "duration": 8.5,
+          "duration": 8.7,
           "trimStart": 0,
-          "volume": 0.65,
-          "fadeIn": 0.3,
-          "fadeOut": 0.8
+          "volume": 0.5,
+          "fadeIn": 0.5,
+          "fadeOut": 1
         }
       ]
     }
   ],
   "annotations": [
     {
-      "id": "note_demo_1",
-      "time": 4,
+      "id": "note_1",
+      "time": 4.2,
       "clipId": "clip_detail",
-      "text": "切入处叠化很自然，可试着把 0.35s 叠化换成 0.20s 白闪看看节奏感",
+      "text": "两个片段切换处有点生硬，可让 AI 调整节奏或缩短前段 0.3s",
       "resolved": false
     }
   ]

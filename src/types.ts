@@ -39,6 +39,28 @@ export interface TextStyle {
 
 export type ExportPreset = 'draft' | 'standard' | 'high';
 
+export type ExportStage =
+  | 'preparing'
+  | 'rendering'
+  | 'finalizing'
+  | 'done'
+  | 'cancelled'
+  | 'error';
+
+export interface ExportJobState {
+  jobId: string;
+  status: 'running' | 'done' | 'cancelled' | 'error';
+  stage: ExportStage;
+  stageLabel: string;
+  percent: number;
+  outputPath?: string;
+  preset?: ExportPreset;
+  startedAt?: number;
+  finishedAt?: number;
+  durationMs?: number;
+  error?: string;
+}
+
 export type TransitionType = 'none' | 'dissolve' | 'flash' | 'fadeblack';
 
 export interface ClipTransition {

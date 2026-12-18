@@ -1,0 +1,162 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1920, height=1080, initial-scale=1.0" />
+<title>JsonCut × JsonSound — White Studio Real-Capture Commercial</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: #F8FAFC;
+    color: #0F172A;
+    font-family: 'Noto Sans SC', 'Microsoft YaHei UI', 'Segoe UI', -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  .mono {
+    font-family: 'Cascadia Code', 'Cascadia Mono', 'Consolas', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  canvas#master-canvas {
+    position: fixed;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    display: block;
+    z-index: 1;
+  }
+  #ui-overlay {
+    position: fixed;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    z-index: 2;
+    pointer-events: none;
+    overflow: hidden;
+  }
+  .pill-badge {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    padding: 8px 18px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.90);
+    border: 1px solid rgba(15, 23, 42, 0.10);
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.08), 0 1px 0 rgba(255,255,255,1) inset;
+    backdrop-filter: blur(14px);
+    font-size: 14px;
+    font-weight: 700;
+    letter-spacing: 0.10em;
+    color: #0F172A;
+  }
+  .dot-blue { width: 8px; height: 8px; border-radius: 50%; background: #2563EB; box-shadow: 0 0 10px rgba(37,99,235,0.6); }
+  .dot-red  { width: 8px; height: 8px; border-radius: 50%; background: #EF4444; box-shadow: 0 0 10px rgba(239,68,68,0.6); }
+  .dot-green{ width: 8px; height: 8px; border-radius: 50%; background: #10B981; box-shadow: 0 0 10px rgba(16,185,129,0.6); }
+
+  /* Floating Studio Callout Card */
+  .studio-callout {
+    position: absolute;
+    background: rgba(255, 255, 255, 0.94);
+    border: 1px solid rgba(15, 23, 42, 0.11);
+    border-radius: 18px;
+    box-shadow:
+      0 28px 70px -12px rgba(15, 23, 42, 0.18),
+      0 8px 20px -6px rgba(15, 23, 42, 0.08),
+      0 1px 0 #FFFFFF inset;
+    backdrop-filter: blur(16px);
+  }
+  /* Floating Dark Code Pill on Light Studio (high visual contrast!) */
+  .code-pill {
+    position: absolute;
+    background: linear-gradient(155deg, #0F172A 0%, #1E293B 100%);
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 18px;
+    color: #F8FAFC;
+    box-shadow:
+      0 32px 80px -14px rgba(15, 23, 42, 0.42),
+      0 10px 24px -8px rgba(37, 99, 235, 0.25);
+  }
+  .tk-k { color: #7DD3FC; }
+  .tk-s { color: #6EE7B7; }
+  .tk-n { color: #FBBF24; }
+  .tk-b { color: #F472B6; }
+  .tk-p { color: #94A3B8; }
+</style>
+</head>
+<body>
+<canvas id="master-canvas" width="1920" height="1080"></canvas>
+<div id="ui-overlay">
+  <!-- Floating Dynamic Title Header (top-left, crisp editorial style) -->
+  <div id="editorial-head" style="position:absolute;top:44px;left:64px;right:64px;display:flex;align-items:center;justify-content:space-between;opacity:0;">
+    <div style="display:flex;align-items:center;gap:16px;">
+      <div id="ed-pill" class="pill-badge mono">
+        <span id="ed-dot" class="dot-blue"></span>
+        <span id="ed-kicker">01 / JSONCUT</span>
+      </div>
+      <div id="ed-title" style="font-size:32px;font-weight:900;letter-spacing:-0.025em;color:#0F172A;"></div>
+    </div>
+    <div id="ed-right" class="pill-badge mono" style="color:#475569;font-size:13px;">
+      <span style="color:#2563EB;">REAL CAPTURE</span>
+      <span style="color:#CBD5E1;">|</span>
+      <span id="ed-bar">BAR 03.1</span>
+    </div>
+  </div>
+
+  <!-- S03 Floating Live JSON Diff Card -->
+  <div id="s3-code-float" class="code-pill mono" style="left:64px;bottom:64px;width:540px;padding:22px 26px;font-size:15px;line-height:1.68;opacity:0;">
+    <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:10px;border-bottom:1px solid rgba(255,255,255,0.1);padding-bottom:8px;">
+      <span style="font-size:12px;color:#94A3B8;letter-spacing:0.08em;">project.json · LIVE PATCH</span>
+      <span id="s3-ms-tag" style="font-size:12px;padding:3px 9px;border-radius:6px;background:rgba(16,185,129,0.2);color:#6EE7B7;font-weight:700;">⚡ 84ms HOT RELOAD</span>
+    </div>
+    <div id="s3-code-lines"></div>
+  </div>
+
+  <!-- S04 Floating Annotation Status Callout -->
+  <div id="s4-callout" class="studio-callout" style="left:64px;bottom:64px;width:480px;padding:22px 26px;opacity:0;">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:10px;">
+      <span class="mono" style="font-size:12px;font-weight:800;letter-spacing:0.12em;color:#2563EB;">SPATIAL PIN PROTOCOL</span>
+      <span id="s4-badge" class="mono" style="font-size:12px;font-weight:800;padding:4px 10px;border-radius:99px;background:#EFF6FF;color:#2563EB;">PIN #1 DROPPED</span>
+    </div>
+    <div id="s4-desc" style="font-size:20px;font-weight:800;color:#0F172A;line-height:1.4;">画布直点留坐标，AI 自动闭环精修</div>
+    <div id="s4-sub" class="mono" style="font-size:13px;color:#64748B;margin-top:8px;">annotations[0] · (-120, 150) → resolved: false</div>
+  </div>
+
+  <!-- S05 Floating Listen Feature Callout -->
+  <div id="s5-callout" class="studio-callout" style="right:64px;bottom:56px;width:470px;padding:22px 26px;opacity:0;">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+      <span class="mono" style="font-size:12px;font-weight:800;letter-spacing:0.12em;color:#EF4444;">JSONSOUND · 听音实拍</span>
+      <span class="mono" style="font-size:12px;font-weight:800;padding:4px 10px;border-radius:99px;background:#FEF2F2;color:#DC2626;">694 BEATS · 4 STEMS</span>
+    </div>
+    <div id="s5-desc" style="font-size:21px;font-weight:800;color:#0F172A;line-height:1.38;">真实拆解鼓、贝斯、乐器与人声<br/>重拍红峰与小节网格一目了然</div>
+  </div>
+
+  <!-- S06 Floating Arrange Feature Callout -->
+  <div id="s6-callout" class="studio-callout" style="left:64px;bottom:56px;width:490px;padding:22px 26px;opacity:0;">
+    <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+      <span class="mono" style="font-size:12px;font-weight:800;letter-spacing:0.12em;color:#059669;">JSONSOUND · 编曲实拍</span>
+      <span id="s6-solo-tag" class="mono" style="font-size:12px;font-weight:800;padding:4px 10px;border-radius:99px;background:#ECFDF5;color:#059669;">5 步成曲 · -14 LUFS</span>
+    </div>
+    <div id="s6-desc" style="font-size:21px;font-weight:800;color:#0F172A;line-height:1.38;">真实 11 层钢琴卷帘编曲表<br/>点「S」即刻单听 · 改谱自动重渲</div>
+  </div>
+</div>
+
+<!-- Hidden real capture image preloaders -->
+<div style="display:none;" id="img-bank">
+  <img id="img-jc-base"     src="./real_captures/jc_01_base.png" />
+  <img id="img-jc-hot"      src="./real_captures/jc_02_hotreload.png" />
+  <img id="img-jc-pin"      src="./real_captures/jc_03_pin_dropped.png" />
+  <img id="img-jc-res"      src="./real_captures/jc_04_pin_resolved.png" />
+  <img id="img-jc-snap"     src="./real_captures/jc_05_beatsnap.png" />
+  <img id="img-js-listen"   src="./real_captures/js_listen_chorus.png" />
+  <img id="img-js-lsolo"    src="./real_captures/js_listen_chorus_solo.png" />
+  <img id="img-js-arr"      src="./real_captures/js_arrange_01_main.png" />
+  <img id="img-js-asolo"    src="./real_captures/js_arrange_solo_real.png" />
+  <img id="img-js-adrop"    src="./real_captures/js_arrange_drop.png" />
+</div>
+
+<script src="./scenes_v2.js"></script>
+</body>
+</html>

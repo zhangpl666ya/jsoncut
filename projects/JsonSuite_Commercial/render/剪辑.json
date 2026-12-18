@@ -1,0 +1,16 @@
+{
+  "谱": "C:/Users/39173/Desktop/jsoncut/projects/JsonSuite_Commercial/score/出/成品.谱.json",
+  "起": "1.1",
+  "止": 43.0,
+  "帧率": 60,
+  "镜头": [
+    {"在": "1.1",  "素材": "s01_hook.mp4"},
+    {"在": "3.1",  "素材": "s02_reveal.mp4"},
+    {"在": "5.1",  "素材": "s03_hotreload.mp4"},
+    {"在": "9.1",  "素材": "s04_annotate.mp4"},
+    {"在": "11.1", "素材": "s05_stems.mp4"},
+    {"在": "15.1", "素材": "s06_composer.mp4"},
+    {"在": "17.1", "素材": "s07_climax.mp4"},
+    {"在": "21.1", "素材": "s08_outro.mp4"}
+  ]
+}

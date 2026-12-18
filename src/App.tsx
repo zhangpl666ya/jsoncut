@@ -1,14 +1,22 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Sparkles, Undo2, X } from 'lucide-react';
+import { AlertCircle, Sparkles, Undo2, X } from 'lucide-react';
 import { TopBar } from './components/TopBar.tsx';
 import { PreviewCanvas } from './components/PreviewCanvas.tsx';
 import { Timeline } from './components/Timeline.tsx';
 import { Inspector } from './components/Inspector.tsx';
 import { AiSoundModal } from './components/AiSoundModal.tsx';
 import { ProjectHubModal } from './components/ProjectHubModal.tsx';
+import { ProjectSettingsModal } from './components/ProjectSettingsModal.tsx';
 import { AssetsPanel } from './components/AssetsPanel.tsx';
 import { useProjectSync } from './hooks/useProjectSync.ts';
-import type { Asset, Clip, TimelineMarker, Track } from './types.ts';
+import { usePlaybackClock } from './hooks/usePlaybackClock.ts';
+import type { Asset, Clip, ProjectMeta, TimelineMarker, Track } from './types.ts';
+import {
+  collectSelectedClipsForCopy,
+  pasteCopiedClips,
+  resolveNonOverlappingStart,
+  type CopiedClipItem,
+} from './utils/timeline.ts';
 
 const TRACK_TYPE_ORDER: Record<Track['type'], number> = {
   video: 0,
@@ -42,6 +50,8 @@ export default function App() {
     changedClipIds,
     aiDiff,
     toast,
+    syncError,
+    exportJob,
     exportProgress,
     lastExportPath,
     canUndo,
@@ -53,8 +63,10 @@ export default function App() {
     dismissAiDiff,
     pauseAiDiffDismiss,
     resumeAiDiffDismiss,
+    dismissSyncError,
     openProjectFile,
     exportMp4,
+    cancelExport,
     exportCapCut,
     sendToJsonSound,
     revealInExplorer,
@@ -62,10 +74,10 @@ export default function App() {
   } = useProjectSync();
 
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
-  const [currentTime, setCurrentTime] = useState(() => {
+  const initialTime = useMemo(() => {
     const t = Number(urlParams.get('time'));
     return Number.isFinite(t) && t >= 0 ? t : 0;
-  });
+  }, [urlParams]);
   const [isPlaying, setIsPlaying] = useState(false);
   const [playbackRate, setPlaybackRate] = useState(1);
   const [selectedClipIds, setSelectedClipIds] = useState<Set<string>>(() => {
@@ -80,6 +92,7 @@ export default function App() {
   });
   const [jsonSoundOpen, setJsonSoundOpen] = useState(false);
   const [projectHubOpen, setProjectHubOpen] = useState(false);
+  const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [pinMode, setPinMode] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -108,13 +121,42 @@ export default function App() {
     setSelectedClipIds(id ? new Set([id]) : new Set());
   }, []);
 
+  const totalDuration = useMemo(() => {
+    if (!project) return Math.max(10, initialTime);
+    let maxT = 0;
+    for (const track of project.tracks) {
+      for (const clip of track.clips) {
+        maxT = Math.max(maxT, clip.start + clip.duration);
+      }
+    }
+    return Math.max(1, Number(maxT.toFixed(2)));
+  }, [project, initialTime]);
+
+  const clock = usePlaybackClock(initialTime, totalDuration);
+
+  const handleSeek = useCallback(
+    (t: number) => {
+      setIsPlaying(false);
+      setPlaybackRate(1);
+      clock.seek(t);
+    },
+    [clock]
+  );
+
+  const getCurrentTime = useCallback(() => clock.getTime(), [clock]);
+
   const rafRef = useRef<number | null>(null);
   const lastFrameRef = useRef<number>(0);
+  const webMessageQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const copiedClipsRef = useRef<CopiedClipItem[]>([]);
 
   // Listen to native desktop host (JsonCut.exe WebView2) events
   useEffect(() => {
     const wv = window.chrome?.webview;
     if (!wv) return;
+    const enqueueTask = (task: () => Promise<void>) => {
+      webMessageQueueRef.current = webMessageQueueRef.current.then(task, task);
+    };
     const onMessage = (ev: { data: unknown }) => {
       const msg = ev.data as { type?: string; path?: string; maximized?: boolean } | null;
       if (!msg?.type) return;
@@ -123,63 +165,69 @@ export default function App() {
         return;
       }
       if (!msg.path) return;
+      const targetPath = msg.path;
       if (msg.type === 'open-project') {
-        setSelectedClipIds(new Set());
-        setCurrentTime(0);
-        void openProjectFile(msg.path);
+        enqueueTask(async () => {
+          setSelectedClipIds(new Set());
+          clock.seek(0);
+          setProjectHubOpen(false);
+          setJsonSoundOpen(false);
+          await openProjectFile(targetPath);
+        });
       } else if (msg.type === 'import-aisound' || msg.type === 'import-jsonsound') {
-        fetch('/api/jsonsound/import', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ sourcePath: msg.path, start: currentTime, includeMarkers: true }),
-        })
-          .then((r) => r.json())
-          .then((d) => {
+        enqueueTask(async () => {
+          try {
+            const res = await fetch('/api/jsonsound/import', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({
+                sourcePath: targetPath,
+                start: clock.getTime(),
+                includeMarkers: true,
+              }),
+            });
+            const d = await res.json();
             if (d.ok) {
               setSingleSelectedClip(d.clipId);
               showToast(`已导入 JsonSound 音频${d.markerCount ? `（关联 ${d.markerCount} 个卡点）` : ''}`);
             } else {
               showToast(d.error || '导入失败', 3500);
             }
-          })
-          .catch(() => showToast('导入失败', 3000));
+          } catch {
+            showToast('导入失败', 3000);
+          }
+        });
       } else if (msg.type === 'import-media') {
-        fetch('/api/media/import', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ filePath: msg.path, start: currentTime }),
-        })
-          .then((r) => r.json())
-          .then((d) => {
+        enqueueTask(async () => {
+          try {
+            const res = await fetch('/api/media/import', {
+              method: 'POST',
+              headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ filePath: targetPath, start: clock.getTime() }),
+            });
+            const d = await res.json();
             if (d.ok) {
               setSingleSelectedClip(d.clipId);
               showToast('已导入本地素材到时间轴');
             } else {
               showToast(d.error || '导入素材失败', 3500);
             }
-          })
-          .catch(() => showToast('导入素材失败', 3000));
+          } catch {
+            showToast('导入素材失败', 3000);
+          }
+        });
       }
     };
     wv.addEventListener('message', onMessage);
+    wv.postMessage({ type: 'web-ready' });
     return () => wv.removeEventListener('message', onMessage);
-  }, [openProjectFile, currentTime, showToast, setSingleSelectedClip]);
+  }, [openProjectFile, showToast, setSingleSelectedClip, clock]);
 
-  const totalDuration = useMemo(() => {
-    if (!project) return 10;
-    let maxT = 0;
-    for (const track of project.tracks) {
-      for (const clip of track.clips) {
-        maxT = Math.max(maxT, clip.start + clip.duration);
-      }
-    }
-    return Math.max(1, Number(maxT.toFixed(2)));
-  }, [project]);
-
-  // Smooth requestAnimationFrame playback loop supporting J / K / L shuttle speed
+  // Smooth requestAnimationFrame playback loop supporting J / K / L shuttle speed (zero React state ticks)
   useEffect(() => {
     if (!isPlaying) {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
       return;
     }
 
@@ -187,28 +235,30 @@ export default function App() {
     const tick = (now: number) => {
       const dt = ((now - lastFrameRef.current) / 1000) * playbackRate;
       lastFrameRef.current = now;
-      setCurrentTime((prev) => {
-        const next = prev + dt;
-        if (next >= totalDuration) {
-          setIsPlaying(false);
-          setPlaybackRate(1);
-          return totalDuration;
-        }
-        if (next <= 0 && playbackRate < 0) {
-          setIsPlaying(false);
-          setPlaybackRate(1);
-          return 0;
-        }
-        return Math.max(0, next);
-      });
+      const prev = clock.getTime();
+      const next = prev + dt;
+      if (next >= totalDuration) {
+        clock.setTime(totalDuration);
+        setIsPlaying(false);
+        setPlaybackRate(1);
+        return;
+      }
+      if (next <= 0 && playbackRate < 0) {
+        clock.setTime(0);
+        setIsPlaying(false);
+        setPlaybackRate(1);
+        return;
+      }
+      clock.setTime(Math.max(0, next));
       rafRef.current = requestAnimationFrame(tick);
     };
 
     rafRef.current = requestAnimationFrame(tick);
     return () => {
       if (rafRef.current) cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
     };
-  }, [isPlaying, playbackRate, totalDuration]);
+  }, [isPlaying, playbackRate, totalDuration, clock]);
 
   const handleUpdateClip = useCallback(
     (clipId: string, updater: (clip: Clip) => Clip, options?: { recordHistory?: boolean }) => {
@@ -219,6 +269,19 @@ export default function App() {
             ...track,
             clips: track.clips.map((c) => (c.id === clipId ? updater(c) : c)),
           })),
+        }),
+        options
+      );
+    },
+    [updateProject]
+  );
+
+  const handleUpdateMeta = useCallback(
+    (updater: (meta: ProjectMeta) => ProjectMeta, options?: { recordHistory?: boolean }) => {
+      updateProject(
+        (prev) => ({
+          ...prev,
+          meta: updater(prev.meta),
         }),
         options
       );
@@ -267,12 +330,23 @@ export default function App() {
       updateProject(
         (prev) => ({
           ...prev,
-          tracks: prev.tracks.map((t) => ({
-            ...t,
-            clips: t.clips
-              .map((c) => (updates[c.id] !== undefined ? { ...c, start: updates[c.id] } : c))
-              .sort((a, b) => a.start - b.start),
-          })),
+          tracks: prev.tracks.map((t) => {
+            const moving = t.clips.filter((c) => updates[c.id] !== undefined);
+            if (moving.length === 0) return t;
+            const staticClips = t.clips.filter((c) => updates[c.id] === undefined);
+            const avgDelta =
+              moving.reduce((sum, c) => sum + (updates[c.id] - c.start), 0) / moving.length;
+            const orderedMoving = [...moving].sort((a, b) =>
+              avgDelta > 0 ? updates[b.id] - updates[a.id] : updates[a.id] - updates[b.id]
+            );
+            const placed = [...staticClips];
+            for (const c of orderedMoving) {
+              const safeStart = resolveNonOverlappingStart(placed, updates[c.id], c.duration);
+              placed.push({ ...c, start: safeStart });
+            }
+            placed.sort((a, b) => a.start - b.start);
+            return { ...t, clips: placed };
+          }),
         }),
         options
       );
@@ -301,10 +375,11 @@ export default function App() {
               if (c.id === rightClipId) {
                 const origEnd = c.start + c.duration;
                 const delta = nextSeamTime - c.start;
+                const speed = c.speed ?? 1;
                 const nextDur = Math.max(0.2, Number((origEnd - nextSeamTime).toFixed(2)));
                 const nextTrim =
                   c.assetId !== undefined
-                    ? Math.max(0, Number(((c.trimStart ?? 0) + delta).toFixed(2)))
+                    ? Math.max(0, Number(((c.trimStart ?? 0) + delta * speed).toFixed(3)))
                     : c.trimStart;
                 return { ...c, start: nextSeamTime, duration: nextDur, trimStart: nextTrim };
               }
@@ -320,13 +395,14 @@ export default function App() {
 
   const handleSplitClip = useCallback(() => {
     if (!project) return;
+    const curTime = clock.getTime();
     let targetTrackId: string | null = null;
     let targetClip: Clip | null = null;
 
     for (const track of project.tracks) {
       for (const clip of track.clips) {
         if (selectedClipIds.size > 0 && !selectedClipIds.has(clip.id)) continue;
-        if (currentTime > clip.start + 0.15 && currentTime < clip.start + clip.duration - 0.15) {
+        if (curTime > clip.start + 0.15 && curTime < clip.start + clip.duration - 0.15) {
           targetTrackId = track.id;
           targetClip = clip;
           break;
@@ -340,7 +416,7 @@ export default function App() {
       return;
     }
 
-    const cutPoint = Number(currentTime.toFixed(2));
+    const cutPoint = Number(curTime.toFixed(2));
     const leftDur = Number((cutPoint - targetClip.start).toFixed(2));
     const rightDur = Number((targetClip.duration - leftDur).toFixed(2));
     const suffix = Date.now().toString(36).slice(-3);
@@ -355,7 +431,7 @@ export default function App() {
       duration: rightDur,
       trimStart:
         targetClip.assetId !== undefined
-          ? Number(((targetClip.trimStart ?? 0) + leftDur).toFixed(2))
+          ? Number(((targetClip.trimStart ?? 0) + leftDur * (targetClip.speed ?? 1)).toFixed(2))
           : targetClip.trimStart,
     };
 
@@ -373,10 +449,10 @@ export default function App() {
     }));
     setSingleSelectedClip(rightId);
     showToast(`已在 ${cutPoint.toFixed(2)}s 切断`, 1600);
-  }, [project, selectedClipIds, currentTime, updateProject, showToast, setSingleSelectedClip]);
+  }, [project, selectedClipIds, clock, updateProject, showToast, setSingleSelectedClip]);
 
   const handleAddSubtitle = useCallback(() => {
-    const start = Number(currentTime.toFixed(2));
+    const start = Number(clock.getTime().toFixed(2));
     const duration = 3.0;
     const id = `txt_${Date.now().toString(36).slice(-4)}`;
     const newClip: Clip = {
@@ -423,11 +499,11 @@ export default function App() {
     setSingleSelectedClip(id);
     setInspectorTab('inspector');
     showToast('已添加字幕，双击画面可直接编辑', 2000);
-  }, [currentTime, updateProject, showToast, setSingleSelectedClip]);
+  }, [clock, updateProject, showToast, setSingleSelectedClip]);
 
   const handleAddAssetToTimeline = useCallback(
     (assetId: string, asset: Asset) => {
-      const start = Number(currentTime.toFixed(2));
+      const start = Number(clock.getTime().toFixed(2));
       const duration = asset.duration || (asset.type === 'image' ? 4 : 5);
       const id = `clip_${Date.now().toString(36).slice(-4)}`;
       const fileName = asset.src.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || assetId;
@@ -483,7 +559,7 @@ export default function App() {
       setSingleSelectedClip(id);
       showToast(`已将「${fileName}」添加到时间轴`, 1600);
     },
-    [currentTime, updateProject, showToast, setSingleSelectedClip]
+    [clock, updateProject, showToast, setSingleSelectedClip]
   );
 
   const handlePruneUnusedAssets = useCallback(async () => {
@@ -546,6 +622,57 @@ export default function App() {
     [updateProject, showToast]
   );
 
+  const handleCopyClips = useCallback(() => {
+    if (!project || selectedClipIds.size === 0) return false;
+    const copied = collectSelectedClipsForCopy(project.tracks, selectedClipIds);
+    if (copied.length === 0) return false;
+    copiedClipsRef.current = copied;
+    showToast(
+      copied.length > 1 ? `已复制 ${copied.length} 个片段（按 Ctrl+V 粘贴）` : '已复制片段（按 Ctrl+V 粘贴）',
+      1600
+    );
+    return true;
+  }, [project, selectedClipIds, showToast]);
+
+  const handlePasteClips = useCallback(() => {
+    const copied = copiedClipsRef.current;
+    if (!project || copied.length === 0) return false;
+    const anchorTime = clock.getTime();
+    let pastedIds: string[] = [];
+    updateProject((prev) => {
+      const res = pasteCopiedClips(prev.tracks, copied, anchorTime);
+      pastedIds = res.pastedIds;
+      return { ...prev, tracks: res.tracks };
+    });
+    if (pastedIds.length > 0) {
+      setSelectedClipIds(new Set(pastedIds));
+      if (pastedIds.length === 1) setInspectorTab('inspector');
+      showToast(pastedIds.length > 1 ? `已粘贴 ${pastedIds.length} 个片段` : '已粘贴片段', 1600);
+    }
+    return true;
+  }, [project, clock, updateProject, showToast]);
+
+  const handleOpenInJsonSound = useCallback(
+    async (targetPath: string) => {
+      try {
+        const res = await fetch('/api/jsonsound/open', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ path: targetPath }),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok || !data?.ok) {
+          showToast(data?.error || '打开 JsonSound 失败', 4000);
+          return;
+        }
+        showToast('已在 JsonSound 中打开', 2200);
+      } catch (err) {
+        showToast(`打开 JsonSound 失败: ${(err as Error).message}`, 4000);
+      }
+    },
+    [showToast]
+  );
+
   const handleToggleTrackFlag = useCallback(
     (trackId: string, flag: 'muted' | 'hidden') => {
       updateProject((prev) => ({
@@ -565,7 +692,7 @@ export default function App() {
           ...prev.annotations,
           {
             id,
-            time: Number(currentTime.toFixed(2)),
+            time: Number(clock.getTime().toFixed(2)),
             clipId: primarySelectedClipId ?? undefined,
             text,
             resolved: false,
@@ -574,19 +701,20 @@ export default function App() {
       }));
       showToast('批注已写入 project.json', 1800);
     },
-    [currentTime, primarySelectedClipId, updateProject, showToast]
+    [clock, primarySelectedClipId, updateProject, showToast]
   );
 
   const handleAddSpatialAnnotation = useCallback(
-    (payload: { x: number; y: number; text: string }) => {
+    (payload: { x: number; y: number; text: string; time?: number }) => {
       const id = `pin_${Date.now().toString(36).slice(-4)}`;
+      const pinTime = Number((payload.time ?? clock.getTime()).toFixed(2));
       updateProject((prev) => ({
         ...prev,
         annotations: [
           ...prev.annotations,
           {
             id,
-            time: Number(currentTime.toFixed(2)),
+            time: pinTime,
             clipId: primarySelectedClipId ?? undefined,
             x: payload.x,
             y: payload.y,
@@ -598,7 +726,7 @@ export default function App() {
       setInspectorTab('notes');
       showToast(`已在 (${payload.x}, ${payload.y}) 锚定批注并写入 JSON`, 2000);
     },
-    [currentTime, primarySelectedClipId, updateProject, showToast]
+    [clock, primarySelectedClipId, updateProject, showToast]
   );
 
   const handleToggleAnnotation = useCallback(
@@ -632,12 +760,15 @@ export default function App() {
     [showToast]
   );
 
-  // Global keyboard shortcuts: Space, J/K/L shuttle, ArrowLeft/Right frame step, S split, Ctrl+Z undo, M note, Delete
+  // Global keyboard shortcuts: Space, J/K/L shuttle, ArrowLeft/Right frame step, S split, Ctrl+C/V copy/paste, Ctrl+Z undo, M note, Delete
   useEffect(() => {
     const fps = project?.meta?.fps || 30;
     const onKeyDown = (e: KeyboardEvent) => {
-      const tag = (e.target as HTMLElement)?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
 
       if (e.code === 'Space') {
         e.preventDefault();
@@ -649,7 +780,7 @@ export default function App() {
         setPlaybackRate(1);
         const frames = e.shiftKey ? 10 : 1;
         const delta = (e.key === 'ArrowRight' ? 1 : -1) * (frames / fps);
-        setCurrentTime((prev) => Math.max(0, Math.min(totalDuration, Number((prev + delta).toFixed(3)))));
+        clock.seek(Math.max(0, Math.min(totalDuration, Number((clock.getTime() + delta).toFixed(3)))));
       } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsPlaying(false);
@@ -662,10 +793,23 @@ export default function App() {
         e.preventDefault();
         setIsPlaying(true);
         setPlaybackRate((r) => (!isPlaying || r >= 0 ? -1 : -2));
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'c') {
+        if (selectedClipIds.size > 0 && !window.getSelection()?.toString()) {
+          e.preventDefault();
+          handleCopyClips();
+        }
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'v') {
+        if (copiedClipsRef.current.length > 0) {
+          e.preventDefault();
+          handlePasteClips();
+        }
       } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') {
         e.preventDefault();
         if (e.shiftKey) redo();
         else undo();
+      } else if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'y') {
+        e.preventDefault();
+        redo();
       } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSplitClip();
@@ -682,14 +826,29 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [project?.meta?.fps, totalDuration, isPlaying, undo, redo, selectedClipIds, handleDeleteClips, handleSplitClip]);
+  }, [project?.meta?.fps, totalDuration, isPlaying, clock, undo, redo, selectedClipIds, handleDeleteClips, handleSplitClip, handleCopyClips, handlePasteClips]);
 
   if (!project) {
     return (
       <div className="h-screen w-screen bg-[#F5F6F8] flex items-center justify-center">
-        <div className="text-center space-y-2">
-          <div className="w-6 h-6 border-2 border-gray-300 border-t-gray-900 rounded-full animate-spin mx-auto" />
-          <div className="text-xs text-gray-600">正在连接本地 JsonCut 服务...</div>
+        <div className="text-center space-y-2 max-w-md px-4">
+          {syncError ? (
+            <div
+              role="alert"
+              className="p-4 rounded-xl bg-red-50 border border-red-200 text-xs text-red-800 space-y-1.5"
+            >
+              <div className="font-semibold flex items-center justify-center gap-1.5">
+                <AlertCircle className="w-4 h-4 text-red-600" />
+                <span>工程加载失败</span>
+              </div>
+              <div className="break-all text-red-700">{syncError}</div>
+            </div>
+          ) : (
+            <>
+              <div className="w-6 h-6 border-2 border-gray-300 border-t-gray-900 rounded-full animate-spin mx-auto" />
+              <div className="text-xs text-gray-600">正在连接本地 JsonCut 服务...</div>
+            </>
+          )}
         </div>
       </div>
     );
@@ -715,6 +874,7 @@ export default function App() {
         connected={connected}
         saving={saving}
         exportProgress={exportProgress}
+        exportJob={exportJob}
         lastExportPath={lastExportPath}
         canUndo={canUndo}
         canRedo={canRedo}
@@ -722,15 +882,38 @@ export default function App() {
         assetsOpen={assetsOpen}
         onToggleAssets={() => setAssetsOpen((o) => !o)}
         onOpenProjectHub={() => setProjectHubOpen(true)}
+        onOpenProjectSettings={() => setProjectSettingsOpen(true)}
         onUndo={undo}
         onRedo={redo}
         onOpenPath={openProjectFile}
         onRequestNativeOpen={() => window.chrome?.webview?.postMessage({ type: 'pick-json' })}
         onExportMp4={(preset) => void exportMp4(preset)}
+        onCancelExport={() => void cancelExport()}
         onExportCapCut={(target) => void exportCapCut(target)}
         onSendToJsonSound={() => void sendToJsonSound()}
         onRevealPath={(p) => void revealInExplorer(p)}
       />
+
+      {syncError && (
+        <div
+          role="alert"
+          className="shrink-0 bg-red-50 border-b border-red-200 px-4 py-2 flex items-center justify-between gap-3 text-xs text-red-800"
+        >
+          <div className="flex items-center gap-2 min-w-0">
+            <AlertCircle className="w-4 h-4 text-red-600 shrink-0" />
+            <span className="font-medium truncate" title={syncError}>
+              {syncError}
+            </span>
+          </div>
+          <button
+            onClick={dismissSyncError}
+            aria-label="关闭错误提示"
+            className="p-1 rounded-md text-red-600 hover:bg-red-100 cursor-pointer shrink-0"
+          >
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
       <main className="flex-1 flex min-h-0 min-w-0">
         {assetsOpen && (
@@ -753,7 +936,7 @@ export default function App() {
           project={project}
           mediaVersions={mediaVersions}
           soloTrackIds={soloTrackIds}
-          currentTime={currentTime}
+          clock={clock}
           totalDuration={totalDuration}
           isPlaying={isPlaying}
           playbackRate={playbackRate}
@@ -766,11 +949,7 @@ export default function App() {
             setPlaybackRate(1);
             setIsPlaying((p) => !p);
           }}
-          onSeek={(t) => {
-            setIsPlaying(false);
-            setPlaybackRate(1);
-            setCurrentTime(t);
-          }}
+          onSeek={handleSeek}
           onSelectClip={(id) => {
             setSingleSelectedClip(id);
             if (id) setInspectorTab('inspector');
@@ -791,30 +970,25 @@ export default function App() {
           onAddAnnotation={handleAddAnnotation}
           onToggleAnnotation={handleToggleAnnotation}
           onDeleteAnnotation={handleDeleteAnnotation}
-          onSeek={(t) => {
-            setIsPlaying(false);
-            setPlaybackRate(1);
-            setCurrentTime(t);
-          }}
+          onSeek={handleSeek}
           onCopyContext={handleCopyContext}
+          onOpenInJsonSound={handleOpenInJsonSound}
         />
       </main>
 
       <Timeline
         project={project}
+        projectPath={projectPath}
         mediaVersions={mediaVersions}
         autoScores={autoScores}
         sheetMarkers={sheetMarkers}
         soloTrackIds={soloTrackIds}
-        currentTime={currentTime}
+        clock={clock}
         totalDuration={totalDuration}
+        isPlaying={isPlaying}
         selectedClipIds={selectedClipIds}
         changedClipIds={changedClipIds}
-        onSeek={(t) => {
-          setIsPlaying(false);
-          setPlaybackRate(1);
-          setCurrentTime(t);
-        }}
+        onSeek={handleSeek}
         onSelectClips={(ids) => {
           setSelectedClipIds(ids);
           if (ids.size === 1) setInspectorTab('inspector');
@@ -836,7 +1010,7 @@ export default function App() {
 
       <AiSoundModal
         open={jsonSoundOpen}
-        currentTime={currentTime}
+        getCurrentTime={getCurrentTime}
         onClose={() => setJsonSoundOpen(false)}
         onImported={({ name, clipId, markerCount }) => {
           setSingleSelectedClip(clipId);
@@ -855,9 +1029,16 @@ export default function App() {
         onRequestNativeOpen={() => window.chrome?.webview?.postMessage({ type: 'pick-json' })}
         onCreated={(name) => {
           setSelectedClipIds(new Set());
-          setCurrentTime(0);
+          clock.seek(0);
           showToast(`已创建并打开工程「${name}」`);
         }}
+      />
+
+      <ProjectSettingsModal
+        open={projectSettingsOpen}
+        meta={project.meta}
+        onClose={() => setProjectSettingsOpen(false)}
+        onUpdateMeta={handleUpdateMeta}
       />
 
       {/* Lightweight Auto-Applied Live-Sync Notice (changes already live; one-click undo + auto-dismiss) */}

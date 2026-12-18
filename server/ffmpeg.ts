@@ -1,26 +1,130 @@
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
-import type { ProjectData } from './types.ts';
+import type { ExportPreset, ExportStage, ProjectData } from './types.ts';
+
+export type { ExportStage };
+
+export interface ExportProjectOptions {
+  signal?: AbortSignal;
+  onStage?: (stage: ExportStage, label: string, percent: number) => void;
+}
+
+function createAbortError(message = 'Export cancelled'): Error {
+  const err = new Error(message);
+  err.name = 'AbortError';
+  return err;
+}
+
+function killProcessTree(proc: ReturnType<typeof spawn>): void {
+  if (!proc.pid) {
+    try {
+      proc.kill('SIGKILL');
+    } catch {
+      // ignore
+    }
+    return;
+  }
+  if (process.platform === 'win32') {
+    try {
+      const killer = spawn('taskkill', ['/T', '/F', '/PID', String(proc.pid)], {
+        windowsHide: true,
+        stdio: 'ignore',
+      });
+      killer.on('error', () => {
+        try {
+          proc.kill('SIGKILL');
+        } catch {
+          // ignore
+        }
+      });
+      killer.on('close', (code) => {
+        if (code !== 0) {
+          try {
+            proc.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        }
+      });
+      return;
+    } catch {
+      // fall through to proc.kill
+    }
+  }
+  try {
+    proc.kill('SIGKILL');
+  } catch {
+    // ignore
+  }
+}
+
+async function unlinkWithRetry(filePath: string, maxAttempts = 5, delayMs = 60): Promise<void> {
+  for (let attempt = 0; attempt < maxAttempts; attempt++) {
+    try {
+      if (!fs.existsSync(filePath)) return;
+      await fs.promises.unlink(filePath);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') return;
+      if ((code === 'EBUSY' || code === 'EPERM' || code === 'EACCES') && attempt < maxAttempts - 1) {
+        await new Promise((r) => setTimeout(r, delayMs));
+        continue;
+      }
+      return;
+    }
+  }
+}
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
-export function getFfmpegPath(): string {
-  const candidates = [
+export function getFfmpegPath(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd()
+): string {
+  const candidates: Array<string | undefined> = [
+    env.FFMPEG_PATH?.trim(),
     ffmpegInstaller?.path,
     path.resolve(__dirname, '../node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe'),
-    path.resolve(process.cwd(), 'node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe'),
-    'C:\\Users\\39173\\Desktop\\JsonSound\\环境\\ffmpeg\\ffmpeg.exe',
-    'C:\\Users\\39173\\Desktop\\AI声音\\环境\\ffmpeg\\ffmpeg.exe',
+    path.resolve(cwd, 'node_modules/@ffmpeg-installer/win32-x64/ffmpeg.exe'),
+    env.JSONSOUND_DIR?.trim()
+      ? path.join(env.JSONSOUND_DIR.trim(), '环境', 'ffmpeg', 'ffmpeg.exe')
+      : undefined,
+    env.JSONSOUND_HOME?.trim()
+      ? path.join(env.JSONSOUND_HOME.trim(), '环境', 'ffmpeg', 'ffmpeg.exe')
+      : undefined,
+    path.resolve(__dirname, '../../JsonSound/环境/ffmpeg/ffmpeg.exe'),
+    path.resolve(cwd, '../JsonSound/环境/ffmpeg/ffmpeg.exe'),
   ];
   for (const c of candidates) {
     if (c && fs.existsSync(c)) return c;
   }
   return 'ffmpeg';
+}
+
+const amixNormalizeCache = new Map<string, boolean>();
+
+function supportsAmixNormalize(binPath: string): boolean {
+  const cached = amixNormalizeCache.get(binPath);
+  if (cached !== undefined) return cached;
+  let supported = false;
+  try {
+    const res = spawnSync(binPath, ['-h', 'filter=amix'], {
+      windowsHide: true,
+      encoding: 'utf8',
+    });
+    const out = `${res.stdout || ''}\n${res.stderr || ''}`;
+    supported = /\bnormalize\b/.test(out);
+  } catch {
+    supported = false;
+  }
+  amixNormalizeCache.set(binPath, supported);
+  return supported;
 }
 
 export function probeDurationSeconds(filePath: string): Promise<number> {
@@ -201,17 +305,50 @@ export async function extractVideoThumbnails(
   return { frames, duration };
 }
 
-export function probeHasAudio(filePath: string): Promise<boolean> {
-  return new Promise((resolve) => {
+export function probeHasAudio(filePath: string, signal?: AbortSignal): Promise<boolean> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  return new Promise((resolve, reject) => {
     const bin = getFfmpegPath();
     const proc = spawn(bin, ['-i', filePath], { windowsHide: true });
     let stderr = '';
+    let aborted = false;
+    let settled = false;
+
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      killProcessTree(proc);
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
     proc.stderr.on('data', (chunk: Buffer) => {
       stderr += chunk.toString();
     });
-    proc.on('error', () => resolve(false));
+    proc.on('error', () => {
+      if (proc.pid === undefined && !settled) {
+        settled = true;
+        cleanup();
+        if (aborted || signal?.aborted) reject(createAbortError());
+        else resolve(false);
+      }
+    });
     proc.on('close', () => {
-      resolve(/Stream\s+#\d+:\d+.*Audio:/i.test(stderr));
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (aborted || signal?.aborted) {
+        reject(createAbortError());
+      } else {
+        resolve(/Stream\s+#\d+:\d+.*Audio:/i.test(stderr));
+      }
     });
   });
 }
@@ -311,11 +448,34 @@ export async function renderClipProxy(opts: {
   return job;
 }
 
-function runFfmpeg(args: string[], onStderr?: (line: string) => void): Promise<void> {
+function runFfmpeg(
+  args: string[],
+  onStderr?: (line: string) => void,
+  signal?: AbortSignal
+): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(createAbortError());
+  }
   return new Promise((resolve, reject) => {
     const bin = getFfmpegPath();
     const proc = spawn(bin, args, { windowsHide: true });
     let errBuf = '';
+    let aborted = false;
+    let settled = false;
+    let spawnErr: Error | null = null;
+
+    const cleanup = () => {
+      if (signal) signal.removeEventListener('abort', onAbort);
+    };
+
+    const onAbort = () => {
+      aborted = true;
+      killProcessTree(proc);
+    };
+
+    if (signal) {
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
 
     proc.stderr.on('data', (chunk: Buffer) => {
       const text = chunk.toString();
@@ -327,9 +487,23 @@ function runFfmpeg(args: string[], onStderr?: (line: string) => void): Promise<v
       }
     });
 
-    proc.on('error', (err) => reject(err));
+    proc.on('error', (err) => {
+      spawnErr = err;
+      if (proc.pid === undefined && !settled) {
+        settled = true;
+        cleanup();
+        reject(aborted || signal?.aborted ? createAbortError() : err);
+      }
+    });
     proc.on('close', (code) => {
-      if (code === 0) {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (aborted || signal?.aborted) {
+        reject(createAbortError());
+      } else if (spawnErr) {
+        reject(spawnErr);
+      } else if (code === 0) {
         resolve();
       } else {
         reject(new Error(`FFmpeg exited with code ${code}:\n${errBuf.slice(-1200)}`));
@@ -539,6 +713,126 @@ function escapeDrawtext(text: string): string {
     .replace(/%/g, '\\%');
 }
 
+function isWideChar(ch: string): boolean {
+  const code = ch.codePointAt(0) ?? 0;
+  return (
+    (code >= 0x1100 && code <= 0x11ff) ||
+    (code >= 0x2e80 && code <= 0x9fff) ||
+    (code >= 0xac00 && code <= 0xd7af) ||
+    (code >= 0xf900 && code <= 0xfaff) ||
+    (code >= 0xfe10 && code <= 0xfe6f) ||
+    (code >= 0xff00 && code <= 0xff60) ||
+    (code >= 0xffe0 && code <= 0xffe6) ||
+    code >= 0x1f300
+  );
+}
+
+function estimateCharWidth(ch: string, fontSize: number): number {
+  if (isWideChar(ch)) return fontSize;
+  if (ch === ' ' || ch === '\t') return fontSize * 0.3;
+  if ("ilI1.,:;'!|`".includes(ch)) return fontSize * 0.34;
+  if ('WMmw@%&'.includes(ch)) return fontSize * 0.82;
+  if (ch >= 'A' && ch <= 'Z') return fontSize * 0.65;
+  return fontSize * 0.55;
+}
+
+function wrapDrawtextText(
+  text: string,
+  canvasWidth: number,
+  fontSize: number,
+  boxBorder: number
+): string {
+  const maxWidth = Math.max(fontSize * 2, canvasWidth * 0.86 - boxBorder * 2);
+  const paragraphs = text.split(/\r?\n/);
+  const resultLines: string[] = [];
+
+  for (const paragraph of paragraphs) {
+    if (!paragraph) {
+      resultLines.push('');
+      continue;
+    }
+
+    // Split into CJK/wide single-char tokens, whitespace runs, and ASCII word runs
+    const tokens: string[] = [];
+    let buf = '';
+    let bufKind: 'space' | 'word' | null = null;
+    for (const ch of paragraph) {
+      if (isWideChar(ch)) {
+        if (buf) {
+          tokens.push(buf);
+          buf = '';
+          bufKind = null;
+        }
+        tokens.push(ch);
+      } else if (/\s/.test(ch)) {
+        if (bufKind !== 'space' && buf) {
+          tokens.push(buf);
+          buf = '';
+        }
+        buf += ch;
+        bufKind = 'space';
+      } else {
+        if (bufKind !== 'word' && buf) {
+          tokens.push(buf);
+          buf = '';
+        }
+        buf += ch;
+        bufKind = 'word';
+      }
+    }
+    if (buf) tokens.push(buf);
+
+    let curLine = '';
+    let curWidth = 0;
+
+    const pushCurrentLine = () => {
+      resultLines.push(curLine.trimEnd());
+      curLine = '';
+      curWidth = 0;
+    };
+
+    for (const token of tokens) {
+      let tokenWidth = 0;
+      for (const ch of token) tokenWidth += estimateCharWidth(ch, fontSize);
+
+      const isSpaceToken = /^\s+$/.test(token);
+      if (curLine === '' && isSpaceToken) continue;
+
+      if (curWidth + tokenWidth <= maxWidth + 0.01) {
+        curLine += token;
+        curWidth += tokenWidth;
+        continue;
+      }
+
+      if (curLine.length > 0) {
+        pushCurrentLine();
+      }
+      if (isSpaceToken) continue;
+
+      if (tokenWidth > maxWidth) {
+        // Hard-wrap an exceptionally long unbroken token character by character
+        for (const ch of token) {
+          const cw = estimateCharWidth(ch, fontSize);
+          if (curLine.length > 0 && curWidth + cw > maxWidth + 0.01) {
+            pushCurrentLine();
+          }
+          curLine += ch;
+          curWidth += cw;
+        }
+      } else {
+        curLine = token;
+        curWidth = tokenWidth;
+      }
+    }
+
+    if (curLine.length > 0) {
+      resultLines.push(curLine.trimEnd());
+    }
+  }
+
+  return resultLines.join('\n');
+}
+
 function parseColorToFfmpeg(color: string | undefined, fallback = 'white'): string {
   if (!color) return fallback;
   const rgba = color.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
@@ -575,8 +869,19 @@ export async function exportProjectToMp4(
   projectDir: string,
   outputPath: string,
   onProgress?: (percent: number) => void,
-  preset: 'draft' | 'standard' | 'high' = 'standard'
+  preset: ExportPreset = 'standard',
+  options?: ExportProjectOptions
 ): Promise<void> {
+  const signal = options?.signal;
+  const emitStage = (stage: ExportStage, label: string, percent: number) => {
+    options?.onStage?.(stage, label, percent);
+    onProgress?.(percent);
+  };
+
+  if (signal?.aborted) {
+    throw createAbortError();
+  }
+
   const { fps, background } = project.meta;
   let width = project.meta.width;
   let height = project.meta.height;
@@ -598,282 +903,329 @@ export async function exportProjectToMp4(
   if (totalDuration <= 0) totalDuration = 1;
 
   fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  emitStage('preparing', '准备工程与音轨', 2);
 
-  const inputs: string[] = [];
-  let inputCount = 0;
-  const filterParts: string[] = [];
-  const audioLabels: string[] = [];
+  try {
+    const inputs: string[] = [];
+    let inputCount = 0;
+    const filterParts: string[] = [];
+    const audioLabels: string[] = [];
 
-  const bgHex = parseColorToFfmpeg(background, '0xFFFFFF');
-  filterParts.push(
-    `color=c=${bgHex}:s=${width}x${height}:d=${totalDuration.toFixed(3)}:r=${fps}[vbase]`
-  );
-  let currentVideo = 'vbase';
-  let stepIdx = 0;
+    const bgHex = parseColorToFfmpeg(background, '0xFFFFFF');
+    filterParts.push(
+      `color=c=${bgHex}:s=${width}x${height}:d=${totalDuration.toFixed(3)}:r=${fps}[vbase]`
+    );
+    let currentVideo = 'vbase';
+    let stepIdx = 0;
 
-  // 1. Video & Image tracks (with speed, ffmpegFilter, fadeIn/fadeOut, and native video audio mixing!)
-  const videoTracks = project.tracks.filter((t) => t.type === 'video' && !t.hidden);
-  for (const track of videoTracks) {
-    for (const clip of track.clips) {
-      if (!clip.assetId) continue;
-      const asset = project.assets[clip.assetId];
-      if (!asset) continue;
-      const absSrc = path.isAbsolute(asset.src)
-        ? asset.src
-        : path.resolve(projectDir, asset.src);
-      if (!fs.existsSync(absSrc)) continue;
+    // 1. Video & Image tracks (with speed, ffmpegFilter, fadeIn/fadeOut, and native video audio mixing!)
+    const videoTracks = project.tracks.filter((t) => t.type === 'video' && !t.hidden);
+    for (const track of videoTracks) {
+      for (const clip of track.clips) {
+        if (signal?.aborted) throw createAbortError();
+        if (!clip.assetId) continue;
+        const asset = project.assets[clip.assetId];
+        if (!asset) continue;
+        const absSrc = path.isAbsolute(asset.src)
+          ? asset.src
+          : path.resolve(projectDir, asset.src);
+        if (!fs.existsSync(absSrc)) continue;
 
-      const inputIndex = inputCount++;
-      if (asset.type === 'image') {
-        inputs.push('-loop', '1', '-t', clip.duration.toFixed(3), '-i', absSrc);
-      } else {
-        inputs.push('-i', absSrc);
-      }
+        const inputIndex = inputCount++;
+        if (asset.type === 'image') {
+          inputs.push('-loop', '1', '-t', clip.duration.toFixed(3), '-i', absSrc);
+        } else {
+          inputs.push('-i', absSrc);
+        }
 
-      const speed = asset.type === 'image' ? 1 : Math.max(0.25, Math.min(4, clip.speed ?? 1));
-      const trimStart = asset.type === 'image' ? 0 : Math.max(0, clip.trimStart ?? 0);
-      const trimEnd = trimStart + clip.duration * speed;
-      const baseScale = clip.transform?.scale ?? 1;
-      const baseX = (clip.transform?.x ?? 0) * scaleFactorX;
-      const baseY = (clip.transform?.y ?? 0) * scaleFactorY;
+        const speed = asset.type === 'image' ? 1 : Math.max(0.25, Math.min(4, clip.speed ?? 1));
+        const trimStart = asset.type === 'image' ? 0 : Math.max(0, clip.trimStart ?? 0);
+        const trimEnd = trimStart + clip.duration * speed;
+        const baseScale = clip.transform?.scale ?? 1;
+        const baseX = (clip.transform?.x ?? 0) * scaleFactorX;
+        const baseY = (clip.transform?.y ?? 0) * scaleFactorY;
 
-      const motionFromScale = clip.motion?.from?.scale ?? baseScale;
-      const motionToScale = clip.motion?.to?.scale ?? motionFromScale;
-      const motionFromX = ((clip.motion?.from?.x ?? 0) * scaleFactorX) + baseX;
-      const motionToX = ((clip.motion?.to?.x ?? (clip.motion?.from?.x ?? 0)) * scaleFactorX) + baseX;
-      const motionFromY = ((clip.motion?.from?.y ?? 0) * scaleFactorY) + baseY;
-      const motionToY = ((clip.motion?.to?.y ?? (clip.motion?.from?.y ?? 0)) * scaleFactorY) + baseY;
+        const motionFromScale = clip.motion?.from?.scale ?? baseScale;
+        const motionToScale = clip.motion?.to?.scale ?? motionFromScale;
+        const motionFromX = ((clip.motion?.from?.x ?? 0) * scaleFactorX) + baseX;
+        const motionToX = ((clip.motion?.to?.x ?? (clip.motion?.from?.x ?? 0)) * scaleFactorX) + baseX;
+        const motionFromY = ((clip.motion?.from?.y ?? 0) * scaleFactorY) + baseY;
+        const motionToY = ((clip.motion?.to?.y ?? (clip.motion?.from?.y ?? 0)) * scaleFactorY) + baseY;
 
-      const hasScaleAnim = Math.abs(motionToScale - motionFromScale) > 0.002;
-      const hasPanAnim =
-        Math.abs(motionToX - motionFromX) > 0.5 || Math.abs(motionToY - motionFromY) > 0.5;
-      const useEase = (clip.motion?.easing ?? 'easeInOut') === 'easeInOut';
+        const hasScaleAnim = Math.abs(motionToScale - motionFromScale) > 0.002;
+        const hasPanAnim =
+          Math.abs(motionToX - motionFromX) > 0.5 || Math.abs(motionToY - motionFromY) > 0.5;
+        const useEase = (clip.motion?.easing ?? 'easeInOut') === 'easeInOut';
 
-      const staticScale = hasScaleAnim ? Math.min(motionFromScale, motionToScale) : motionFromScale;
-      const scaledW = Math.max(2, Math.round((width * staticScale) / 2) * 2);
-      const scaledH = Math.max(2, Math.round((height * staticScale) / 2) * 2);
-      const opacity = clip.transform?.opacity ?? 1;
-      const xOffset = Math.round(motionFromX);
-      const yOffset = Math.round(motionFromY);
+        const staticScale = hasScaleAnim ? Math.min(motionFromScale, motionToScale) : motionFromScale;
+        const scaledW = Math.max(2, Math.round((width * staticScale) / 2) * 2);
+        const scaledH = Math.max(2, Math.round((height * staticScale) / 2) * 2);
+        const opacity = clip.transform?.opacity ?? 1;
+        const rotationDeg = clip.transform?.rotation ?? 0;
+        const normDeg = ((rotationDeg % 360) + 360) % 360;
+        const hasRotation = normDeg > 0.01 && normDeg < 359.99;
+        const rotationRad = (rotationDeg * Math.PI) / 180;
+        const rotateFilter = hasRotation
+          ? `,rotate=a=${rotationRad.toFixed(6)}:ow='rotw(${rotationRad.toFixed(6)})':oh='roth(${rotationRad.toFixed(6)})':fillcolor=0x00000000`
+          : '';
+        const xOffset = Math.round(motionFromX);
+        const yOffset = Math.round(motionFromY);
 
-      const clipLabel = `vc${stepIdx}`;
-      const nextVideo = `vout${stepIdx}`;
-      stepIdx++;
-
-      const ptsSpeed =
-        Math.abs(speed - 1) > 0.005 ? `(PTS-STARTPTS)/${speed.toFixed(4)}` : 'PTS-STARTPTS';
-      const extraFilter = clip.ffmpegFilter?.trim() ? `,${clip.ffmpegFilter.trim()}` : '';
-      const alphaFilter =
-        opacity < 0.999 ? `,format=rgba,colorchannelmixer=aa=${opacity.toFixed(2)}` : ',format=rgba';
-
-      // Build smooth zoompan filter chain when start/end scale differ
-      let scaleOrZoomPart = `,scale=${scaledW}:${scaledH}:force_original_aspect_ratio=decrease`;
-      if (hasScaleAnim) {
-        const totalFrames = Math.max(2, Math.round(clip.duration * fps));
-        const z0 = Math.max(1, motionFromScale / Math.max(0.1, staticScale));
-        const z1 = Math.max(1, motionToScale / Math.max(0.1, staticScale));
-        const pExpr = `min(max(in/${totalFrames},0),1)`;
-        const eExpr = useEase ? `(${pExpr}*${pExpr}*(3-2*${pExpr}))` : pExpr;
-        const zExpr = `${z0.toFixed(4)}+(${(z1 - z0).toFixed(4)})*${eExpr}`;
-        const upW = Math.max(2, Math.round((scaledW * 2) / 2) * 2);
-        const upH = Math.max(2, Math.round((scaledH * 2) / 2) * 2);
-        scaleOrZoomPart = `,fps=${fps},scale=${upW}:${upH}:force_original_aspect_ratio=decrease,pad=${upW}:${upH}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,zoompan=z='${zExpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${scaledW}x${scaledH}:fps=${fps}`;
-      }
-
-      const vFades: string[] = [];
-      const transType = clip.transitionIn?.type ?? 'none';
-      const transDur = Math.min(clip.duration, Math.max(0, clip.transitionIn?.duration ?? 0));
-      if (transType === 'dissolve' && transDur > 0.01) {
-        vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:alpha=1`);
-      } else if (transType === 'fadeblack' && transDur > 0.01) {
-        vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:color=black`);
-      } else if (clip.fadeIn && clip.fadeIn > 0) {
-        vFades.push(`fade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}:alpha=1`);
-      }
-      if (clip.fadeOut && clip.fadeOut > 0) {
-        const outSt = Math.max(0, clip.duration - clip.fadeOut);
-        vFades.push(
-          `fade=t=out:st=${outSt.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}:alpha=1`
-        );
-      }
-      const vFadeStr = vFades.length ? `,${vFades.join(',')}` : '';
-
-      let overlayXExpr = `(W-w)/2+(${xOffset})`;
-      let overlayYExpr = `(H-h)/2+(${yOffset})`;
-      if (hasPanAnim) {
-        const durSafe = Math.max(0.05, clip.duration).toFixed(3);
-        const pT = `clip((t-${clip.start.toFixed(3)})/${durSafe},0,1)`;
-        const eT = useEase ? `(${pT}*${pT}*(3-2*${pT}))` : pT;
-        overlayXExpr = `'(W-w)/2+(${motionFromX.toFixed(1)}+(${(motionToX - motionFromX).toFixed(1)})*${eT})'`;
-        overlayYExpr = `'(H-h)/2+(${motionFromY.toFixed(1)}+(${(motionToY - motionFromY).toFixed(1)})*${eT})'`;
-      }
-
-      filterParts.push(
-        `[${inputIndex}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},setpts=${ptsSpeed}${extraFilter}${scaleOrZoomPart}${alphaFilter}${vFadeStr},setpts=PTS+${clip.start.toFixed(3)}/TB[${clipLabel}]`
-      );
-      filterParts.push(
-        `[${currentVideo}][${clipLabel}]overlay=x=${overlayXExpr}:y=${overlayYExpr}:enable='between(t,${clip.start.toFixed(3)},${(clip.start + clip.duration).toFixed(3)})':eof_action=pass[${nextVideo}]`
-      );
-      currentVideo = nextVideo;
-
-      if (transType === 'flash' && transDur > 0.01) {
-        const flLabel = `fl${stepIdx}`;
-        const flOut = `vfl${stepIdx}`;
+        const clipLabel = `vc${stepIdx}`;
+        const nextVideo = `vout${stepIdx}`;
         stepIdx++;
-        filterParts.push(
-          `color=c=white:s=${width}x${height}:d=${transDur.toFixed(3)}:r=${fps},format=rgba,fade=t=out:st=0:d=${transDur.toFixed(3)}:alpha=1,setpts=PTS+${clip.start.toFixed(3)}/TB[${flLabel}]`
-        );
-        filterParts.push(
-          `[${currentVideo}][${flLabel}]overlay=x=0:y=0:enable='between(t,${clip.start.toFixed(3)},${(clip.start + transDur).toFixed(3)})':eof_action=pass[${flOut}]`
-        );
-        currentVideo = flOut;
-      }
 
-      // Mix video clip's own audio track if present and not muted (Preview-Export Parity!)
-      if (asset.type === 'video' && !track.muted && (clip.volume ?? 1) > 0.001) {
-        const hasAudio = await probeHasAudio(absSrc);
-        if (hasAudio) {
-          const vol = clip.volume ?? 1;
-          const delayMs = Math.max(0, Math.round(clip.start * 1000));
-          const aLabel = `vac${stepIdx++}`;
-          const tempoPart = Math.abs(speed - 1) > 0.005 ? `,${buildAtempoChain(speed)}` : '';
-          const aFades: string[] = [];
-          if (clip.fadeIn && clip.fadeIn > 0) {
-            aFades.push(`afade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}`);
-          }
-          if (clip.fadeOut && clip.fadeOut > 0) {
-            const outSt = Math.max(0, clip.duration - clip.fadeOut);
-            aFades.push(
-              `afade=t=out:st=${outSt.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}`
-            );
-          }
-          const aFadeStr = aFades.length ? `,${aFades.join(',')}` : '';
-          filterParts.push(
-            `[${inputIndex}:a]atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},asetpts=PTS-STARTPTS${tempoPart},volume=${vol.toFixed(3)}${aFadeStr},adelay=${delayMs}|${delayMs}[${aLabel}]`
+        const ptsSpeed =
+          Math.abs(speed - 1) > 0.005 ? `(PTS-STARTPTS)/${speed.toFixed(4)}` : 'PTS-STARTPTS';
+        const extraFilter = clip.ffmpegFilter?.trim() ? `,${clip.ffmpegFilter.trim()}` : '';
+        const alphaFilter =
+          opacity < 0.999 ? `,format=rgba,colorchannelmixer=aa=${opacity.toFixed(2)}` : ',format=rgba';
+
+        // Build smooth zoompan filter chain when start/end scale differ
+        let scaleOrZoomPart = `,scale=${scaledW}:${scaledH}:force_original_aspect_ratio=decrease`;
+        if (hasScaleAnim) {
+          const totalFrames = Math.max(2, Math.round(clip.duration * fps));
+          const z0 = Math.max(1, motionFromScale / Math.max(0.1, staticScale));
+          const z1 = Math.max(1, motionToScale / Math.max(0.1, staticScale));
+          const pExpr = `min(max(in/${totalFrames},0),1)`;
+          const eExpr = useEase ? `(${pExpr}*${pExpr}*(3-2*${pExpr}))` : pExpr;
+          const zExpr = `${z0.toFixed(4)}+(${(z1 - z0).toFixed(4)})*${eExpr}`;
+          const upW = Math.max(2, Math.round((scaledW * 2) / 2) * 2);
+          const upH = Math.max(2, Math.round((scaledH * 2) / 2) * 2);
+          scaleOrZoomPart = `,fps=${fps},scale=${upW}:${upH}:force_original_aspect_ratio=decrease,pad=${upW}:${upH}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,zoompan=z='${zExpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${scaledW}x${scaledH}:fps=${fps}`;
+        }
+
+        const vFades: string[] = [];
+        const transType = clip.transitionIn?.type ?? 'none';
+        const transDur = Math.min(clip.duration, Math.max(0, clip.transitionIn?.duration ?? 0));
+        if (transType === 'dissolve' && transDur > 0.01) {
+          vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:alpha=1`);
+        } else if (transType === 'fadeblack' && transDur > 0.01) {
+          vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:color=black`);
+        } else if (clip.fadeIn && clip.fadeIn > 0) {
+          vFades.push(`fade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}:alpha=1`);
+        }
+        if (clip.fadeOut && clip.fadeOut > 0) {
+          const outSt = Math.max(0, clip.duration - clip.fadeOut);
+          vFades.push(
+            `fade=t=out:st=${outSt.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}:alpha=1`
           );
-          audioLabels.push(`[${aLabel}]`);
+        }
+        const vFadeStr = vFades.length ? `,${vFades.join(',')}` : '';
+
+        let overlayXExpr = `(W-w)/2+(${xOffset})`;
+        let overlayYExpr = `(H-h)/2+(${yOffset})`;
+        if (hasPanAnim) {
+          const durSafe = Math.max(0.05, clip.duration).toFixed(3);
+          const pT = `clip((t-${clip.start.toFixed(3)})/${durSafe},0,1)`;
+          const eT = useEase ? `(${pT}*${pT}*(3-2*${pT}))` : pT;
+          overlayXExpr = `'(W-w)/2+(${motionFromX.toFixed(1)}+(${(motionToX - motionFromX).toFixed(1)})*${eT})'`;
+          overlayYExpr = `'(H-h)/2+(${motionFromY.toFixed(1)}+(${(motionToY - motionFromY).toFixed(1)})*${eT})'`;
+        }
+
+        filterParts.push(
+          `[${inputIndex}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},setpts=${ptsSpeed}${extraFilter}${scaleOrZoomPart}${alphaFilter}${rotateFilter}${vFadeStr},setpts=PTS+${clip.start.toFixed(3)}/TB[${clipLabel}]`
+        );
+        filterParts.push(
+          `[${currentVideo}][${clipLabel}]overlay=x=${overlayXExpr}:y=${overlayYExpr}:enable='between(t,${clip.start.toFixed(3)},${(clip.start + clip.duration).toFixed(3)})':eof_action=pass[${nextVideo}]`
+        );
+        currentVideo = nextVideo;
+
+        if (transType === 'flash' && transDur > 0.01) {
+          const flLabel = `fl${stepIdx}`;
+          const flOut = `vfl${stepIdx}`;
+          stepIdx++;
+          filterParts.push(
+            `color=c=white:s=${width}x${height}:d=${transDur.toFixed(3)}:r=${fps},format=rgba,fade=t=out:st=0:d=${transDur.toFixed(3)}:alpha=1,setpts=PTS+${clip.start.toFixed(3)}/TB[${flLabel}]`
+          );
+          filterParts.push(
+            `[${currentVideo}][${flLabel}]overlay=x=0:y=0:enable='between(t,${clip.start.toFixed(3)},${(clip.start + transDur).toFixed(3)})':eof_action=pass[${flOut}]`
+          );
+          currentVideo = flOut;
+        }
+
+        // Mix video clip's own audio track if present and not muted (Preview-Export Parity!)
+        if (asset.type === 'video' && !track.muted && (clip.volume ?? 1) > 0.001) {
+          if (signal?.aborted) throw createAbortError();
+          const hasAudio = await probeHasAudio(absSrc, signal);
+          if (signal?.aborted) throw createAbortError();
+          if (hasAudio) {
+            const vol = clip.volume ?? 1;
+            const delayMs = Math.max(0, Math.round(clip.start * 1000));
+            const aLabel = `vac${stepIdx++}`;
+            const tempoPart = Math.abs(speed - 1) > 0.005 ? `,${buildAtempoChain(speed)}` : '';
+            const aFades: string[] = [];
+            if (clip.fadeIn && clip.fadeIn > 0) {
+              aFades.push(`afade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}`);
+            }
+            if (clip.fadeOut && clip.fadeOut > 0) {
+              const outSt = Math.max(0, clip.duration - clip.fadeOut);
+              aFades.push(
+                `afade=t=out:st=${outSt.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}`
+              );
+            }
+            const aFadeStr = aFades.length ? `,${aFades.join(',')}` : '';
+            filterParts.push(
+              `[${inputIndex}:a]atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},asetpts=PTS-STARTPTS${tempoPart},volume=${vol.toFixed(3)}${aFadeStr},adelay=${delayMs}|${delayMs}[${aLabel}]`
+            );
+            audioLabels.push(`[${aLabel}]`);
+          }
         }
       }
     }
-  }
 
-  // 2. Text tracks (with stroke & multi-line support)
-  const fontFile = findSystemFont();
-  const textTracks = project.tracks.filter((t) => t.type === 'text' && !t.hidden);
-  for (const track of textTracks) {
-    for (const clip of track.clips) {
-      if (!clip.text) continue;
-      const nextVideo = `vout${stepIdx++}`;
-      const fontSize = Math.round(
-        (clip.style?.fontSize ?? 42) * (clip.transform?.scale ?? 1) * scaleFactorY
-      );
-      const fontColor = parseColorToFfmpeg(clip.style?.color, '0x111827');
-      const boxColor = parseColorToFfmpeg(clip.style?.backgroundColor, '0xFFFFFF@0.85');
-      const boxBorder = Math.round((clip.style?.padding ?? 12) * scaleFactorY);
-      const xOffset = Math.round((clip.transform?.x ?? 0) * scaleFactorX);
-      const yOffset = Math.round((clip.transform?.y ?? 0) * scaleFactorY);
-      const escapedText = escapeDrawtext(clip.text).replace(/\r?\n/g, '\\n');
-      const fontPart = fontFile ? `fontfile='${fontFile}':` : '';
-      const hasBg = Boolean(
-        clip.style?.backgroundColor && clip.style.backgroundColor !== 'transparent'
-      );
-      const boxPart = hasBg ? `:box=1:boxcolor=${boxColor}:boxborderw=${boxBorder}` : '';
-      const strokeW = Math.round((clip.style?.strokeWidth ?? 0) * scaleFactorY);
-      const strokePart =
-        strokeW > 0
-          ? `:borderw=${strokeW}:bordercolor=${parseColorToFfmpeg(clip.style?.strokeColor, '0x000000')}`
-          : '';
+    // 2. Text tracks (with stroke & multi-line support)
+    const fontFile = findSystemFont();
+    const textTracks = project.tracks.filter((t) => t.type === 'text' && !t.hidden);
+    for (const track of textTracks) {
+      for (const clip of track.clips) {
+        if (signal?.aborted) throw createAbortError();
+        if (!clip.text) continue;
+        const nextVideo = `vout${stepIdx++}`;
+        const fontSize = Math.round(
+          (clip.style?.fontSize ?? 42) * (clip.transform?.scale ?? 1) * scaleFactorY
+        );
+        const fontColor = parseColorToFfmpeg(clip.style?.color, '0x111827');
+        const boxColor = parseColorToFfmpeg(clip.style?.backgroundColor, '0xFFFFFF@0.85');
+        const boxBorder = Math.round((clip.style?.padding ?? 12) * scaleFactorY);
+        const xOffset = Math.round((clip.transform?.x ?? 0) * scaleFactorX);
+        const yOffset = Math.round((clip.transform?.y ?? 0) * scaleFactorY);
+        const fontPart = fontFile ? `fontfile='${fontFile}':` : '';
+        const hasBg = Boolean(
+          clip.style?.backgroundColor && clip.style.backgroundColor !== 'transparent'
+        );
+        const wrappedText = wrapDrawtextText(clip.text, width, fontSize, hasBg ? boxBorder : 0);
+        const escapedText = escapeDrawtext(wrappedText).replace(/\r?\n/g, '\\n');
+        const boxPart = hasBg ? `:box=1:boxcolor=${boxColor}:boxborderw=${boxBorder}` : '';
+        const strokeW = Math.round((clip.style?.strokeWidth ?? 0) * scaleFactorY);
+        const strokePart =
+          strokeW > 0
+            ? `:borderw=${strokeW}:bordercolor=${parseColorToFfmpeg(clip.style?.strokeColor, '0x000000')}`
+            : '';
 
-      filterParts.push(
-        `[${currentVideo}]drawtext=${fontPart}text='${escapedText}':fontsize=${fontSize}:fontcolor=${fontColor}${boxPart}${strokePart}:x=(w-text_w)/2+(${xOffset}):y=(h-text_h)/2+(${yOffset}):enable='between(t,${clip.start.toFixed(3)},${(clip.start + clip.duration).toFixed(3)})'[${nextVideo}]`
-      );
-      currentVideo = nextVideo;
-    }
-  }
-
-  // 3. Audio tracks (with speed + fadeIn/fadeOut)
-  const audioTracks = project.tracks.filter((t) => t.type === 'audio' && !t.muted && !t.hidden);
-  for (const track of audioTracks) {
-    for (const clip of track.clips) {
-      if (!clip.assetId) continue;
-      const asset = project.assets[clip.assetId];
-      if (!asset) continue;
-      const absSrc = path.isAbsolute(asset.src)
-        ? asset.src
-        : path.resolve(projectDir, asset.src);
-      if (!fs.existsSync(absSrc)) continue;
-
-      const inputIndex = inputCount++;
-      inputs.push('-i', absSrc);
-
-      const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
-      const trimStart = Math.max(0, clip.trimStart ?? 0);
-      const trimEnd = trimStart + clip.duration * speed;
-      const vol = clip.volume ?? 1;
-      const delayMs = Math.max(0, Math.round(clip.start * 1000));
-      const aLabel = `ac${stepIdx++}`;
-      const tempoPart = Math.abs(speed - 1) > 0.005 ? `,${buildAtempoChain(speed)}` : '';
-
-      const fades: string[] = [];
-      if (clip.fadeIn && clip.fadeIn > 0) {
-        fades.push(`afade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}`);
+        filterParts.push(
+          `[${currentVideo}]drawtext=${fontPart}text='${escapedText}':fontsize=${fontSize}:fontcolor=${fontColor}${boxPart}${strokePart}:x=(w-text_w)/2+(${xOffset}):y=(h-text_h)/2+(${yOffset}):enable='between(t,${clip.start.toFixed(3)},${(clip.start + clip.duration).toFixed(3)})'[${nextVideo}]`
+        );
+        currentVideo = nextVideo;
       }
-      if (clip.fadeOut && clip.fadeOut > 0) {
-        const outStart = Math.max(0, clip.duration - clip.fadeOut);
-        fades.push(`afade=t=out:st=${outStart.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}`);
-      }
-      const fadeStr = fades.length ? `,${fades.join(',')}` : '';
-
-      filterParts.push(
-        `[${inputIndex}:a]atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},asetpts=PTS-STARTPTS${tempoPart},volume=${vol.toFixed(3)}${fadeStr},adelay=${delayMs}|${delayMs}[${aLabel}]`
-      );
-      audioLabels.push(`[${aLabel}]`);
     }
-  }
 
-  const args: string[] = ['-y', ...inputs];
-  let mapArgs: string[];
+    // 3. Audio tracks (with speed + fadeIn/fadeOut)
+    const audioTracks = project.tracks.filter((t) => t.type === 'audio' && !t.muted && !t.hidden);
+    for (const track of audioTracks) {
+      for (const clip of track.clips) {
+        if (signal?.aborted) throw createAbortError();
+        if (!clip.assetId) continue;
+        const asset = project.assets[clip.assetId];
+        if (!asset) continue;
+        const absSrc = path.isAbsolute(asset.src)
+          ? asset.src
+          : path.resolve(projectDir, asset.src);
+        if (!fs.existsSync(absSrc)) continue;
 
-  if (audioLabels.length === 1) {
-    mapArgs = ['-map', `[${currentVideo}]`, '-map', audioLabels[0], '-c:a', 'aac', '-b:a', '192k'];
-  } else if (audioLabels.length > 1) {
-    filterParts.push(
-      `${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest[aout]`
+        const inputIndex = inputCount++;
+        inputs.push('-i', absSrc);
+
+        const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
+        const trimStart = Math.max(0, clip.trimStart ?? 0);
+        const trimEnd = trimStart + clip.duration * speed;
+        const vol = clip.volume ?? 1;
+        const delayMs = Math.max(0, Math.round(clip.start * 1000));
+        const aLabel = `ac${stepIdx++}`;
+        const tempoPart = Math.abs(speed - 1) > 0.005 ? `,${buildAtempoChain(speed)}` : '';
+
+        const fades: string[] = [];
+        if (clip.fadeIn && clip.fadeIn > 0) {
+          fades.push(`afade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}`);
+        }
+        if (clip.fadeOut && clip.fadeOut > 0) {
+          const outStart = Math.max(0, clip.duration - clip.fadeOut);
+          fades.push(`afade=t=out:st=${outStart.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}`);
+        }
+        const fadeStr = fades.length ? `,${fades.join(',')}` : '';
+
+        filterParts.push(
+          `[${inputIndex}:a]atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},asetpts=PTS-STARTPTS${tempoPart},volume=${vol.toFixed(3)}${fadeStr},adelay=${delayMs}|${delayMs}[${aLabel}]`
+        );
+        audioLabels.push(`[${aLabel}]`);
+      }
+    }
+
+    if (signal?.aborted) throw createAbortError();
+
+    const args: string[] = ['-y', ...inputs];
+    let mapArgs: string[];
+
+    if (audioLabels.length === 1) {
+      mapArgs = ['-map', `[${currentVideo}]`, '-map', audioLabels[0], '-c:a', 'aac', '-b:a', '192k'];
+    } else if (audioLabels.length > 1) {
+      if (supportsAmixNormalize(getFfmpegPath())) {
+        filterParts.push(
+          `${audioLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest:normalize=0[aout]`
+        );
+      } else {
+        // FFmpeg <4.4 lacks amix normalize=0; pad inputs beyond totalDuration so amix scales constantly by 1/N, then restore with volume=N
+        const wholeLen = Math.ceil((totalDuration + 0.5) * 44100);
+        const paddedLabels: string[] = [];
+        for (let i = 0; i < audioLabels.length; i++) {
+          const pLabel = `ap${i}`;
+          filterParts.push(
+            `${audioLabels[i]}aresample=44100,apad=whole_len=${wholeLen}[${pLabel}]`
+          );
+          paddedLabels.push(`[${pLabel}]`);
+        }
+        filterParts.push(
+          `${paddedLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest,volume=${audioLabels.length}[aout]`
+        );
+      }
+      mapArgs = ['-map', `[${currentVideo}]`, '-map', '[aout]', '-c:a', 'aac', '-b:a', '192k'];
+    } else {
+      mapArgs = ['-map', `[${currentVideo}]`, '-an'];
+    }
+
+    const x264Preset = preset === 'draft' ? 'ultrafast' : preset === 'high' ? 'medium' : 'fast';
+    const crf = preset === 'draft' ? '25' : preset === 'high' ? '16' : '20';
+
+    args.push(
+      '-filter_complex',
+      filterParts.join(';'),
+      ...mapArgs,
+      '-c:v',
+      'libx264',
+      '-pix_fmt',
+      'yuv420p',
+      '-preset',
+      x264Preset,
+      '-crf',
+      crf,
+      '-t',
+      totalDuration.toFixed(3),
+      outputPath
     );
-    mapArgs = ['-map', `[${currentVideo}]`, '-map', '[aout]', '-c:a', 'aac', '-b:a', '192k'];
-  } else {
-    mapArgs = ['-map', `[${currentVideo}]`, '-an'];
-  }
 
-  const x264Preset = preset === 'draft' ? 'ultrafast' : preset === 'high' ? 'medium' : 'fast';
-  const crf = preset === 'draft' ? '25' : preset === 'high' ? '16' : '20';
+    emitStage('rendering', '渲染编码 MP4', 5);
 
-  args.push(
-    '-filter_complex',
-    filterParts.join(';'),
-    ...mapArgs,
-    '-c:v',
-    'libx264',
-    '-pix_fmt',
-    'yuv420p',
-    '-preset',
-    x264Preset,
-    '-crf',
-    crf,
-    '-t',
-    totalDuration.toFixed(3),
-    outputPath
-  );
+    await runFfmpeg(
+      args,
+      (line) => {
+        const match = line.match(/time=(\d+):(\d+):([\d.]+)/);
+        if (match) {
+          const secs = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
+          const pct = Math.min(98, Math.max(5, Math.round(5 + (secs / totalDuration) * 93)));
+          emitStage('rendering', '渲染编码 MP4', pct);
+        }
+      },
+      signal
+    );
 
-  await runFfmpeg(args, (line) => {
-    if (!onProgress) return;
-    const match = line.match(/time=(\d+):(\d+):([\d.]+)/);
-    if (match) {
-      const secs = Number(match[1]) * 3600 + Number(match[2]) * 60 + Number(match[3]);
-      const pct = Math.min(99, Math.max(1, Math.round((secs / totalDuration) * 100)));
-      onProgress(pct);
+    if (signal?.aborted) {
+      throw createAbortError();
     }
-  });
 
-  if (onProgress) onProgress(100);
+    emitStage('finalizing', '写入封装完成', 99);
+    if (onProgress) onProgress(100);
+  } catch (err) {
+    await unlinkWithRetry(outputPath);
+    throw err;
+  }
 }

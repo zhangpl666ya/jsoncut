@@ -7,11 +7,12 @@ import {
   ExternalLink,
   PanelLeft,
   Redo2,
+  Settings2,
   Sparkles,
   Undo2,
   X,
 } from 'lucide-react';
-import type { ExportPreset, ProjectData } from '../types.ts';
+import type { ExportJobState, ExportPreset, ProjectData } from '../types.ts';
 
 interface CapCutTarget {
   id: 'capcut' | 'jianying';
@@ -26,6 +27,7 @@ interface TopBarProps {
   connected: boolean;
   saving: boolean;
   exportProgress: number | null;
+  exportJob?: ExportJobState | null;
   lastExportPath: string | null;
   canUndo: boolean;
   canRedo: boolean;
@@ -33,11 +35,13 @@ interface TopBarProps {
   assetsOpen: boolean;
   onToggleAssets: () => void;
   onOpenProjectHub: () => void;
+  onOpenProjectSettings: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onOpenPath: (path: string) => Promise<boolean>;
   onRequestNativeOpen?: () => void;
   onExportMp4: (preset: ExportPreset) => void;
+  onCancelExport?: () => void;
   onExportCapCut: (target: 'capcut' | 'jianying') => void;
   onSendToJsonSound: () => void;
   onRevealPath: (path: string) => void;
@@ -55,6 +59,7 @@ export function TopBar({
   connected,
   saving,
   exportProgress,
+  exportJob,
   lastExportPath,
   canUndo,
   canRedo,
@@ -62,11 +67,13 @@ export function TopBar({
   assetsOpen,
   onToggleAssets,
   onOpenProjectHub,
+  onOpenProjectSettings,
   onUndo,
   onRedo,
   onOpenPath,
   onRequestNativeOpen,
   onExportMp4,
+  onCancelExport,
   onExportCapCut,
   onSendToJsonSound,
   onRevealPath,
@@ -80,6 +87,19 @@ export function TopBar({
 
   const isDesktop = Boolean(window.chrome?.webview);
   void onRequestNativeOpen;
+
+  const isExporting = exportJob ? exportJob.status === 'running' : exportProgress !== null;
+  const activePercent = Math.max(
+    0,
+    Math.min(100, Math.round(exportJob?.percent ?? exportProgress ?? 0))
+  );
+  const activeStageLabel = exportJob?.stageLabel || '渲染编码 MP4';
+
+  useEffect(() => {
+    if (isExporting && exportMenuOpen) {
+      setExportMenuOpen(false);
+    }
+  }, [isExporting, exportMenuOpen]);
 
   useEffect(() => {
     if (!exportMenuOpen) return;
@@ -162,6 +182,18 @@ export function TopBar({
           <PanelLeft className="w-4 h-4" />
         </button>
 
+        <button
+          onClick={onOpenProjectSettings}
+          aria-label="工程设置"
+          className="h-8 px-2.5 rounded-lg flex items-center gap-1.5 text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition-colors shrink-0 cursor-pointer"
+          title={`工程设置 (${project.meta.width}×${project.meta.height} · ${project.meta.fps}fps)`}
+        >
+          <Settings2 className="w-3.5 h-3.5" />
+          <span className="hidden md:inline font-mono-num text-[11px]">
+            {project.meta.width}×{project.meta.height} · {project.meta.fps}fps
+          </span>
+        </button>
+
         {editingPath && (
           <div className="flex items-center gap-1.5" data-no-drag>
             <input
@@ -212,28 +244,62 @@ export function TopBar({
           disabled={!canRedo}
           aria-label="重做"
           className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 disabled:opacity-35 disabled:pointer-events-none transition-colors cursor-pointer"
-          title="重做 (Ctrl+Shift+Z)"
+          title="重做 (Ctrl+Y / Ctrl+Shift+Z)"
         >
           <Redo2 className="w-4 h-4" />
         </button>
 
         <div className="h-4 w-px bg-gray-200 mx-1" />
 
-        {/* Sleek Export Popover Trigger */}
+        {/* Sleek Export Status Pill or Popover Trigger */}
         <div className="relative" ref={exportMenuRef} data-no-drag>
-          <button
-            onClick={() => setExportMenuOpen((o) => !o)}
-            disabled={exportProgress !== null}
-            aria-label="打开导出菜单"
-            aria-expanded={exportMenuOpen}
-            className="flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#111827] hover:bg-[#1F2937] disabled:bg-gray-700 text-white text-xs font-medium shadow-xs transition-colors cursor-pointer"
-          >
-            <Download className="w-3.5 h-3.5" />
-            <span className="font-mono-num">
-              {exportProgress !== null ? `导出中 ${exportProgress}%` : '导出'}
-            </span>
-            {exportProgress === null && <ChevronDown className="w-3.5 h-3.5 opacity-80" />}
-          </button>
+          {isExporting ? (
+            <div
+              role="status"
+              aria-live="polite"
+              className="flex items-center gap-2 h-8 pl-3 pr-1.5 rounded-lg bg-[#111827] text-white text-xs shadow-xs"
+            >
+              <span className="text-[11px] font-medium text-gray-200 whitespace-nowrap">
+                {activeStageLabel}
+              </span>
+              <div
+                className="w-20 h-1.5 rounded-full bg-white/20 overflow-hidden shrink-0"
+                role="progressbar"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={activePercent}
+              >
+                <div
+                  className="h-full bg-emerald-400 rounded-full transition-[width] duration-200 ease-out"
+                  style={{ width: `${activePercent}%` }}
+                />
+              </div>
+              <span className="font-mono-num tabular-nums text-[11px] font-semibold min-w-[30px] text-right">
+                {activePercent}%
+              </span>
+              <button
+                type="button"
+                onClick={onCancelExport}
+                aria-label="取消导出"
+                title="取消导出"
+                className="h-6 px-2 rounded-md bg-white/12 hover:bg-red-500 text-white text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer shrink-0"
+              >
+                <X className="w-3 h-3" />
+                <span>取消</span>
+              </button>
+            </div>
+          ) : (
+            <button
+              onClick={() => setExportMenuOpen((o) => !o)}
+              aria-label="打开导出菜单"
+              aria-expanded={exportMenuOpen}
+              className="flex items-center gap-1.5 h-8 px-3.5 rounded-lg bg-[#111827] hover:bg-[#1F2937] text-white text-xs font-medium shadow-xs transition-colors cursor-pointer"
+            >
+              <Download className="w-3.5 h-3.5" />
+              <span>导出</span>
+              <ChevronDown className="w-3.5 h-3.5 opacity-80" />
+            </button>
+          )}
 
           {exportMenuOpen && (
             <div className="absolute right-0 top-10 w-72 bg-white rounded-xl border border-gray-200/95 shadow-[0_16px_44px_rgba(15,23,42,0.14)] p-3.5 space-y-3.5 z-50">

@@ -17,6 +17,9 @@ declare module 'lucide-react' {
   import type { ComponentType, SVGProps } from 'react';
   const Icon: ComponentType<SVGProps<SVGSVGElement>>;
   export const AlertCircle: typeof Icon;
+  export const AlignCenter: typeof Icon;
+  export const AlignLeft: typeof Icon;
+  export const AlignRight: typeof Icon;
   export const AudioLines: typeof Icon;
   export const Check: typeof Icon;
   export const CheckCircle2: typeof Icon;
@@ -48,6 +51,7 @@ declare module 'lucide-react' {
   export const RotateCcw: typeof Icon;
   export const Rows3: typeof Icon;
   export const Scissors: typeof Icon;
+  export const Settings2: typeof Icon;
   export const SlidersHorizontal: typeof Icon;
   export const Sparkles: typeof Icon;
   export const Trash2: typeof Icon;

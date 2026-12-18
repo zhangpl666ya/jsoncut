@@ -1,0 +1,255 @@
+{
+  "version": "1.0",
+  "meta": {
+    "title": "JsonCut × JsonSound · 纯白影棚全实拍商业宣传片 (30s 紧凑版)",
+    "width": 1920,
+    "height": 1080,
+    "fps": 60,
+    "background": "#F8FAFC"
+  },
+  "assets": {
+    "v2_s01_hook": {
+      "type": "video",
+      "src": "./media_v2/v2_s01_hook.mp4",
+      "duration": 1.8833,
+      "width": 1920,
+      "height": 1080
+    },
+    "v2_s02_twins": {
+      "type": "video",
+      "src": "./media_v2/v2_s02_twins.mp4",
+      "duration": 1.8667,
+      "width": 1920,
+      "height": 1080
+    },
+    "v2_s03_hotreload": {
+      "type": "video",
+      "src": "./media_v2/v2_s03_hotreload.mp4",
+      "duration": 5.6333,
+      "width": 1920,
+      "height": 1080
+    },
+    "v2_s04_annotate": {
+      "type": "video",
+      "src": "./media_v2/v2_s04_annotate.mp4",
+      "duration": 3.75,
+      "width": 1920,
+      "height": 1080
+    },
+    "v2_s05_listen": {
+      "type": "video",
+      "src": "./media_v2/v2_s05_listen.mp4",
+      "duration": 5.6167,
+      "width": 1920,
+      "height": 1080
+    },
+    "v2_s06_arrange": {
+      "type": "video",
+      "src": "./media_v2/v2_s06_arrange.mp4",
+      "duration": 3.75,
+      "width": 1920,
+      "height": 1080
+    },
+    "v2_s07_climax": {
+      "type": "video",
+      "src": "./media_v2/v2_s07_climax.mp4",
+      "duration": 3.75,
+      "width": 1920,
+      "height": 1080
+    },
+    "v2_s08_outro": {
+      "type": "video",
+      "src": "./media_v2/v2_s08_outro.mp4",
+      "duration": 3.75,
+      "width": 1920,
+      "height": 1080
+    },
+    "bgm_jsonsound_v2": {
+      "type": "audio",
+      "src": "./media_v2/jsonsound_v2_30s_128bpm.wav",
+      "sheetSrc": "./media_v2/jsonsound_v2_30s_128bpm.sheet.json",
+      "scoreSrc": "./score_v2/编曲.json",
+      "duration": 30
+    }
+  },
+  "tracks": [
+    {
+      "id": "track_video_main",
+      "type": "video",
+      "name": "纯白全实拍商业动效轨",
+      "clips": [
+        {
+          "id": "clip_01_hook",
+          "name": "01 纯白破局 · { } (1.88s)",
+          "assetId": "v2_s01_hook",
+          "start": 0,
+          "duration": 1.8833,
+          "trimStart": 0,
+          "speed": 1,
+          "volume": 0,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 },
+          "ffmpegFilter": ""
+        },
+        {
+          "id": "clip_02_reveal",
+          "name": "02 双星亮相 · 官方图标 (1.87s)",
+          "assetId": "v2_s02_twins",
+          "start": 1.8833,
+          "duration": 1.8667,
+          "trimStart": 0,
+          "speed": 1,
+          "volume": 0,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 },
+          "ffmpegFilter": ""
+        },
+        {
+          "id": "clip_03_hotreload",
+          "name": "03 JsonCut 实拍 · 100ms 热更新",
+          "assetId": "v2_s03_hotreload",
+          "start": 3.75,
+          "duration": 5.6333,
+          "trimStart": 0,
+          "speed": 1,
+          "volume": 0,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 },
+          "ffmpegFilter": ""
+        },
+        {
+          "id": "clip_04_annotate",
+          "name": "04 JsonCut 实拍 · 画布 Pin 批注闭环",
+          "assetId": "v2_s04_annotate",
+          "start": 9.3833,
+          "duration": 3.75,
+          "trimStart": 0,
+          "speed": 1,
+          "volume": 0,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 },
+          "ffmpegFilter": ""
+        },
+        {
+          "id": "clip_05_stems",
+          "name": "05 JsonSound 听音实拍 · 真实拆层与重拍",
+          "assetId": "v2_s05_listen",
+          "start": 13.1333,
+          "duration": 5.6167,
+          "trimStart": 0,
+          "speed": 1,
+          "volume": 0,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 },
+          "ffmpegFilter": ""
+        },
+        {
+          "id": "clip_06_composer",
+          "name": "06 JsonSound 编曲实拍 · 单听与蓄力骤停",
+          "assetId": "v2_s06_arrange",
+          "start": 18.75,
+          "duration": 3.75,
+          "trimStart": 0,
+          "speed": 1,
+          "volume": 0,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 },
+          "ffmpegFilter": ""
+        },
+        {
+          "id": "clip_07_climax",
+          "name": "07 音画合一高潮 · 真实拍点磁吸 + 5 拍快切",
+          "assetId": "v2_s07_climax",
+          "start": 22.5,
+          "duration": 3.75,
+          "trimStart": 0,
+          "speed": 1,
+          "volume": 0,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 },
+          "ffmpegFilter": ""
+        },
+        {
+          "id": "clip_08_outro",
+          "name": "08 纯白高定终章定版",
+          "assetId": "v2_s08_outro",
+          "start": 26.25,
+          "duration": 3.75,
+          "trimStart": 0,
+          "speed": 1,
+          "volume": 0,
+          "fadeIn": 0,
+          "fadeOut": 0,
+          "transform": { "x": 0, "y": 0, "scale": 1, "rotation": 0, "opacity": 1 },
+          "ffmpegFilter": ""
+        }
+      ]
+    },
+    {
+      "id": "track_audio_score",
+      "type": "audio",
+      "name": "JsonSound 30s 紧凑原创配乐 (128 BPM)",
+      "clips": [
+        {
+          "id": "bgm_01",
+          "name": "JsonCut × JsonSound 30s 紧凑商业配乐 (-14 LUFS)",
+          "assetId": "bgm_jsonsound_v2",
+          "start": 0,
+          "duration": 30,
+          "trimStart": 0,
+          "volume": 1,
+          "fadeIn": 0,
+          "fadeOut": 0
+        }
+      ]
+    }
+  ],
+  "markers": [
+    { "time": 0,      "label": "S01 纯白破局 (Bar 1.1)" },
+    { "time": 1.875,  "label": "S02 双星亮相 (Bar 2.1)" },
+    { "time": 3.75,   "label": "S03 JsonCut 实拍热更新 (Bar 3.1)" },
+    { "time": 9.375,  "label": "S04 JsonCut 实拍批注闭环 (Bar 6.1)" },
+    { "time": 13.125, "label": "S05 JsonSound 听音实拍 (Bar 8.1)" },
+    { "time": 18.75,  "label": "S06 JsonSound 编曲实拍 (Bar 11.1)" },
+    { "time": 22.031, "label": "蓄力骤停呼吸 (Bar 12.4)" },
+    { "time": 22.5,   "label": "S07 Drop 实拍拍点 + Keynote 快切 (Bar 13.1)" },
+    { "time": 26.25,  "label": "S08 纯白终章定版 (Bar 15.1)" }
+  ],
+  "annotations": [
+    {
+      "id": "note_dhp7",
+      "time": 4.98,
+      "clipId": "clip_02_reveal",
+      "text": "这段太长了有点拖沓",
+      "resolved": true
+    },
+    {
+      "id": "note_e4qv",
+      "time": 8.85,
+      "clipId": "clip_02_reveal",
+      "text": "后面这些3D效果很好，但是motion效果不够，我要顶尖的动效效果",
+      "resolved": true
+    },
+    {
+      "id": "note_ejkd",
+      "time": 24.13,
+      "clipId": "clip_02_reveal",
+      "text": "这段有点虚假宣传了，真实产品不是这样",
+      "resolved": true
+    },
+    {
+      "id": "note_g8km",
+      "time": 1.15,
+      "clipId": "clip_02_reveal",
+      "text": "黑底看不太清楚，还是改成白底",
+      "resolved": true
+    }
+  ]
+}

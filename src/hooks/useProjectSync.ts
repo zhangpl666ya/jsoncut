@@ -1,5 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { AiDiffSummary, Clip, ExportPreset, ProjectData, TimelineMarker } from '../types.ts';
+import type {
+  AiDiffSummary,
+  Clip,
+  ExportJobState,
+  ExportPreset,
+  ProjectData,
+  TimelineMarker,
+} from '../types.ts';
 
 function collectClipsMap(project: ProjectData | null): Map<string, Clip> {
   const map = new Map<string, Clip>();
@@ -128,8 +135,11 @@ export function useProjectSync() {
   const [changedClipIds, setChangedClipIds] = useState<Set<string>>(new Set());
   const [aiDiff, setAiDiff] = useState<AiDiffSummary | null>(null);
   const [toast, setToast] = useState<string | null>(null);
-  const [exportProgress, setExportProgress] = useState<number | null>(null);
+  const [syncError, setSyncError] = useState<string | null>(null);
+  const [exportJob, setExportJob] = useState<ExportJobState | null>(null);
   const [lastExportPath, setLastExportPath] = useState<string | null>(null);
+
+  const exportProgress = exportJob?.status === 'running' ? exportJob.percent : null;
 
   const historyRef = useRef<ProjectData[]>([]);
   const futureRef = useRef<ProjectData[]>([]);
@@ -139,6 +149,11 @@ export function useProjectSync() {
   const saveTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const aiDiffTimerRef = useRef<number | null>(null);
+  const exportJobRef = useRef<ExportJobState | null>(null);
+  const exportPollTimerRef = useRef<number | null>(null);
+  const exportPollJobIdRef = useRef<string | null>(null);
+  const exportClearTimerRef = useRef<number | null>(null);
+  const lastTerminalExportIdRef = useRef<string | null>(null);
 
   const scheduleAiDiffDismiss = useCallback((ms = 6000) => {
     if (aiDiffTimerRef.current) window.clearTimeout(aiDiffTimerRef.current);
@@ -158,17 +173,28 @@ export function useProjectSync() {
     toastTimerRef.current = window.setTimeout(() => setToast(null), duration);
   }, []);
 
+  const dismissSyncError = useCallback(() => {
+    setSyncError(null);
+  }, []);
+
   const persistProject = useCallback((next: ProjectData, immediate = false) => {
     const doSave = async () => {
       setSaving(true);
       try {
-        await fetch('/api/project', {
+        const res = await fetch('/api/project', {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(next),
         });
+        if (!res.ok) {
+          const errData = await res.json().catch(() => null);
+          throw new Error(errData?.error || `HTTP ${res.status}`);
+        }
+        setSyncError(null);
       } catch (err) {
+        const msg = (err as Error).message || '无法写入工程文件';
         console.error('Failed to save project:', err);
+        setSyncError(`保存工程失败：${msg}`);
       } finally {
         setSaving(false);
       }
@@ -254,6 +280,7 @@ export function useProjectSync() {
       futureRef.current = [];
       lastAiBeforeRef.current = null;
       setAiDiff(null);
+      setSyncError(null);
       projectRef.current = data.project;
       projectPathRef.current = data.path;
       setProject(data.project);
@@ -267,33 +294,193 @@ export function useProjectSync() {
     [showToast]
   );
 
+  const stopExportPolling = useCallback(() => {
+    if (exportPollTimerRef.current) {
+      window.clearInterval(exportPollTimerRef.current);
+      exportPollTimerRef.current = null;
+    }
+    exportPollJobIdRef.current = null;
+  }, []);
+
+  const applyExportJobUpdate = useCallback(
+    (nextJob: ExportJobState) => {
+      const current = exportJobRef.current;
+      if (
+        current &&
+        current.jobId === nextJob.jobId &&
+        current.status !== 'running' &&
+        nextJob.status === 'running'
+      ) {
+        return;
+      }
+
+      if (exportClearTimerRef.current) {
+        window.clearTimeout(exportClearTimerRef.current);
+        exportClearTimerRef.current = null;
+      }
+
+      exportJobRef.current = nextJob;
+      setExportJob(nextJob);
+
+      if (nextJob.status === 'running') {
+        if (
+          nextJob.jobId &&
+          nextJob.jobId !== 'pending' &&
+          exportPollJobIdRef.current !== nextJob.jobId
+        ) {
+          stopExportPolling();
+          exportPollJobIdRef.current = nextJob.jobId;
+          const targetId = nextJob.jobId;
+          exportPollTimerRef.current = window.setInterval(() => {
+            void fetch(`/api/export/${encodeURIComponent(targetId)}`)
+              .then(async (r) => {
+                if (r.status === 404) {
+                  stopExportPolling();
+                  return null;
+                }
+                if (!r.ok) return null;
+                return (await r.json().catch(() => null)) as { job?: ExportJobState } | null;
+              })
+              .then((d) => {
+                if (d?.job) applyExportJobUpdate(d.job);
+              })
+              .catch(() => {});
+          }, 1500);
+        }
+        return;
+      }
+
+      stopExportPolling();
+
+      if (lastTerminalExportIdRef.current !== nextJob.jobId) {
+        lastTerminalExportIdRef.current = nextJob.jobId;
+        if (nextJob.status === 'done') {
+          if (nextJob.outputPath) setLastExportPath(nextJob.outputPath);
+          const durStr =
+            typeof nextJob.durationMs === 'number'
+              ? ` (${(nextJob.durationMs / 1000).toFixed(1)}s)`
+              : '';
+          showToast(`MP4 导出完成${durStr}`, 4000);
+        } else if (nextJob.status === 'cancelled') {
+          showToast('已取消 MP4 导出', 2600);
+        } else if (nextJob.status === 'error') {
+          showToast(`导出失败: ${nextJob.error || '未知错误'}`, 4500);
+        }
+      }
+
+      const terminalJobId = nextJob.jobId;
+      exportClearTimerRef.current = window.setTimeout(() => {
+        if (
+          exportJobRef.current?.jobId === terminalJobId &&
+          exportJobRef.current?.status !== 'running'
+        ) {
+          exportJobRef.current = null;
+          setExportJob(null);
+        }
+      }, 600);
+    },
+    [showToast, stopExportPolling]
+  );
+
   const exportMp4 = useCallback(
     async (preset: ExportPreset = 'standard') => {
-      if (exportProgress !== null) return null;
-      setExportProgress(1);
+      if (exportJobRef.current?.status === 'running') return null;
+
+      applyExportJobUpdate({
+        jobId: 'pending',
+        status: 'running',
+        stage: 'preparing',
+        stageLabel: '准备工程与音轨',
+        percent: 1,
+        preset,
+      });
+
       try {
         const res = await fetch('/api/export', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ preset }),
         });
-        const data = await res.json();
-        if (!res.ok) {
-          showToast(`导出失败: ${data.error || '未知错误'}`, 4500);
+        const data = await res.json().catch(() => ({}));
+
+        if (res.status === 409) {
+          const statusRes = await fetch('/api/export/status').catch(() => null);
+          const statusData = statusRes?.ok ? await statusRes.json().catch(() => null) : null;
+          if (statusData?.job) {
+            applyExportJobUpdate(statusData.job as ExportJobState);
+            return (statusData.job as ExportJobState).outputPath ?? null;
+          }
+          exportJobRef.current = null;
+          setExportJob(null);
+          showToast(data?.error || '已有导出任务正在进行', 3500);
           return null;
         }
-        setLastExportPath(data.outputPath);
-        showToast(`MP4 导出完成 (${(data.durationMs / 1000).toFixed(1)}s)`, 4000);
-        return data.outputPath as string;
+
+        if (!res.ok) {
+          exportJobRef.current = null;
+          setExportJob(null);
+          showToast(`导出失败: ${data?.error || '未知错误'}`, 4500);
+          return null;
+        }
+
+        if (data?.async || data?.jobId) {
+          const job: ExportJobState = data.job ?? {
+            jobId: data.jobId,
+            status: data.status || 'running',
+            stage: data.stage || 'preparing',
+            stageLabel: data.stageLabel || '准备工程与音轨',
+            percent: typeof data.percent === 'number' ? data.percent : 1,
+            outputPath: data.outputPath,
+            preset,
+          };
+          applyExportJobUpdate(job);
+          return job.outputPath ?? null;
+        }
+
+        applyExportJobUpdate({
+          jobId: 'sync',
+          status: 'done',
+          stage: 'done',
+          stageLabel: '导出完成',
+          percent: 100,
+          outputPath: data.outputPath,
+          durationMs: data.durationMs,
+          preset,
+        });
+        return (data.outputPath as string) ?? null;
       } catch (err) {
+        exportJobRef.current = null;
+        setExportJob(null);
         showToast(`导出失败: ${(err as Error).message}`, 4500);
         return null;
-      } finally {
-        setTimeout(() => setExportProgress(null), 600);
       }
     },
-    [exportProgress, showToast]
+    [applyExportJobUpdate, showToast]
   );
+
+  const cancelExport = useCallback(async () => {
+    const cur = exportJobRef.current;
+    const endpoint =
+      cur?.jobId && cur.jobId !== 'pending'
+        ? `/api/export/${encodeURIComponent(cur.jobId)}/cancel`
+        : '/api/export/cancel';
+    try {
+      const res = await fetch(endpoint, { method: 'POST' });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.job) {
+        applyExportJobUpdate(data.job as ExportJobState);
+        return true;
+      }
+      if (res.status === 404) {
+        stopExportPolling();
+        exportJobRef.current = null;
+        setExportJob(null);
+      }
+      return false;
+    } catch {
+      return false;
+    }
+  }, [applyExportJobUpdate, stopExportPolling]);
 
   const exportCapCut = useCallback(
     async (target: 'capcut' | 'jianying') => {
@@ -348,8 +535,15 @@ export function useProjectSync() {
 
   useEffect(() => {
     fetch('/api/project')
-      .then((r) => r.json())
+      .then(async (r) => {
+        const data = await r.json().catch(() => null);
+        if (!r.ok || !data?.project) {
+          throw new Error(data?.error || `HTTP ${r.status}`);
+        }
+        return data;
+      })
       .then((data) => {
+        setSyncError(null);
         projectRef.current = data.project;
         projectPathRef.current = data.path;
         setProject(data.project);
@@ -358,8 +552,20 @@ export function useProjectSync() {
         if (data.autoScores) setAutoScores(data.autoScores);
         if (data.sheetMarkers) setSheetMarkers(data.sheetMarkers);
       })
-      .catch((err) => console.error('Failed to load initial project:', err));
-  }, []);
+      .catch((err) => {
+        console.error('Failed to load initial project:', err);
+        setSyncError(`读取工程失败：${(err as Error).message}`);
+      });
+
+    fetch('/api/export/status')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => {
+        if (d?.job?.status === 'running') {
+          applyExportJobUpdate(d.job as ExportJobState);
+        }
+      })
+      .catch(() => {});
+  }, [applyExportJobUpdate]);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -398,6 +604,7 @@ export function useProjectSync() {
             }
             projectRef.current = msg.project;
             projectPathRef.current = msg.path;
+            setSyncError(null);
             setProject(msg.project);
             setProjectPath(msg.path);
             if (msg.mediaVersions) setMediaVersions(msg.mediaVersions);
@@ -422,7 +629,22 @@ export function useProjectSync() {
               2600
             );
           } else if (msg.type === 'export:progress') {
-            setExportProgress(msg.percent);
+            applyExportJobUpdate({
+              jobId: msg.jobId || exportJobRef.current?.jobId || 'ws_export',
+              status: msg.status || 'running',
+              stage: msg.stage || 'rendering',
+              stageLabel: msg.stageLabel || '渲染编码 MP4',
+              percent: typeof msg.percent === 'number' ? msg.percent : 0,
+              outputPath: msg.outputPath,
+              durationMs: msg.durationMs,
+              error: msg.error,
+            });
+          } else if (msg.type === 'project:error') {
+            if (msg.error) {
+              setSyncError(`外部 project.json 解析失败：${msg.error}`);
+            } else {
+              setSyncError(null);
+            }
           }
         } catch {
           // ignore malformed ws message
@@ -434,9 +656,11 @@ export function useProjectSync() {
     return () => {
       if (reconnectTimer) window.clearTimeout(reconnectTimer);
       if (aiDiffTimerRef.current) window.clearTimeout(aiDiffTimerRef.current);
+      if (exportClearTimerRef.current) window.clearTimeout(exportClearTimerRef.current);
+      stopExportPolling();
       ws?.close();
     };
-  }, [showToast, scheduleAiDiffDismiss]);
+  }, [showToast, scheduleAiDiffDismiss, applyExportJobUpdate, stopExportPolling]);
 
   return {
     project,
@@ -449,6 +673,8 @@ export function useProjectSync() {
     changedClipIds,
     aiDiff,
     toast,
+    syncError,
+    exportJob,
     exportProgress,
     lastExportPath,
     canUndo: historyRef.current.length > 0,
@@ -460,8 +686,10 @@ export function useProjectSync() {
     dismissAiDiff,
     pauseAiDiffDismiss,
     resumeAiDiffDismiss: scheduleAiDiffDismiss,
+    dismissSyncError,
     openProjectFile,
     exportMp4,
+    cancelExport,
     exportCapCut,
     sendToJsonSound,
     revealInExplorer,

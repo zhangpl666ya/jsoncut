@@ -1,0 +1,804 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1920, height=1080, initial-scale=1.0" />
+<title>JsonCut × JsonSound Commercial Stage</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px;
+    height: 1080px;
+    overflow: hidden;
+    background: #05070C;
+    color: #F8FAFC;
+    font-family: 'Noto Sans SC', 'Microsoft YaHei UI', 'Segoe UI', -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+    user-select: none;
+  }
+  .mono {
+    font-family: 'Cascadia Code', 'Cascadia Mono', 'Consolas', monospace;
+    font-variant-numeric: tabular-nums;
+  }
+  #bg-canvas {
+    position: fixed;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    z-index: 1;
+  }
+  #stage {
+    position: fixed;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    z-index: 2;
+    perspective: 1800px;
+    transform-style: preserve-3d;
+  }
+  #fx-canvas {
+    position: fixed;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    z-index: 3;
+    pointer-events: none;
+  }
+  #hud-bar {
+    position: fixed;
+    top: 32px;
+    left: 56px;
+    right: 56px;
+    height: 36px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    z-index: 10;
+    pointer-events: none;
+    opacity: 0;
+  }
+  .hud-pill {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 6px 14px;
+    border-radius: 999px;
+    background: rgba(15, 23, 42, 0.55);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    backdrop-filter: blur(12px);
+    font-size: 13px;
+    letter-spacing: 0.08em;
+    color: #94A3B8;
+  }
+  .hud-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #3B82F6;
+    box-shadow: 0 0 10px #3B82F6;
+  }
+  .hud-dot.red {
+    background: #EF4444;
+    box-shadow: 0 0 10px #EF4444;
+  }
+
+  /* Reusable Obsidian Glass Surface */
+  .glass {
+    background: linear-gradient(155deg, rgba(19, 27, 46, 0.82) 0%, rgba(10, 14, 24, 0.90) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    box-shadow:
+      0 32px 90px rgba(0, 0, 0, 0.72),
+      0 0 0 1px rgba(255, 255, 255, 0.04) inset,
+      0 1px 0 rgba(255, 255, 255, 0.18) inset;
+    backdrop-filter: blur(20px);
+    border-radius: 22px;
+  }
+  .glass-light {
+    background: linear-gradient(155deg, rgba(30, 41, 66, 0.62) 0%, rgba(15, 21, 36, 0.78) 100%);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    box-shadow: 0 16px 48px rgba(0, 0, 0, 0.45), 0 1px 0 rgba(255,255,255,0.14) inset;
+    border-radius: 16px;
+  }
+  .scene {
+    position: absolute;
+    inset: 0;
+    width: 1920px;
+    height: 1080px;
+    display: none;
+    overflow: hidden;
+  }
+  .scene.active {
+    display: block;
+  }
+
+  /* Typography */
+  .kicker {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 7px 18px;
+    border-radius: 999px;
+    background: rgba(37, 99, 235, 0.14);
+    border: 1px solid rgba(59, 130, 246, 0.35);
+    color: #93C5FD;
+    font-size: 14px;
+    font-weight: 600;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+  }
+  .kicker.red {
+    background: rgba(239, 68, 68, 0.14);
+    border-color: rgba(248, 113, 113, 0.35);
+    color: #FCA5A5;
+  }
+  .kicker.emerald {
+    background: rgba(16, 185, 129, 0.14);
+    border-color: rgba(52, 211, 153, 0.35);
+    color: #6EE7B7;
+  }
+  .hero-title {
+    font-weight: 900;
+    letter-spacing: -0.025em;
+    line-height: 1.12;
+    background: linear-gradient(180deg, #FFFFFF 0%, #CBD5E1 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .accent-blue {
+    background: linear-gradient(135deg, #60A5FA 0%, #3B82F6 50%, #22D3EE 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .accent-red {
+    background: linear-gradient(135deg, #FB7185 0%, #EF4444 60%, #F97316 100%);
+    -webkit-background-clip: text;
+    -webkit-text-fill-color: transparent;
+  }
+  .sub-copy {
+    color: #94A3B8;
+    font-size: 24px;
+    font-weight: 500;
+    letter-spacing: 0.02em;
+  }
+
+  /* Mac Window Chrome */
+  .win-bar {
+    height: 44px;
+    padding: 0 20px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.07);
+    background: rgba(255, 255, 255, 0.025);
+    border-radius: 22px 22px 0 0;
+  }
+  .win-dots { display: flex; gap: 8px; }
+  .win-dots span {
+    width: 11px; height: 11px; border-radius: 50%;
+    background: rgba(255, 255, 255, 0.16);
+  }
+  .win-dots span:nth-child(1) { background: #EF4444; opacity: 0.85; }
+  .win-dots span:nth-child(2) { background: #F59E0B; opacity: 0.85; }
+  .win-dots span:nth-child(3) { background: #10B981; opacity: 0.85; }
+  .win-title {
+    font-size: 13px;
+    color: #94A3B8;
+    letter-spacing: 0.04em;
+    font-weight: 600;
+  }
+
+  /* Syntax colors */
+  .tk-key { color: #7DD3FC; }
+  .tk-str { color: #6EE7B7; }
+  .tk-num { color: #FBBF24; }
+  .tk-bool { color: #F472B6; }
+  .tk-punc { color: #64748B; }
+  .tk-dim { color: #475569; }
+
+  /* Scene specific layout helpers */
+  .center-abs {
+    position: absolute;
+    left: 50%;
+    top: 50%;
+    transform: translate(-50%, -50%);
+  }
+  .section-head {
+    position: absolute;
+    top: 86px;
+    left: 72px;
+    right: 72px;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    z-index: 5;
+  }
+  .section-head h2 {
+    font-size: 46px;
+    font-weight: 800;
+    letter-spacing: -0.02em;
+    margin-top: 10px;
+  }
+  .section-head .desc {
+    font-size: 19px;
+    color: #94A3B8;
+    max-width: 620px;
+    text-align: right;
+    line-height: 1.55;
+  }
+
+  /* Code lines */
+  .code-line {
+    display: flex;
+    align-items: center;
+    padding: 4px 16px;
+    border-radius: 8px;
+    font-size: 18px;
+    line-height: 1.65;
+    white-space: pre;
+    border-left: 3px solid transparent;
+  }
+  .code-line.hl-blue {
+    background: rgba(59, 130, 246, 0.16);
+    border-left-color: #3B82F6;
+    box-shadow: 0 0 24px rgba(59, 130, 246, 0.15);
+  }
+  .code-line.hl-green {
+    background: rgba(16, 185, 129, 0.16);
+    border-left-color: #10B981;
+  }
+  .code-ln {
+    width: 34px;
+    color: #475569;
+    font-size: 14px;
+    flex-shrink: 0;
+    text-align: right;
+    margin-right: 16px;
+  }
+
+  /* Vignette */
+  #vignette {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 20;
+    background: radial-gradient(ellipse at 50% 48%, rgba(5,7,12,0) 56%, rgba(3,5,9,0.72) 100%);
+  }
+</style>
+</head>
+<body>
+<canvas id="bg-canvas" width="1920" height="1080"></canvas>
+
+<div id="hud-bar">
+  <div class="hud-pill mono">
+    <span class="hud-dot" id="hud-dot-l"></span>
+    <span id="hud-scene-label">01 / PROLOGUE</span>
+  </div>
+  <div class="hud-pill mono">
+    <span id="hud-bar-label">BAR 01.1</span>
+    <span style="color:#475569;">|</span>
+    <span>128 BPM</span>
+    <span style="color:#475569;">|</span>
+    <span style="color:#60A5FA;">JSON-NATIVE</span>
+  </div>
+</div>
+
+<div id="stage">
+  <!-- SCENE 1: PROLOGUE HOOK -->
+  <div class="scene" id="scene-1">
+    <div id="s1-chaos" style="position:absolute;inset:0;"></div>
+    <div id="s1-hero" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;">
+      <div id="s1-brace-wrap" style="position:relative;display:flex;align-items:center;justify-content:center;gap:48px;">
+        <svg id="s1-brace-l" width="110" height="260" viewBox="0 0 110 260" fill="none">
+          <path d="M92 20 C58 20 44 36 44 68 L44 96 C44 118 32 128 14 130 C32 132 44 142 44 164 L44 192 C44 224 58 240 92 240"
+            stroke="url(#gBraceL)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs>
+            <linearGradient id="gBraceL" x1="14" y1="20" x2="92" y2="240" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#E2E8F0"/>
+              <stop offset="50%" stop-color="#60A5FA"/>
+              <stop offset="100%" stop-color="#94A3B8"/>
+            </linearGradient>
+          </defs>
+        </svg>
+        <div style="text-align:center;min-width:960px;">
+          <div id="s1-kicker" class="kicker mono" style="margin-bottom:26px;">
+            <span style="width:8px;height:8px;border-radius:50%;background:#3B82F6;box-shadow:0 0 12px #3B82F6;"></span>
+            AI-NATIVE AUDIOVISUAL ARCHITECTURE
+          </div>
+          <h1 id="s1-title" class="hero-title" style="font-size:84px;margin-bottom:22px;">
+            当剪辑与配乐<br/>不再靠<span class="accent-blue">盲目拖拽</span>
+          </h1>
+          <div id="s1-sub" class="sub-copy mono" style="font-size:21px;letter-spacing:0.06em;">
+            DECLARATIVE VIDEO &nbsp;·&nbsp; BEAT-AWARE AUDIO &nbsp;·&nbsp; ZERO FRICTION
+          </div>
+        </div>
+        <svg id="s1-brace-r" width="110" height="260" viewBox="0 0 110 260" fill="none">
+          <path d="M18 20 C52 20 66 36 66 68 L66 96 C66 118 78 128 96 130 C78 132 66 142 66 164 L66 192 C66 224 52 240 18 240"
+            stroke="url(#gBraceR)" stroke-width="14" stroke-linecap="round" stroke-linejoin="round"/>
+          <defs>
+            <linearGradient id="gBraceR" x1="96" y1="20" x2="18" y2="240" gradientUnits="userSpaceOnUse">
+              <stop offset="0%" stop-color="#E2E8F0"/>
+              <stop offset="50%" stop-color="#F87171"/>
+              <stop offset="100%" stop-color="#94A3B8"/>
+            </linearGradient>
+          </defs>
+        </svg>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCENE 2: DUAL BRAND REVEAL -->
+  <div class="scene" id="scene-2">
+    <div id="s2-top" style="position:absolute;top:108px;left:0;right:0;text-align:center;">
+      <div class="kicker mono" style="margin-bottom:18px;">INTRODUCING THE JSON TWINS</div>
+      <h1 class="hero-title" style="font-size:66px;">
+        让 AI <span class="accent-blue">看得懂剪辑</span>，更<span class="accent-red">听得懂节奏</span>
+      </h1>
+    </div>
+
+    <!-- Connecting Energy Bridge SVG -->
+    <svg id="s2-bridge" width="1920" height="1080" viewBox="0 0 1920 1080" style="position:absolute;inset:0;pointer-events:none;">
+      <defs>
+        <linearGradient id="bridgeGrad" x1="680" y1="600" x2="1240" y2="600" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stop-color="#3B82F6"/>
+          <stop offset="50%" stop-color="#A855F7"/>
+          <stop offset="100%" stop-color="#EF4444"/>
+        </linearGradient>
+        <filter id="glowLine">
+          <feGaussianBlur stdDeviation="6" result="b"/>
+          <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+        </filter>
+      </defs>
+      <path id="s2-bridge-path" d="M 850 610 C 920 560, 1000 660, 1070 610" stroke="url(#bridgeGrad)" stroke-width="4" fill="none" filter="url(#glowLine)" stroke-dasharray="10 8"/>
+      <circle id="s2-pulse-1" cx="960" cy="610" r="7" fill="#60A5FA" filter="url(#glowLine)"/>
+      <circle id="s2-pulse-2" cx="960" cy="610" r="6" fill="#FB7185" filter="url(#glowLine)"/>
+    </svg>
+
+    <!-- Left Card: JsonCut -->
+    <div id="s2-card-cut" class="glass" style="position:absolute;left:170px;top:350px;width:690px;height:520px;padding:46px;display:flex;flex-direction:column;justify-content:space-between;">
+      <div style="display:flex;align-items:center;gap:28px;">
+        <div id="s2-icon-cut" style="width:126px;height:126px;flex-shrink:0;"></div>
+        <div>
+          <div class="mono" style="font-size:14px;color:#60A5FA;letter-spacing:0.14em;margin-bottom:6px;">VIDEO ENGINE</div>
+          <div style="font-size:54px;font-weight:900;letter-spacing:-0.03em;color:#FFFFFF;">JsonCut</div>
+          <div style="font-size:20px;color:#94A3B8;margin-top:4px;">声明式 JSON 驱动视频剪辑器</div>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+        <div class="glass-light" style="padding:18px 20px;">
+          <div class="mono" style="font-size:26px;font-weight:800;color:#60A5FA;">100ms</div>
+          <div style="font-size:15px;color:#CBD5E1;margin-top:4px;">改完 JSON 即刻热更新预览</div>
+        </div>
+        <div class="glass-light" style="padding:18px 20px;">
+          <div class="mono" style="font-size:26px;font-weight:800;color:#F87171;">Pin 批注</div>
+          <div style="font-size:15px;color:#CBD5E1;margin-top:4px;">画布直点留意见 · AI 闭环修正</div>
+        </div>
+      </div>
+      <div class="mono" style="display:flex;align-items:center;justify-content:space-between;font-size:15px;color:#64748B;border-top:1px solid rgba(255,255,255,0.08);padding-top:18px;">
+        <span>project.json v1.0</span>
+        <span style="color:#6EE7B7;">● MP4 / CapCut 草稿导出</span>
+      </div>
+    </div>
+
+    <!-- Right Card: JsonSound -->
+    <div id="s2-card-sound" class="glass" style="position:absolute;right:170px;top:350px;width:690px;height:520px;padding:46px;display:flex;flex-direction:column;justify-content:space-between;">
+      <div style="display:flex;align-items:center;gap:28px;">
+        <div id="s2-icon-sound" style="width:126px;height:126px;flex-shrink:0;"></div>
+        <div>
+          <div class="mono" style="font-size:14px;color:#FB7185;letter-spacing:0.14em;margin-bottom:6px;">AUDIO ENGINE</div>
+          <div style="font-size:54px;font-weight:900;letter-spacing:-0.03em;color:#FFFFFF;">JsonSound</div>
+          <div style="font-size:20px;color:#94A3B8;margin-top:4px;">AI 听音拆层 &amp; 分层 JSON 编曲</div>
+        </div>
+      </div>
+      <div style="display:grid;grid-template-columns:1fr 1fr;gap:14px;">
+        <div class="glass-light" style="padding:18px 20px;">
+          <div class="mono" style="font-size:26px;font-weight:800;color:#FB7185;">拆层认拍</div>
+          <div style="font-size:15px;color:#CBD5E1;margin-top:4px;">精准识别鼓点 · 重点 · 乐器编曲表</div>
+        </div>
+        <div class="glass-light" style="padding:18px 20px;">
+          <div class="mono" style="font-size:26px;font-weight:800;color:#34D399;">-14 LUFS</div>
+          <div style="font-size:15px;color:#CBD5E1;margin-top:4px;">真乐器采样 · 5 步母带级出声</div>
+        </div>
+      </div>
+      <div class="mono" style="display:flex;align-items:center;justify-content:space-between;font-size:15px;color:#64748B;border-top:1px solid rgba(255,255,255,0.08);padding-top:18px;">
+        <span>编曲.json + 成品.谱.json</span>
+        <span style="color:#60A5FA;">● 一行 sheetSrc 贯通剪辑</span>
+      </div>
+    </div>
+
+    <!-- Center Sync Badge -->
+    <div id="s2-center-badge" class="glass-light mono" style="position:absolute;left:50%;top:610px;transform:translate(-50%,-50%);padding:12px 22px;border-radius:999px;font-size:15px;font-weight:700;color:#E2E8F0;border-color:rgba(96,165,250,0.45);box-shadow:0 0 36px rgba(59,130,246,0.35);">
+      JSON ⇄ SYNC
+    </div>
+  </div>
+
+  <!-- SCENE 3: JSONCUT 100MS HOT RELOAD -->
+  <div class="scene" id="scene-3">
+    <div class="section-head" id="s3-head">
+      <div>
+        <div class="kicker mono">01 / JSONCUT · LIVE HOT RELOAD</div>
+        <h2 class="hero-title">修改代码，<span class="accent-blue">100ms</span> 热更新预览</h2>
+      </div>
+      <div class="desc">AI 直接读写本地 <span class="mono" style="color:#7DD3FC;">project.json</span>，浏览器与桌面端毫秒级同步渲染并自动高亮变更片段</div>
+    </div>
+
+    <div id="s3-rig" style="position:absolute;top:248px;left:72px;right:72px;height:756px;display:flex;gap:34px;transform-style:preserve-3d;">
+      <!-- Left: JSON Editor -->
+      <div id="s3-editor" class="glass" style="width:740px;height:100%;display:flex;flex-direction:column;">
+        <div class="win-bar">
+          <div class="win-dots"><span></span><span></span><span></span></div>
+          <div class="win-title mono">project.json — AI Agent Editing</div>
+          <div id="s3-save-pill" class="mono" style="font-size:12px;padding:4px 10px;border-radius:6px;background:rgba(16,185,129,0.16);color:#6EE7B7;border:1px solid rgba(52,211,153,0.3);">SAVED · 84ms</div>
+        </div>
+        <div id="s3-code-body" class="mono" style="padding:22px 14px;flex:1;overflow:hidden;display:flex;flex-direction:column;gap:2px;"></div>
+      </div>
+
+      <!-- Right: JsonCut Live Preview + Timeline -->
+      <div id="s3-app" class="glass" style="flex:1;height:100%;display:flex;flex-direction:column;position:relative;">
+        <div class="win-bar">
+          <div class="win-dots"><span></span><span></span><span></span></div>
+          <div class="win-title mono">JsonCut Studio — 1920×1080 · 60 FPS</div>
+          <div style="display:flex;align-items:center;gap:10px;">
+            <span id="s3-latency-badge" class="mono" style="font-size:12px;padding:4px 10px;border-radius:6px;background:rgba(59,130,246,0.2);color:#93C5FD;border:1px solid rgba(59,130,246,0.4);">⚡ HOT RELOAD 84ms</span>
+          </div>
+        </div>
+        <!-- Live Video Preview Box -->
+        <div style="padding:22px 26px 14px;flex:1;display:flex;flex-direction:column;gap:16px;">
+          <div id="s3-preview-frame" style="position:relative;flex:1;border-radius:14px;overflow:hidden;border:1px solid rgba(255,255,255,0.12);background:#070B14;">
+            <canvas id="s3-preview-canvas" width="940" height="400" style="width:100%;height:100%;display:block;"></canvas>
+            <!-- Dynamic Subtitle Preview inside JsonCut -->
+            <div id="s3-preview-sub" style="position:absolute;left:50%;bottom:38px;transform:translateX(-50%);padding:12px 28px;border-radius:12px;background:rgba(15,23,42,0.88);border:1px solid rgba(96,165,250,0.45);font-size:28px;font-weight:800;color:#F8FAFC;box-shadow:0 12px 36px rgba(0,0,0,0.6);white-space:nowrap;opacity:0;">
+              保存即渲染，所见即所得
+            </div>
+            <!-- Filter Pill Overlay -->
+            <div id="s3-filter-pill" class="mono" style="position:absolute;top:16px;right:16px;padding:6px 12px;border-radius:8px;background:rgba(15,23,42,0.78);border:1px solid rgba(251,191,36,0.45);color:#FDE68A;font-size:13px;opacity:0;">
+              FFmpeg Proxy: eq=contrast=1.18:sat=1.25
+            </div>
+          </div>
+
+          <!-- Multi-track Timeline -->
+          <div style="height:196px;border-radius:14px;background:rgba(5,8,15,0.86);border:1px solid rgba(255,255,255,0.08);padding:14px 16px;position:relative;overflow:hidden;">
+            <div class="mono" style="display:flex;justify-content:space-between;font-size:12px;color:#64748B;margin-bottom:10px;">
+              <span>00:00.0</span><span>00:03.7</span><span>00:07.5</span><span>00:11.2</span><span>00:15.0</span>
+            </div>
+            <!-- Video Track -->
+            <div style="display:flex;align-items:center;height:40px;margin-bottom:8px;gap:8px;">
+              <div class="mono" style="width:66px;font-size:12px;color:#60A5FA;font-weight:700;">VIDEO</div>
+              <div style="flex:1;height:100%;position:relative;">
+                <div id="s3-clip-v1" style="position:absolute;left:0%;width:32%;height:100%;border-radius:8px;background:linear-gradient(90deg,#1E3A8A,#2563EB);border:1px solid rgba(147,197,253,0.4);padding:8px 12px;font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:space-between;">
+                  <span>clip_hero</span><span class="mono" style="font-size:11px;opacity:0.8;">3.75s</span>
+                </div>
+                <div id="s3-clip-v2" style="position:absolute;left:33%;width:44%;height:100%;border-radius:8px;background:linear-gradient(90deg,#1D4ED8,#3B82F6);border:2px solid rgba(147,197,253,0.5);padding:8px 12px;font-size:13px;font-weight:600;display:flex;align-items:center;justify-content:space-between;">
+                  <span>clip_showcase</span><span id="s3-clip-v2-tag" class="mono" style="font-size:11px;padding:2px 6px;border-radius:4px;background:rgba(0,0,0,0.35);">1.0x</span>
+                </div>
+                <div style="position:absolute;left:78%;width:22%;height:100%;border-radius:8px;background:rgba(30,58,138,0.65);border:1px solid rgba(147,197,253,0.25);padding:8px 12px;font-size:13px;color:#93C5FD;">clip_end</div>
+              </div>
+            </div>
+            <!-- Text Track -->
+            <div style="display:flex;align-items:center;height:36px;margin-bottom:8px;gap:8px;">
+              <div class="mono" style="width:66px;font-size:12px;color:#34D399;font-weight:700;">TEXT</div>
+              <div style="flex:1;height:100%;position:relative;">
+                <div id="s3-clip-t1" style="position:absolute;left:35%;width:38%;height:100%;border-radius:8px;background:linear-gradient(90deg,#065F46,#10B981);border:2px solid #6EE7B7;padding:6px 12px;font-size:13px;font-weight:700;display:flex;align-items:center;opacity:0;transform:scale(0.85);">
+                  T · 保存即渲染，所见即所得
+                </div>
+              </div>
+            </div>
+            <!-- Audio Track -->
+            <div style="display:flex;align-items:center;height:36px;gap:8px;">
+              <div class="mono" style="width:66px;font-size:12px;color:#F87171;font-weight:700;">AUDIO</div>
+              <div style="flex:1;height:100%;border-radius:8px;background:rgba(239,68,68,0.14);border:1px solid rgba(248,113,113,0.32);position:relative;overflow:hidden;">
+                <canvas id="s3-tl-wave" width="840" height="36" style="width:100%;height:100%;"></canvas>
+              </div>
+            </div>
+            <!-- Playhead -->
+            <div id="s3-playhead" style="position:absolute;top:26px;bottom:8px;left:220px;width:2px;background:#EF4444;box-shadow:0 0 12px #EF4444;">
+              <div style="position:absolute;top:-5px;left:-5px;width:12px;height:12px;border-radius:3px;background:#EF4444;"></div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+    <!-- Flying energy beam SVG -->
+    <svg id="s3-beam-svg" width="1920" height="1080" style="position:absolute;inset:0;pointer-events:none;z-index:8;">
+      <defs>
+        <filter id="beamGlow"><feGaussianBlur stdDeviation="5" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter>
+      </defs>
+      <path id="s3-beam-path" d="M 800 540 C 860 540, 880 540, 960 540" stroke="#38BDF8" stroke-width="5" fill="none" filter="url(#beamGlow)" opacity="0"/>
+      <circle id="s3-beam-orb" cx="800" cy="540" r="10" fill="#7DD3FC" filter="url(#beamGlow)" opacity="0"/>
+    </svg>
+  </div>
+
+  <!-- SCENE 4: CANVAS PIN ANNOTATIONS & AI DIFF -->
+  <div class="scene" id="scene-4">
+    <div class="section-head" id="s4-head">
+      <div>
+        <div class="kicker red mono">01 / JSONCUT · HUMAN-AI COLLABORATION</div>
+        <h2 class="hero-title">画布直点<span class="accent-red">锚点批注</span>，AI 自动精修</h2>
+      </div>
+      <div class="desc">不用写坐标提示词——在画面上直接点选位置留一句话，AI 读取 <span class="mono" style="color:#FCA5A5;">annotations</span> 自动修复并弹出回滚摘要</div>
+    </div>
+
+    <div id="s4-wrap" style="position:absolute;top:248px;left:72px;right:72px;height:756px;display:flex;gap:34px;">
+      <!-- Main Preview Canvas Focus -->
+      <div class="glass" style="flex:1.45;height:100%;display:flex;flex-direction:column;position:relative;overflow:hidden;">
+        <div class="win-bar">
+          <div class="win-dots"><span></span><span></span><span></span></div>
+          <div class="win-title mono">Preview Canvas · Pin Annotation Mode</div>
+          <div id="s4-pin-status" class="mono" style="font-size:12px;padding:4px 12px;border-radius:999px;background:rgba(239,68,68,0.18);color:#FCA5A5;border:1px solid rgba(239,68,68,0.4);">● PIN MODE ACTIVE</div>
+        </div>
+        <div style="flex:1;position:relative;background:radial-gradient(circle at 35% 40%, #172544 0%, #090D18 75%);overflow:hidden;">
+          <!-- Subtle coordinate crosshair -->
+          <div style="position:absolute;left:50%;top:0;bottom:0;width:1px;background:rgba(255,255,255,0.06);"></div>
+          <div style="position:absolute;top:50%;left:0;right:0;height:1px;background:rgba(255,255,255,0.06);"></div>
+          <div class="mono" style="position:absolute;left:calc(50% + 10px);top:calc(50% + 6px);font-size:12px;color:#475569;">(0, 0)</div>
+
+          <!-- Sample Video Content Graphic -->
+          <div style="position:absolute;left:74px;top:110px;width:440px;height:440px;border-radius:26px;background:linear-gradient(135deg,rgba(37,99,235,0.28),rgba(14,165,233,0.08));border:1px solid rgba(96,165,250,0.3);display:flex;flex-direction:column;justify-content:center;padding:40px;">
+            <div class="mono" style="font-size:14px;color:#60A5FA;letter-spacing:0.15em;">KEYFRAME 04.2s</div>
+            <div style="font-size:44px;font-weight:900;margin-top:12px;line-height:1.15;">精准空间<br/>坐标锚定</div>
+            <div style="margin-top:26px;height:6px;width:180px;border-radius:99px;background:linear-gradient(90deg,#3B82F6,#22D3EE);"></div>
+          </div>
+
+          <!-- Target Title Card that gets moved inward by 40px -->
+          <div id="s4-target-card" style="position:absolute;top:128px;right:24px;width:390px;padding:24px 28px;border-radius:16px;background:rgba(15,23,42,0.88);border:2px solid rgba(248,113,113,0.55);box-shadow:0 20px 50px rgba(0,0,0,0.55);">
+            <div class="mono" style="font-size:12px;color:#94A3B8;margin-bottom:6px;">CLIP: txt_headline</div>
+            <div id="s4-target-text" style="font-size:32px;font-weight:800;color:#FFFFFF;">新一代剪辑工作流</div>
+            <div id="s4-coord-tag" class="mono" style="font-size:13px;color:#FBBF24;margin-top:10px;">x: 340, y: -140</div>
+          </div>
+
+          <!-- Measurement guide line (appears when AI shifts it 40px) -->
+          <div id="s4-ruler" style="position:absolute;top:216px;right:24px;width:72px;height:2px;background:#34D399;opacity:0;">
+            <div class="mono" style="position:absolute;top:8px;left:8px;font-size:13px;font-weight:700;color:#6EE7B7;white-space:nowrap;">← 40px</div>
+          </div>
+
+          <!-- Dropped Pin Marker -->
+          <div id="s4-pin" style="position:absolute;top:140px;right:76px;transform:scale(0);transform-origin:center;">
+            <div id="s4-pin-ring" style="position:absolute;left:-24px;top:-24px;width:48px;height:48px;border-radius:50%;border:2px solid #EF4444;opacity:0.8;"></div>
+            <div id="s4-pin-dot" style="position:absolute;left:-16px;top:-16px;width:32px;height:32px;border-radius:50%;background:#EF4444;border:3px solid #FFF;display:flex;align-items:center;justify-content:center;font-weight:900;font-size:14px;box-shadow:0 0 24px #EF4444;">1</div>
+          </div>
+
+          <!-- Pin Comment Bubble -->
+          <div id="s4-bubble" class="glass-light" style="position:absolute;top:292px;right:68px;width:420px;padding:20px 24px;border-color:rgba(248,113,113,0.45);opacity:0;transform:translateY(16px);">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:8px;">
+              <span class="mono" style="font-size:12px;color:#FCA5A5;font-weight:700;">PIN #1 · (180, -140)</span>
+              <span id="s4-bubble-state" class="mono" style="font-size:11px;padding:3px 8px;border-radius:99px;background:rgba(239,68,68,0.2);color:#FCA5A5;">PENDING</span>
+            </div>
+            <div style="font-size:19px;font-weight:600;color:#F8FAFC;line-height:1.45;">“右上角这个主标题太靠边了，往里收 40px，字号再放大一点”</div>
+          </div>
+
+          <!-- AI Scanline Sweep -->
+          <div id="s4-scanline" style="position:absolute;top:0;bottom:0;left:-120px;width:120px;background:linear-gradient(90deg,transparent,rgba(59,130,246,0.35),rgba(34,211,238,0.7),transparent);opacity:0;pointer-events:none;"></div>
+
+          <!-- Animated Vector Cursor -->
+          <svg id="s4-cursor" width="38" height="38" viewBox="0 0 38 38" style="position:absolute;left:520px;top:460px;z-index:9;filter:drop-shadow(0 8px 14px rgba(0,0,0,0.7));">
+            <path d="M6 4 L31 18 L19 21 L14 33 Z" fill="#FFFFFF" stroke="#0F172A" stroke-width="2.5" stroke-linejoin="round"/>
+          </svg>
+
+          <!-- AI Diff Summary Toast (Bottom Left) -->
+          <div id="s4-diff-toast" class="glass" style="position:absolute;left:36px;bottom:32px;width:540px;padding:20px 24px;border-color:rgba(52,211,153,0.45);opacity:0;transform:translateY(30px);">
+            <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:12px;">
+              <div style="display:flex;align-items:center;gap:10px;">
+                <span style="color:#34D399;font-size:18px;">✦</span>
+                <span style="font-size:16px;font-weight:700;">AI 已自动解决 1 条批注</span>
+              </div>
+              <div style="display:flex;gap:8px;">
+                <span class="mono" style="font-size:12px;padding:5px 12px;border-radius:8px;background:rgba(255,255,255,0.08);color:#CBD5E1;">↩ 一键回滚</span>
+                <span class="mono" style="font-size:12px;padding:5px 12px;border-radius:8px;background:#10B981;color:#052E16;font-weight:800;">✓ 验收通过</span>
+              </div>
+            </div>
+            <div class="mono" style="font-size:14px;display:flex;flex-direction:column;gap:4px;">
+              <div style="color:#F87171;background:rgba(239,68,68,0.1);padding:3px 10px;border-radius:6px;">- "x": 340, "fontSize": 32, "resolved": false</div>
+              <div style="color:#6EE7B7;background:rgba(16,185,129,0.12);padding:3px 10px;border-radius:6px;">+ "x": 300, "fontSize": 36, "resolved": true</div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Right: Live Annotations JSON Panel -->
+      <div class="glass" style="flex:0.82;height:100%;display:flex;flex-direction:column;">
+        <div class="win-bar">
+          <div class="win-dots"><span></span><span></span><span></span></div>
+          <div class="win-title mono">annotations[] · Live Protocol</div>
+        </div>
+        <div id="s4-json-panel" class="mono" style="padding:26px 22px;font-size:17px;line-height:1.75;flex:1;"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCENE 5: JSONSOUND AI LISTENING & STEM SEPARATION -->
+  <div class="scene" id="scene-5">
+    <div class="section-head" id="s5-head">
+      <div>
+        <div class="kicker red mono">02 / JSONSOUND · AI AUDIO PERCEPTION</div>
+        <h2 class="hero-title">多轨拆层认拍，给 AI 装上<span class="accent-red">“顺风耳”</span></h2>
+      </div>
+      <div class="desc">自动拆解鼓组、贝斯与真乐器，标出小节线、重音点与重点曲线，<br/>输出轻量 <span class="mono" style="color:#FCA5A5;">.谱.json</span> 供剪辑直接调用</div>
+    </div>
+
+    <!-- Top Master Waveform + Beat Grid -->
+    <div id="s5-master-box" class="glass" style="position:absolute;top:244px;left:72px;right:72px;height:212px;padding:18px 26px;display:flex;flex-direction:column;justify-content:space-between;">
+      <div style="display:flex;align-items:center;justify-content:space-between;">
+        <div style="display:flex;align-items:center;gap:14px;">
+          <span class="mono" style="font-size:14px;font-weight:700;color:#F8FAFC;">MASTER SPECTRUM</span>
+          <span class="mono" style="font-size:12px;padding:4px 10px;border-radius:6px;background:rgba(34,211,238,0.14);color:#67E8F9;border:1px solid rgba(34,211,238,0.3);">青线 · 小节第1拍</span>
+          <span class="mono" style="font-size:12px;padding:4px 10px;border-radius:6px;background:rgba(251,191,36,0.14);color:#FDE68A;border:1px solid rgba(251,191,36,0.3);">▼ 抢耳朵重点</span>
+        </div>
+        <div id="s5-bpm-tag" class="mono" style="font-size:15px;color:#93C5FD;font-weight:700;">128.0 BPM · 4/4 · 置信度 99.4%</div>
+      </div>
+      <canvas id="s5-master-canvas" width="1724" height="136" style="width:100%;height:136px;"></canvas>
+    </div>
+
+    <!-- Bottom Left: 4 Separated Glass Stem Cards -->
+    <div id="s5-stems-col" style="position:absolute;top:482px;left:72px;width:1210px;height:520px;display:flex;flex-direction:column;gap:16px;">
+      <div id="s5-stem-0" class="glass-light" style="flex:1;padding:14px 22px;display:flex;align-items:center;gap:20px;">
+        <div style="width:170px;">
+          <div class="mono" style="font-size:12px;color:#FB7185;letter-spacing:0.12em;">STEM 01</div>
+          <div style="font-size:21px;font-weight:800;margin-top:2px;">鼓组 · Drums</div>
+        </div>
+        <canvas id="s5-wave-0" width="840" height="72" style="flex:1;height:72px;"></canvas>
+        <div id="s5-meter-0" class="mono" style="width:110px;text-align:right;font-size:14px;color:#FDA4AF;font-weight:700;">KICK + CLAP</div>
+      </div>
+      <div id="s5-stem-1" class="glass-light" style="flex:1;padding:14px 22px;display:flex;align-items:center;gap:20px;">
+        <div style="width:170px;">
+          <div class="mono" style="font-size:12px;color:#FBBF24;letter-spacing:0.12em;">STEM 02</div>
+          <div style="font-size:21px;font-weight:800;margin-top:2px;">低音 · Bass</div>
+        </div>
+        <canvas id="s5-wave-1" width="840" height="72" style="flex:1;height:72px;"></canvas>
+        <div id="s5-meter-1" class="mono" style="width:110px;text-align:right;font-size:14px;color:#FDE68A;font-weight:700;">SUB + RUBBER</div>
+      </div>
+      <div id="s5-stem-2" class="glass-light" style="flex:1;padding:14px 22px;display:flex;align-items:center;gap:20px;">
+        <div style="width:170px;">
+          <div class="mono" style="font-size:12px;color:#60A5FA;letter-spacing:0.12em;">STEM 03</div>
+          <div style="font-size:21px;font-weight:800;margin-top:2px;">真乐器 · Band</div>
+        </div>
+        <canvas id="s5-wave-2" width="840" height="72" style="flex:1;height:72px;"></canvas>
+        <div id="s5-meter-2" class="mono" style="width:110px;text-align:right;font-size:14px;color:#93C5FD;font-weight:700;">PIANO + STRINGS</div>
+      </div>
+      <div id="s5-stem-3" class="glass-light" style="flex:1;padding:14px 22px;display:flex;align-items:center;gap:20px;">
+        <div style="width:170px;">
+          <div class="mono" style="font-size:12px;color:#22D3EE;letter-spacing:0.12em;">STEM 04</div>
+          <div style="font-size:21px;font-weight:800;margin-top:2px;">点缀 · FX</div>
+        </div>
+        <canvas id="s5-wave-3" width="840" height="72" style="flex:1;height:72px;"></canvas>
+        <div id="s5-meter-3" class="mono" style="width:110px;text-align:right;font-size:14px;color:#67E8F9;font-weight:700;">RISER + HIT</div>
+      </div>
+    </div>
+
+    <!-- Bottom Right: .谱.json Output Card -->
+    <div id="s5-sheet-card" class="glass" style="position:absolute;top:482px;right:72px;width:534px;height:520px;display:flex;flex-direction:column;">
+      <div class="win-bar">
+        <div class="win-dots"><span></span><span></span><span></span></div>
+        <div class="win-title mono">成品.谱.json · AI Sheet</div>
+      </div>
+      <div id="s5-sheet-code" class="mono" style="padding:20px 22px;font-size:15.5px;line-height:1.72;flex:1;"></div>
+      <div style="padding:16px 22px;border-top:1px solid rgba(255,255,255,0.08);display:flex;justify-content:space-between;align-items:center;">
+        <span class="mono" style="font-size:13px;color:#94A3B8;">精度校验：中位偏差</span>
+        <span class="mono" style="font-size:18px;font-weight:800;color:#34D399;">±1.5 ms</span>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCENE 6: JSONSOUND LAYERED ARRANGEMENT MATRIX & BUILD-UP -->
+  <div class="scene" id="scene-6">
+    <div class="section-head" id="s6-head">
+      <div>
+        <div class="kicker emerald mono">03 / JSONSOUND · LAYERED COMPOSER</div>
+        <h2 class="hero-title">像音乐人一样，<span class="accent-blue">分层 JSON 编曲</span></h2>
+      </div>
+      <div class="desc">从单轨循环到母带成品 5 步透明可控，真乐器采样与双层低音加持，<br/>支持单听、开关轨道与留言实时重渲</div>
+    </div>
+
+    <!-- 5-Step Pipeline Bar -->
+    <div id="s6-steps" style="position:absolute;top:244px;left:72px;right:72px;height:76px;display:grid;grid-template-columns:repeat(5,1fr);gap:18px;"></div>
+
+    <!-- Arrangement Matrix -->
+    <div id="s6-matrix-card" class="glass" style="position:absolute;top:344px;left:72px;right:72px;height:648px;padding:24px 30px;display:flex;flex-direction:column;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:18px;">
+        <div class="mono" style="font-size:15px;color:#CBD5E1;font-weight:700;">ARRANGEMENT MATRIX · 编曲.json (10 LAYERS × 8 SECTIONS)</div>
+        <div style="display:flex;align-items:center;gap:18px;">
+          <span class="mono" style="font-size:14px;color:#94A3B8;">LOUDNESS TARGET</span>
+          <span id="s6-lufs" class="mono" style="font-size:24px;font-weight:900;color:#34D399;">-14.0 LUFS</span>
+        </div>
+      </div>
+      <div id="s6-grid" style="flex:1;display:flex;flex-direction:column;gap:8px;position:relative;"></div>
+    </div>
+
+    <!-- Bar 16.4 Breath Pause Overlay -->
+    <div id="s6-breath" style="position:absolute;inset:0;background:rgba(4,6,11,0.92);display:flex;flex-direction:column;align-items:center;justify-content:center;opacity:0;pointer-events:none;z-index:12;">
+      <div id="s6-breath-line" style="width:2px;height:140px;background:linear-gradient(180deg,transparent,#EF4444,transparent);box-shadow:0 0 30px #EF4444;margin-bottom:28px;"></div>
+      <div class="mono" style="font-size:20px;letter-spacing:0.35em;color:#FCA5A5;font-weight:700;">DROP INCOMING · SYNC LOCKED</div>
+    </div>
+  </div>
+
+  <!-- SCENE 7: CLIMAX — SHEETSRC MAGNETIC BEAT SNAP & FULL SYNERGY -->
+  <div class="scene" id="scene-7">
+    <!-- Top Floating 1-Line Bridge Chip -->
+    <div id="s7-top-header" style="position:absolute;top:86px;left:72px;right:72px;display:flex;align-items:center;justify-content:space-between;">
+      <div>
+        <div class="kicker mono">04 / THE SYNERGY · ZERO-BLOAT SYNC</div>
+        <h2 class="hero-title" style="font-size:52px;margin-top:8px;">一行 <span class="accent-blue mono">sheetSrc</span>，全轨<span class="accent-red">帧级磁吸卡点</span></h2>
+      </div>
+      <div id="s7-code-chip" class="glass-light mono" style="padding:18px 26px;font-size:19px;border-color:rgba(59,130,246,0.55);box-shadow:0 0 40px rgba(59,130,246,0.28);">
+        <span class="tk-key">"sheetSrc"</span><span class="tk-punc">: </span><span class="tk-str">"./score/成品.谱.json"</span>
+      </div>
+    </div>
+
+    <!-- Giant Hero Timeline with Blue Beat Ticks & Magnetic Snapping Clips -->
+    <div id="s7-timeline-box" class="glass" style="position:absolute;top:248px;left:72px;right:72px;height:440px;padding:24px 28px;display:flex;flex-direction:column;overflow:hidden;">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:14px;">
+        <div class="mono" style="font-size:14px;color:#93C5FD;font-weight:700;">JSONCUT × JSONSOUND MAGNETIC TIMELINE · 128 BPM</div>
+        <div id="s7-snap-counter" class="mono" style="font-size:15px;padding:5px 14px;border-radius:999px;background:rgba(16,185,129,0.16);color:#6EE7B7;border:1px solid rgba(52,211,153,0.4);">
+          ✦ MAGNETIC BEAT SNAP: LOCKED (±0 FRAME)
+        </div>
+      </div>
+      <div style="flex:1;position:relative;border-radius:14px;background:rgba(5,8,15,0.9);border:1px solid rgba(255,255,255,0.08);overflow:hidden;">
+        <canvas id="s7-tl-canvas" width="1720" height="340" style="width:100%;height:100%;display:block;"></canvas>
+      </div>
+    </div>
+
+    <!-- Bottom 4 Bento Power Cards (Punch in on Bar 19.1–20.4) -->
+    <div id="s7-bento" style="position:absolute;top:724px;left:72px;right:72px;height:268px;display:grid;grid-template-columns:repeat(4,1fr);gap:24px;">
+      <div class="glass s7-bcard" style="padding:28px 30px;display:flex;flex-direction:column;justify-content:space-between;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="mono" style="font-size:13px;color:#60A5FA;letter-spacing:0.14em;font-weight:700;">HOT RELOAD</span>
+          <span style="width:9px;height:9px;border-radius:50%;background:#3B82F6;box-shadow:0 0 12px #3B82F6;"></span>
+        </div>
+        <div class="mono" style="font-size:56px;font-weight:900;color:#FFFFFF;line-height:1;">&lt;100<span style="font-size:24px;color:#60A5FA;margin-left:4px;">ms</span></div>
+        <div style="font-size:16px;color:#94A3B8;line-height:1.45;">改写 JSON 热更新预览，变更片段自动高亮</div>
+      </div>
+      <div class="glass s7-bcard" style="padding:28px 30px;display:flex;flex-direction:column;justify-content:space-between;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="mono" style="font-size:13px;color:#FB7185;letter-spacing:0.14em;font-weight:700;">BEAT SNAP</span>
+          <span style="width:9px;height:9px;border-radius:50%;background:#EF4444;box-shadow:0 0 12px #EF4444;"></span>
+        </div>
+        <div class="mono" style="font-size:56px;font-weight:900;color:#FFFFFF;line-height:1;">0<span style="font-size:24px;color:#FB7185;margin-left:6px;">膨胀</span></div>
+        <div style="font-size:16px;color:#94A3B8;line-height:1.45;">一行外联 .谱.json，动态映射蓝色拍点刻度磁吸</div>
+      </div>
+      <div class="glass s7-bcard" style="padding:28px 30px;display:flex;flex-direction:column;justify-content:space-between;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="mono" style="font-size:13px;color:#34D399;letter-spacing:0.14em;font-weight:700;">VERIFIED SYNC</span>
+          <span style="width:9px;height:9px;border-radius:50%;background:#10B981;box-shadow:0 0 12px #10B981;"></span>
+        </div>
+        <div class="mono" style="font-size:56px;font-weight:900;color:#FFFFFF;line-height:1;">±0<span style="font-size:24px;color:#34D399;margin-left:6px;">帧</span></div>
+        <div style="font-size:16px;color:#94A3B8;line-height:1.45;">内置听音验片硬校验，彻底告别 AI 盲剪跑拍</div>
+      </div>
+      <div class="glass s7-bcard" style="padding:28px 30px;display:flex;flex-direction:column;justify-content:space-between;">
+        <div style="display:flex;align-items:center;justify-content:space-between;">
+          <span class="mono" style="font-size:13px;color:#FBBF24;letter-spacing:0.14em;font-weight:700;">DELIVER ANYWHERE</span>
+          <span style="width:9px;height:9px;border-radius:50%;background:#F59E0B;box-shadow:0 0 12px #F59E0B;"></span>
+        </div>
+        <div class="mono" style="font-size:40px;font-weight:900;color:#FFFFFF;line-height:1.15;">MP4 &amp;<br/>CapCut</div>
+        <div style="font-size:16px;color:#94A3B8;line-height:1.45;">一键导出高清成片或剪映可编辑工程草稿</div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SCENE 8: GRAND OUTRO -->
+  <div class="scene" id="scene-8">
+    <div id="s8-center" style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;">
+      <div id="s8-icons" style="display:flex;align-items:center;gap:48px;margin-bottom:46px;">
+        <div id="s8-icon-cut" style="width:168px;height:168px;"></div>
+        <div style="font-size:42px;font-weight:300;color:#475569;">×</div>
+        <div id="s8-icon-sound" style="width:168px;height:168px;"></div>
+      </div>
+      <div id="s8-brand" style="font-size:84px;font-weight:900;letter-spacing:-0.03em;margin-bottom:18px;">
+        <span style="color:#FFFFFF;">Json</span><span class="accent-blue">Cut</span>
+        <span style="color:#334155;font-weight:300;margin:0 22px;">·</span>
+        <span style="color:#FFFFFF;">Json</span><span class="accent-red">Sound</span>
+      </div>
+      <div id="s8-slogan" style="font-size:30px;font-weight:600;color:#CBD5E1;letter-spacing:0.06em;margin-bottom:44px;">
+        为 AI 时代重构音画工作流
+      </div>
+      <div id="s8-dogfood" class="glass-light mono" style="padding:14px 30px;border-radius:999px;font-size:16px;color:#93C5FD;border-color:rgba(59,130,246,0.35);display:flex;align-items:center;gap:12px;">
+        <span style="color:#3B82F6;font-size:18px;">✦</span>
+        <span>本片配乐由 JsonSound 原创编曲 &nbsp;·&nbsp; 工程由 JsonCut 组装渲染</span>
+      </div>
+    </div>
+  </div>
+</div>
+
+<canvas id="fx-canvas" width="1920" height="1080"></canvas>
+<div id="vignette"></div>
+
+<script src="./scenes.js"></script>
+</body>
+</html>

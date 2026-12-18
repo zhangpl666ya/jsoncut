@@ -1,10 +1,15 @@
-import { useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
+  AlignCenter,
+  AlignLeft,
+  AlignRight,
+  AudioLines,
   Check,
   CheckCircle2,
   ChevronDown,
   Circle,
   Copy,
+  ExternalLink,
   MapPin,
   MessageSquare,
   SlidersHorizontal,
@@ -103,6 +108,67 @@ const MOTION_PRESETS: Array<{ id: string; name: string; motion: ClipMotion | und
   },
 ];
 
+const FONT_WEIGHT_OPTIONS: Array<{ value: number; label: string }> = [
+  { value: 400, label: '常规' },
+  { value: 500, label: '中等' },
+  { value: 600, label: '半粗' },
+  { value: 700, label: '粗体' },
+  { value: 800, label: '特粗' },
+];
+
+function normalizeFontWeight(w: string | number | undefined): number {
+  if (typeof w === 'number' && Number.isFinite(w)) return w;
+  if (typeof w === 'string') {
+    const low = w.trim().toLowerCase();
+    if (low === 'normal') return 400;
+    if (low === 'medium') return 500;
+    if (low === 'semibold') return 600;
+    if (low === 'bold') return 700;
+    const n = Number(low);
+    if (Number.isFinite(n)) return n;
+  }
+  return 600;
+}
+
+function parseBgColor(bg?: string): { hex: string; alpha: number; isTransparent: boolean } {
+  const raw = (bg || '').trim();
+  if (!raw) return { hex: '#ffffff', alpha: 0.88, isTransparent: false };
+  if (raw.toLowerCase() === 'transparent') {
+    return { hex: '#ffffff', alpha: 0, isTransparent: true };
+  }
+  const hex6 = raw.match(/^#([0-9a-f]{6})$/i);
+  if (hex6) return { hex: `#${hex6[1].toLowerCase()}`, alpha: 1, isTransparent: false };
+  const hex3 = raw.match(/^#([0-9a-f])([0-9a-f])([0-9a-f])$/i);
+  if (hex3) {
+    return {
+      hex: `#${hex3[1]}${hex3[1]}${hex3[2]}${hex3[2]}${hex3[3]}${hex3[3]}`.toLowerCase(),
+      alpha: 1,
+      isTransparent: false,
+    };
+  }
+  const rgba = raw.match(
+    /^rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([0-9.]+))?\s*\)$/i
+  );
+  if (rgba) {
+    const toHex = (n: string) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0');
+    const hex = `#${toHex(rgba[1])}${toHex(rgba[2])}${toHex(rgba[3])}`;
+    const alpha = rgba[4] !== undefined ? Math.max(0, Math.min(1, Number(rgba[4]))) : 1;
+    return { hex, alpha, isTransparent: alpha <= 0.01 };
+  }
+  return { hex: '#ffffff', alpha: 0.88, isTransparent: false };
+}
+
+function formatBgColor(hex: string, alpha: number): string {
+  const clamped = Math.max(0, Math.min(1, Number(alpha.toFixed(2))));
+  if (clamped <= 0.01) return 'transparent';
+  const cleanHex = /^#[0-9a-f]{6}$/i.test(hex) ? hex : '#ffffff';
+  if (clamped >= 0.99) return cleanHex;
+  const r = parseInt(cleanHex.slice(1, 3), 16);
+  const g = parseInt(cleanHex.slice(3, 5), 16);
+  const b = parseInt(cleanHex.slice(5, 7), 16);
+  return `rgba(${r},${g},${b},${clamped})`;
+}
+
 function formatTc(sec: number): string {
   const safe = Math.max(0, sec);
   const mins = Math.floor(safe / 60);
@@ -132,13 +198,18 @@ interface InspectorProps {
   selectedClipId: string | null;
   activeTab: 'inspector' | 'notes';
   onTabChange: (tab: 'inspector' | 'notes') => void;
-  onUpdateClip: (clipId: string, updater: (clip: Clip) => Clip) => void;
+  onUpdateClip: (
+    clipId: string,
+    updater: (clip: Clip) => Clip,
+    options?: { recordHistory?: boolean }
+  ) => void;
   onDeleteClip: (clipId: string) => void;
   onAddAnnotation: (text: string) => void;
   onToggleAnnotation: (id: string) => void;
   onDeleteAnnotation: (id: string) => void;
   onSeek: (time: number) => void;
   onCopyContext: (text: string) => void;
+  onOpenInJsonSound?: (path: string) => Promise<void>;
 }
 
 export function Inspector({
@@ -156,12 +227,69 @@ export function Inspector({
   onDeleteAnnotation,
   onSeek,
   onCopyContext,
+  onOpenInJsonSound,
 }: InspectorProps) {
   const [noteInput, setNoteInput] = useState('');
   const [showAdvanced, setShowAdvanced] = useState(false);
   const [showMotionDetail, setShowMotionDetail] = useState(false);
   const [showResolved, setShowResolved] = useState(false);
   const [justCopiedNotes, setJustCopiedNotes] = useState(false);
+  const [openingJsonSound, setOpeningJsonSound] = useState(false);
+
+  const continuousSessionRef = useRef<{
+    clipId: string;
+    field: string;
+    timer: number | null;
+  } | null>(null);
+  const isRangeDraggingRef = useRef(false);
+
+  const endContinuousSession = useCallback(() => {
+    if (continuousSessionRef.current?.timer) {
+      window.clearTimeout(continuousSessionRef.current.timer);
+    }
+    continuousSessionRef.current = null;
+  }, []);
+
+  useEffect(() => {
+    endContinuousSession();
+  }, [selectedClipId, endContinuousSession]);
+
+  useEffect(() => endContinuousSession, [endContinuousSession]);
+
+  const updateContinuous = useCallback(
+    (clipId: string, field: string, updater: (clip: Clip) => Clip) => {
+      const cur = continuousSessionRef.current;
+      const isSameSession = cur !== null && cur.clipId === clipId && cur.field === field;
+      if (cur?.timer) window.clearTimeout(cur.timer);
+
+      onUpdateClip(clipId, updater, { recordHistory: !isSameSession });
+
+      const timer = isRangeDraggingRef.current
+        ? null
+        : window.setTimeout(() => {
+            if (
+              continuousSessionRef.current?.clipId === clipId &&
+              continuousSessionRef.current?.field === field
+            ) {
+              continuousSessionRef.current = null;
+            }
+          }, 700);
+      continuousSessionRef.current = { clipId, field, timer };
+    },
+    [onUpdateClip]
+  );
+
+  const startRangeDrag = useCallback(() => {
+    isRangeDraggingRef.current = true;
+    const onUp = () => {
+      isRangeDraggingRef.current = false;
+      endContinuousSession();
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
+    };
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
+  }, [endContinuousSession]);
 
   let selectedEntry: { track: Track; clip: Clip } | null = null;
   if (selectedClipId) {
@@ -333,8 +461,9 @@ export function Inspector({
                       value={selectedEntry.clip.start}
                       onChange={(e) => {
                         const v = Math.max(0, Number(e.target.value) || 0);
-                        onUpdateClip(selectedEntry!.clip.id, (c) => ({ ...c, start: v }));
+                        updateContinuous(selectedEntry!.clip.id, 'start', (c) => ({ ...c, start: v }));
                       }}
+                      onBlur={endContinuousSession}
                       className={inputCls}
                     />
                   </label>
@@ -347,8 +476,12 @@ export function Inspector({
                       value={selectedEntry.clip.duration}
                       onChange={(e) => {
                         const v = Math.max(0.1, Number(e.target.value) || 0.1);
-                        onUpdateClip(selectedEntry!.clip.id, (c) => ({ ...c, duration: v }));
+                        updateContinuous(selectedEntry!.clip.id, 'duration', (c) => ({
+                          ...c,
+                          duration: v,
+                        }));
                       }}
+                      onBlur={endContinuousSession}
                       className={inputCls}
                     />
                   </label>
@@ -364,8 +497,12 @@ export function Inspector({
                       value={selectedEntry.clip.trimStart ?? 0}
                       onChange={(e) => {
                         const v = Math.max(0, Number(e.target.value) || 0);
-                        onUpdateClip(selectedEntry!.clip.id, (c) => ({ ...c, trimStart: v }));
+                        updateContinuous(selectedEntry!.clip.id, 'trimStart', (c) => ({
+                          ...c,
+                          trimStart: v,
+                        }));
                       }}
+                      onBlur={endContinuousSession}
                       className={inputCls}
                     />
                   </label>
@@ -381,8 +518,9 @@ export function Inspector({
                     value={selectedEntry.clip.text ?? ''}
                     onChange={(e) => {
                       const val = e.target.value;
-                      onUpdateClip(selectedEntry!.clip.id, (c) => ({ ...c, text: val }));
+                      updateContinuous(selectedEntry!.clip.id, 'text', (c) => ({ ...c, text: val }));
                     }}
+                    onBlur={endContinuousSession}
                     className="w-full px-2.5 py-2 rounded-lg border border-gray-200 text-xs text-gray-900 bg-gray-50/70 focus:bg-white focus:border-blue-500 focus:outline-none resize-none"
                   />
                   <div className="grid grid-cols-2 gap-2.5">
@@ -395,11 +533,12 @@ export function Inspector({
                         value={selectedEntry.clip.style?.fontSize ?? 42}
                         onChange={(e) => {
                           const v = Math.max(12, Number(e.target.value) || 42);
-                          onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                          updateContinuous(selectedEntry!.clip.id, 'fontSize', (c) => ({
                             ...c,
                             style: { ...c.style, fontSize: v },
                           }));
                         }}
+                        onBlur={endContinuousSession}
                         className={inputCls}
                       />
                     </label>
@@ -411,11 +550,12 @@ export function Inspector({
                           value={selectedEntry.clip.style?.color ?? '#111827'}
                           onChange={(e) => {
                             const val = e.target.value;
-                            onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                            updateContinuous(selectedEntry!.clip.id, 'color', (c) => ({
                               ...c,
                               style: { ...c.style, color: val },
                             }));
                           }}
+                          onBlur={endContinuousSession}
                           className="w-7 h-7 rounded-md border border-gray-200 cursor-pointer bg-white"
                         />
                         <span className="text-xs font-mono-num text-gray-600">
@@ -435,11 +575,12 @@ export function Inspector({
                         value={selectedEntry.clip.style?.strokeWidth ?? 0}
                         onChange={(e) => {
                           const v = Math.max(0, Number(e.target.value) || 0);
-                          onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                          updateContinuous(selectedEntry!.clip.id, 'strokeWidth', (c) => ({
                             ...c,
                             style: { ...c.style, strokeWidth: v },
                           }));
                         }}
+                        onBlur={endContinuousSession}
                         className={inputCls}
                       />
                     </label>
@@ -451,11 +592,12 @@ export function Inspector({
                           value={selectedEntry.clip.style?.strokeColor ?? '#000000'}
                           onChange={(e) => {
                             const val = e.target.value;
-                            onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                            updateContinuous(selectedEntry!.clip.id, 'strokeColor', (c) => ({
                               ...c,
                               style: { ...c.style, strokeColor: val },
                             }));
                           }}
+                          onBlur={endContinuousSession}
                           className="w-7 h-7 rounded-md border border-gray-200 cursor-pointer bg-white"
                         />
                         <span className="text-xs font-mono-num text-gray-600">
@@ -464,8 +606,265 @@ export function Inspector({
                       </div>
                     </label>
                   </div>
+
+                  {/* Font Weight & Alignment */}
+                  <div className="space-y-1.5">
+                    <span className="block text-xs text-gray-600">字重</span>
+                    <div className="grid grid-cols-5 gap-1">
+                      {FONT_WEIGHT_OPTIONS.map((opt) => {
+                        const curWeight = normalizeFontWeight(selectedEntry!.clip.style?.fontWeight);
+                        const active = curWeight === opt.value;
+                        return (
+                          <button
+                            key={opt.value}
+                            type="button"
+                            onClick={() =>
+                              onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                                ...c,
+                                style: { ...c.style, fontWeight: opt.value },
+                              }))
+                            }
+                            className={`h-7 rounded-md text-[11px] border transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-gray-900 border-gray-900 text-white font-medium'
+                                : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                            }`}
+                          >
+                            {opt.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  <div className="space-y-1.5">
+                    <span className="block text-xs text-gray-600">文本对齐</span>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(
+                        [
+                          { id: 'left', label: '左对齐', Icon: AlignLeft },
+                          { id: 'center', label: '居中', Icon: AlignCenter },
+                          { id: 'right', label: '右对齐', Icon: AlignRight },
+                        ] as const
+                      ).map(({ id, label, Icon }) => {
+                        const active = (selectedEntry!.clip.style?.align ?? 'center') === id;
+                        return (
+                          <button
+                            key={id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                                ...c,
+                                style: { ...c.style, align: id },
+                              }))
+                            }
+                            className={`h-8 rounded-lg text-xs border flex items-center justify-center gap-1 transition-colors cursor-pointer ${
+                              active
+                                ? 'bg-gray-900 border-gray-900 text-white font-medium'
+                                : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
+                            }`}
+                          >
+                            <Icon className="w-3.5 h-3.5" />
+                            <span>{label}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+
+                  {/* Background Color & Opacity */}
+                  {(() => {
+                    const bg = parseBgColor(selectedEntry!.clip.style?.backgroundColor);
+                    return (
+                      <div className="space-y-2 p-2.5 rounded-xl bg-gray-50/80 border border-gray-200/75">
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="text-xs text-gray-700 font-medium">底框背景</span>
+                          <div className="flex items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                                  ...c,
+                                  style: {
+                                    ...c.style,
+                                    backgroundColor: bg.isTransparent
+                                      ? 'rgba(255,255,255,0.88)'
+                                      : 'transparent',
+                                  },
+                                }))
+                              }
+                              className={`px-2 py-0.5 rounded text-[11px] border transition-colors cursor-pointer ${
+                                bg.isTransparent
+                                  ? 'bg-gray-900 border-gray-900 text-white'
+                                  : 'bg-white border-gray-200 text-gray-600 hover:bg-gray-100'
+                              }`}
+                            >
+                              {bg.isTransparent ? '已透明' : '设透明'}
+                            </button>
+                          </div>
+                        </div>
+                        <div className="flex items-center gap-2.5">
+                          <input
+                            type="color"
+                            aria-label="字幕背景颜色"
+                            value={bg.hex}
+                            onChange={(e) => {
+                              const nextBg = formatBgColor(
+                                e.target.value,
+                                bg.isTransparent ? 0.88 : bg.alpha
+                              );
+                              updateContinuous(selectedEntry!.clip.id, 'style.backgroundColor', (c) => ({
+                                ...c,
+                                style: { ...c.style, backgroundColor: nextBg },
+                              }));
+                            }}
+                            onBlur={endContinuousSession}
+                            className="w-7 h-7 rounded-md border border-gray-200 cursor-pointer bg-white shrink-0"
+                          />
+                          <div className="flex-1 space-y-1">
+                            <div className="flex items-center justify-between text-[11px] text-gray-600">
+                              <span>不透明度</span>
+                              <span className="font-mono-num">{Math.round(bg.alpha * 100)}%</span>
+                            </div>
+                            <input
+                              type="range"
+                              min={0}
+                              max={1}
+                              step={0.02}
+                              aria-label="字幕背景不透明度"
+                              value={bg.alpha}
+                              onPointerDown={startRangeDrag}
+                              onChange={(e) => {
+                                const alpha = Number(e.target.value);
+                                const nextBg = formatBgColor(bg.hex, alpha);
+                                updateContinuous(
+                                  selectedEntry!.clip.id,
+                                  'style.backgroundAlpha',
+                                  (c) => ({
+                                    ...c,
+                                    style: { ...c.style, backgroundColor: nextBg },
+                                  })
+                                );
+                              }}
+                              onBlur={endContinuousSession}
+                              className="w-full accent-gray-900 h-1.5 cursor-pointer"
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    );
+                  })()}
+
+                  {/* Padding, BorderRadius & Rotation */}
+                  <div className="grid grid-cols-3 gap-2">
+                    <label className="space-y-1">
+                      <span className="text-xs text-gray-600">内边距</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={80}
+                        step={1}
+                        aria-label="字幕内边距"
+                        value={selectedEntry.clip.style?.padding ?? 14}
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.min(80, Number(e.target.value) || 0));
+                          updateContinuous(selectedEntry!.clip.id, 'style.padding', (c) => ({
+                            ...c,
+                            style: { ...c.style, padding: v },
+                          }));
+                        }}
+                        onBlur={endContinuousSession}
+                        className={inputCls}
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-xs text-gray-600">圆角</span>
+                      <input
+                        type="number"
+                        min={0}
+                        max={80}
+                        step={1}
+                        aria-label="字幕圆角"
+                        value={selectedEntry.clip.style?.borderRadius ?? 10}
+                        onChange={(e) => {
+                          const v = Math.max(0, Math.min(80, Number(e.target.value) || 0));
+                          updateContinuous(selectedEntry!.clip.id, 'style.borderRadius', (c) => ({
+                            ...c,
+                            style: { ...c.style, borderRadius: v },
+                          }));
+                        }}
+                        onBlur={endContinuousSession}
+                        className={inputCls}
+                      />
+                    </label>
+                    <label className="space-y-1">
+                      <span className="text-xs text-gray-600">旋转 (°)</span>
+                      <input
+                        type="number"
+                        min={-180}
+                        max={180}
+                        step={1}
+                        aria-label="字幕旋转角度"
+                        value={Math.round(selectedEntry.clip.transform?.rotation ?? 0)}
+                        onChange={(e) => {
+                          const raw = Number(e.target.value);
+                          if (!Number.isFinite(raw)) return;
+                          const v = Math.max(-180, Math.min(180, raw));
+                          updateContinuous(selectedEntry!.clip.id, 'transform.rotation', (c) => ({
+                            ...c,
+                            transform: { x: 0, y: 0, scale: 1, ...c.transform, rotation: v },
+                          }));
+                        }}
+                        onBlur={endContinuousSession}
+                        className={inputCls}
+                      />
+                    </label>
+                  </div>
                 </div>
               )}
+
+              {/* JsonSound Link for Audio Clips with scoreSrc / sheetSrc */}
+              {selectedEntry.track.type === 'audio' &&
+                (() => {
+                  const asset = selectedEntry!.clip.assetId
+                    ? project.assets[selectedEntry!.clip.assetId]
+                    : undefined;
+                  const target = asset?.scoreSrc || asset?.sheetSrc;
+                  if (!target) return null;
+                  const label = asset?.scoreSrc ? '在 JsonSound 中打开编曲' : '在 JsonSound 中打开';
+                  return (
+                    <div className="space-y-2 pt-4 border-t border-gray-100">
+                      <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
+                        <AudioLines className="w-3.5 h-3.5 text-emerald-600" />
+                        <span>JsonSound 联动</span>
+                      </div>
+                      <button
+                        type="button"
+                        disabled={openingJsonSound}
+                        onClick={async () => {
+                          setOpeningJsonSound(true);
+                          try {
+                            if (onOpenInJsonSound) {
+                              await onOpenInJsonSound(target);
+                            } else {
+                              await fetch('/api/jsonsound/open', {
+                                method: 'POST',
+                                headers: { 'Content-Type': 'application/json' },
+                                body: JSON.stringify({ path: target }),
+                              });
+                            }
+                          } finally {
+                            setOpeningJsonSound(false);
+                          }
+                        }}
+                        className="w-full h-9 px-3 rounded-lg border border-emerald-200 bg-emerald-50/70 hover:bg-emerald-100/80 disabled:opacity-50 text-emerald-900 text-xs font-medium flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 text-emerald-700 shrink-0" />
+                        <span>{openingJsonSound ? '正在打开 JsonSound...' : label}</span>
+                      </button>
+                    </div>
+                  );
+                })()}
 
               {/* Video Transitions + Prominent 2-Point Motion (Always Discoverable!) */}
               {selectedEntry.track.type === 'video' && (
@@ -617,7 +1016,7 @@ export function Inspector({
                                   value={selectedEntry.clip.motion.from?.scale ?? 1}
                                   onChange={(e) => {
                                     const v = Math.max(0.5, Number(e.target.value) || 1);
-                                    onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                                    updateContinuous(selectedEntry!.clip.id, 'motion.from.scale', (c) => ({
                                       ...c,
                                       motion: {
                                         ...c.motion,
@@ -625,6 +1024,7 @@ export function Inspector({
                                       },
                                     }));
                                   }}
+                                  onBlur={endContinuousSession}
                                   className="w-full px-2 py-1.5 rounded-md border border-gray-200 text-xs font-mono-num bg-white focus:border-blue-500 focus:outline-none"
                                 />
                               </label>
@@ -638,7 +1038,7 @@ export function Inspector({
                                   value={selectedEntry.clip.motion.to?.scale ?? 1}
                                   onChange={(e) => {
                                     const v = Math.max(0.5, Number(e.target.value) || 1);
-                                    onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                                    updateContinuous(selectedEntry!.clip.id, 'motion.to.scale', (c) => ({
                                       ...c,
                                       motion: {
                                         ...c.motion,
@@ -646,6 +1046,7 @@ export function Inspector({
                                       },
                                     }));
                                   }}
+                                  onBlur={endContinuousSession}
                                   className="w-full px-2 py-1.5 rounded-md border border-gray-200 text-xs font-mono-num bg-white focus:border-blue-500 focus:outline-none"
                                 />
                               </label>
@@ -661,11 +1062,12 @@ export function Inspector({
                                     value={selectedEntry.clip.motion.from?.x ?? 0}
                                     onChange={(e) => {
                                       const v = Number(e.target.value) || 0;
-                                      onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                                      updateContinuous(selectedEntry!.clip.id, 'motion.from.x', (c) => ({
                                         ...c,
                                         motion: { ...c.motion, from: { ...c.motion?.from, x: v } },
                                       }));
                                     }}
+                                    onBlur={endContinuousSession}
                                     className="w-full px-1.5 py-1.5 rounded-md border border-gray-200 text-xs font-mono-num bg-white focus:border-blue-500 focus:outline-none"
                                   />
                                   <input
@@ -675,11 +1077,12 @@ export function Inspector({
                                     value={selectedEntry.clip.motion.to?.x ?? 0}
                                     onChange={(e) => {
                                       const v = Number(e.target.value) || 0;
-                                      onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                                      updateContinuous(selectedEntry!.clip.id, 'motion.to.x', (c) => ({
                                         ...c,
                                         motion: { ...c.motion, to: { ...c.motion?.to, x: v } },
                                       }));
                                     }}
+                                    onBlur={endContinuousSession}
                                     className="w-full px-1.5 py-1.5 rounded-md border border-gray-200 text-xs font-mono-num bg-white focus:border-blue-500 focus:outline-none"
                                   />
                                 </div>
@@ -694,11 +1097,12 @@ export function Inspector({
                                     value={selectedEntry.clip.motion.from?.y ?? 0}
                                     onChange={(e) => {
                                       const v = Number(e.target.value) || 0;
-                                      onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                                      updateContinuous(selectedEntry!.clip.id, 'motion.from.y', (c) => ({
                                         ...c,
                                         motion: { ...c.motion, from: { ...c.motion?.from, y: v } },
                                       }));
                                     }}
+                                    onBlur={endContinuousSession}
                                     className="w-full px-1.5 py-1.5 rounded-md border border-gray-200 text-xs font-mono-num bg-white focus:border-blue-500 focus:outline-none"
                                   />
                                   <input
@@ -708,11 +1112,12 @@ export function Inspector({
                                     value={selectedEntry.clip.motion.to?.y ?? 0}
                                     onChange={(e) => {
                                       const v = Number(e.target.value) || 0;
-                                      onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                                      updateContinuous(selectedEntry!.clip.id, 'motion.to.y', (c) => ({
                                         ...c,
                                         motion: { ...c.motion, to: { ...c.motion?.to, y: v } },
                                       }));
                                     }}
+                                    onBlur={endContinuousSession}
                                     className="w-full px-1.5 py-1.5 rounded-md border border-gray-200 text-xs font-mono-num bg-white focus:border-blue-500 focus:outline-none"
                                   />
                                 </div>
@@ -772,7 +1177,7 @@ export function Inspector({
                           const raw = Number(e.target.value);
                           if (!Number.isFinite(raw) || raw < 0.25 || raw > 4) return;
                           const nextSpeed = Number(raw.toFixed(2));
-                          onUpdateClip(selectedEntry!.clip.id, (c) => {
+                          updateContinuous(selectedEntry!.clip.id, 'speed', (c) => {
                             const oldSpeed = c.speed ?? 1;
                             const nextDur = Math.max(
                               0.2,
@@ -781,6 +1186,7 @@ export function Inspector({
                             return { ...c, speed: nextSpeed, duration: nextDur };
                           });
                         }}
+                        onBlur={endContinuousSession}
                         className="w-16 px-2 py-1 rounded-md border border-gray-200 text-xs font-mono-num text-right text-gray-900 bg-gray-50/70 focus:bg-white focus:border-blue-500 focus:outline-none"
                         title="自定义精确倍速（支持任意小数，0.25~4）"
                       />
@@ -829,8 +1235,12 @@ export function Inspector({
                         value={selectedEntry.clip.fadeIn ?? 0}
                         onChange={(e) => {
                           const v = Math.max(0, Number(e.target.value) || 0);
-                          onUpdateClip(selectedEntry!.clip.id, (c) => ({ ...c, fadeIn: v }));
+                          updateContinuous(selectedEntry!.clip.id, 'fadeIn', (c) => ({
+                            ...c,
+                            fadeIn: v,
+                          }));
                         }}
+                        onBlur={endContinuousSession}
                         className={inputCls}
                       />
                     </label>
@@ -844,8 +1254,12 @@ export function Inspector({
                         value={selectedEntry.clip.fadeOut ?? 0}
                         onChange={(e) => {
                           const v = Math.max(0, Number(e.target.value) || 0);
-                          onUpdateClip(selectedEntry!.clip.id, (c) => ({ ...c, fadeOut: v }));
+                          updateContinuous(selectedEntry!.clip.id, 'fadeOut', (c) => ({
+                            ...c,
+                            fadeOut: v,
+                          }));
                         }}
+                        onBlur={endContinuousSession}
                         className={inputCls}
                       />
                     </label>
@@ -865,10 +1279,15 @@ export function Inspector({
                       step={0.05}
                       aria-label="片段音量"
                       value={selectedEntry.clip.volume ?? 1}
+                      onPointerDown={startRangeDrag}
                       onChange={(e) => {
                         const v = Number(e.target.value);
-                        onUpdateClip(selectedEntry!.clip.id, (c) => ({ ...c, volume: v }));
+                        updateContinuous(selectedEntry!.clip.id, 'volume', (c) => ({
+                          ...c,
+                          volume: v,
+                        }));
                       }}
+                      onBlur={endContinuousSession}
                       className="w-full accent-gray-900 h-1.5 cursor-pointer"
                     />
                   </div>
@@ -953,7 +1372,7 @@ export function Inspector({
                     onClick={() => setShowAdvanced((v) => !v)}
                     className="w-full flex items-center justify-between text-xs font-semibold text-gray-900 hover:text-blue-700 py-1 cursor-pointer"
                   >
-                    <span>位置、缩放与透明度</span>
+                    <span>位置、缩放、旋转与透明度</span>
                     <ChevronDown
                       className={`w-4 h-4 text-gray-500 transition-transform ${showAdvanced ? '' : '-rotate-90'}`}
                     />
@@ -968,11 +1387,12 @@ export function Inspector({
                             value={Math.round(selectedEntry.clip.transform?.x ?? 0)}
                             onChange={(e) => {
                               const v = Number(e.target.value) || 0;
-                              onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                              updateContinuous(selectedEntry!.clip.id, 'transform.x', (c) => ({
                                 ...c,
                                 transform: { scale: 1, y: 0, ...c.transform, x: v },
                               }));
                             }}
+                            onBlur={endContinuousSession}
                             className={inputCls}
                           />
                         </label>
@@ -983,16 +1403,17 @@ export function Inspector({
                             value={Math.round(selectedEntry.clip.transform?.y ?? 0)}
                             onChange={(e) => {
                               const v = Number(e.target.value) || 0;
-                              onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                              updateContinuous(selectedEntry!.clip.id, 'transform.y', (c) => ({
                                 ...c,
                                 transform: { scale: 1, x: 0, ...c.transform, y: v },
                               }));
                             }}
+                            onBlur={endContinuousSession}
                             className={inputCls}
                           />
                         </label>
                       </div>
-                      <div className="grid grid-cols-2 gap-2.5">
+                      <div className="grid grid-cols-3 gap-2">
                         <label className="space-y-1">
                           <span className="text-xs text-gray-600">缩放比例</span>
                           <input
@@ -1003,11 +1424,33 @@ export function Inspector({
                             value={selectedEntry.clip.transform?.scale ?? 1}
                             onChange={(e) => {
                               const v = Math.max(0.1, Number(e.target.value) || 1);
-                              onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                              updateContinuous(selectedEntry!.clip.id, 'transform.scale', (c) => ({
                                 ...c,
                                 transform: { x: 0, y: 0, ...c.transform, scale: v },
                               }));
                             }}
+                            onBlur={endContinuousSession}
+                            className={inputCls}
+                          />
+                        </label>
+                        <label className="space-y-1">
+                          <span className="text-xs text-gray-600">旋转 (°)</span>
+                          <input
+                            type="number"
+                            step={1}
+                            min={-180}
+                            max={180}
+                            value={Math.round(selectedEntry.clip.transform?.rotation ?? 0)}
+                            onChange={(e) => {
+                              const raw = Number(e.target.value);
+                              if (!Number.isFinite(raw)) return;
+                              const v = Math.max(-180, Math.min(180, raw));
+                              updateContinuous(selectedEntry!.clip.id, 'transform.rotation', (c) => ({
+                                ...c,
+                                transform: { x: 0, y: 0, scale: 1, ...c.transform, rotation: v },
+                              }));
+                            }}
+                            onBlur={endContinuousSession}
                             className={inputCls}
                           />
                         </label>
@@ -1021,11 +1464,12 @@ export function Inspector({
                             value={selectedEntry.clip.transform?.opacity ?? 1}
                             onChange={(e) => {
                               const v = Math.max(0, Math.min(1, Number(e.target.value)));
-                              onUpdateClip(selectedEntry!.clip.id, (c) => ({
+                              updateContinuous(selectedEntry!.clip.id, 'transform.opacity', (c) => ({
                                 ...c,
                                 transform: { x: 0, y: 0, scale: 1, ...c.transform, opacity: v },
                               }));
                             }}
+                            onBlur={endContinuousSession}
                             className={inputCls}
                           />
                         </label>

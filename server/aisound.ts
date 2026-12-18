@@ -1,7 +1,90 @@
+import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import type { Clip, JsonSoundItem, ProjectData, TimelineMarker, Track } from './types.ts';
 import { probeDurationSeconds } from './ffmpeg.ts';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
+/**
+ * Resolve JsonSound.exe via JSONSOUND_EXE / JSONSOUND_DIR env vars or sibling directory auto-detection.
+ */
+export function resolveJsonSoundExe(
+  env: NodeJS.ProcessEnv = process.env,
+  cwd: string = process.cwd()
+): string | null {
+  const candidates: string[] = [];
+
+  const exeEnv = env.JSONSOUND_EXE?.trim();
+  if (exeEnv) {
+    candidates.push(exeEnv);
+    candidates.push(path.join(exeEnv, 'JsonSound.exe'));
+    candidates.push(path.join(exeEnv, '程序', 'JsonSound.exe'));
+  }
+
+  for (const dirEnv of [env.JSONSOUND_DIR?.trim(), env.JSONSOUND_HOME?.trim()]) {
+    if (!dirEnv) continue;
+    candidates.push(path.join(dirEnv, '程序', 'JsonSound.exe'));
+    candidates.push(path.join(dirEnv, 'JsonSound.exe'));
+  }
+
+  // Sibling auto-detection works for both server/*.ts and dist-server/index.mjs
+  const repoSibling = path.resolve(__dirname, '..', '..', 'JsonSound');
+  candidates.push(path.join(repoSibling, '程序', 'JsonSound.exe'));
+  candidates.push(path.join(repoSibling, 'JsonSound.exe'));
+
+  const cwdSibling = path.resolve(cwd, '..', 'JsonSound');
+  candidates.push(path.join(cwdSibling, '程序', 'JsonSound.exe'));
+  candidates.push(path.join(cwdSibling, 'JsonSound.exe'));
+
+  for (const c of candidates) {
+    if (!c) continue;
+    try {
+      if (fs.existsSync(c) && fs.statSync(c).isFile()) {
+        return path.resolve(c);
+      }
+    } catch {
+      // ignore inaccessible paths
+    }
+  }
+  return null;
+}
+
+/**
+ * Launch JsonSound.exe via single-instance CLI (`JsonSound.exe "<absPath>"`).
+ */
+export function openInJsonSound(
+  targetPath: string,
+  projectDir: string
+): { exePath: string; targetPath: string } {
+  const trimmed = targetPath.trim();
+  if (!trimmed) {
+    throw new Error('缺少目标文件路径 (path)');
+  }
+  const absTarget = path.isAbsolute(trimmed)
+    ? path.resolve(trimmed)
+    : path.resolve(projectDir, trimmed);
+  if (!fs.existsSync(absTarget)) {
+    throw new Error(`找不到目标编曲或谱面文件: ${absTarget}`);
+  }
+
+  const exePath = resolveJsonSoundExe();
+  if (!exePath) {
+    throw new Error(
+      '未找到 JsonSound.exe，请将 JsonSound 放在同级目录或设置环境变量 JSONSOUND_EXE'
+    );
+  }
+
+  const child = spawn(exePath, [absTarget], {
+    detached: true,
+    windowsHide: false,
+    stdio: 'ignore',
+  });
+  child.unref();
+
+  return { exePath, targetPath: absTarget };
+}
 
 interface RawRecentEntry {
   路径: string;
@@ -312,6 +395,13 @@ function insertTrackInGroup(tracks: Track[], newTrack: Track): Track[] {
   return next;
 }
 
+let uniqueIdCounter = 0;
+
+function nextIdSuffix(): string {
+  uniqueIdCounter = (uniqueIdCounter + 1) % 1296;
+  return `${Date.now().toString(36).slice(-4)}${uniqueIdCounter.toString(36).padStart(2, '0')}`;
+}
+
 /**
  * Find a compatible track without time overlap; if all overlap, create a new dedicated track in its type group.
  */
@@ -336,7 +426,7 @@ function placeClipWithoutOverlap(
   // Otherwise create a brand new track grouped with same type (video -> text -> audio)
   const existingCount = nextTracks.filter((t) => t.type === type).length;
   const newTrack: Track = {
-    id: `track_${type}_${Date.now().toString(36).slice(-4)}`,
+    id: `track_${type}_${nextIdSuffix()}`,
     type,
     name: `${preferredNamePrefix} ${existingCount + 1}`,
     clips: [clip],
@@ -382,7 +472,7 @@ export async function importJsonSoundIntoProject(
   const duration = probedDuration > 0 ? probedDuration : 15;
   const baseName = opts.name?.trim() || path.basename(audioPath, path.extname(audioPath));
 
-  const suffix = Date.now().toString(36).slice(-4);
+  const suffix = nextIdSuffix();
   const assetId = `jsonsound_${suffix}`;
   const clipId = `clip_jsonsound_${suffix}`;
   const start = Math.max(0, Number((opts.start ?? 0).toFixed(2)));
@@ -446,7 +536,7 @@ export async function importLocalMediaIntoProject(
   const kind: 'video' | 'image' | 'audio' = isImage ? 'image' : isAudio ? 'audio' : 'video';
   const duration = isImage ? 4 : (await probeDurationSeconds(absPath)) || 5;
   const baseName = path.basename(absPath, ext);
-  const suffix = Date.now().toString(36).slice(-4);
+  const suffix = nextIdSuffix();
   const assetId = `${kind}_${suffix}`;
   const clipId = `clip_${suffix}`;
   const start = Math.max(0, Number((opts.start ?? 0).toFixed(2)));

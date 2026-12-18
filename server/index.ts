@@ -8,17 +8,25 @@ import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
   ensureDemoProject,
-  exportProjectToMp4,
   extractSingleFrameJpeg,
   extractVideoThumbnails,
   extractWaveformPeaks,
   renderClipProxy,
 } from './ffmpeg.ts';
 import {
+  ExportConflictError,
+  cancelExportJob,
+  getActiveExportJob,
+  getExportJob,
+  getLatestExportJob,
+  startExportJob,
+} from './export-manager.ts';
+import {
   extractMarkersFromSheet,
   importJsonSoundIntoProject,
   importLocalMediaIntoProject,
   listJsonSoundItems,
+  openInJsonSound,
   resolveArrangementScoreForAudio,
 } from './aisound.ts';
 import { detectCapCutTargets, exportProjectToCapCutDraft } from './capcut.ts';
@@ -49,6 +57,7 @@ for (let i = 0; i < argv.length; i++) {
 
 let activeProjectPath = path.join(DEMO_DIR, 'project.json');
 let lastWrittenContent = '';
+let hasProjectParseError = false;
 let watcher: fs.FSWatcher | null = null;
 let watchDebounce: NodeJS.Timeout | null = null;
 const mediaDirWatchers = new Map<string, fs.FSWatcher>();
@@ -215,6 +224,7 @@ function readActiveProject(): ProjectData {
 function writeActiveProject(data: ProjectData): string {
   const formatted = JSON.stringify(data, null, 2) + '\n';
   lastWrittenContent = formatted;
+  hasProjectParseError = false;
   fs.writeFileSync(activeProjectPath, formatted, 'utf-8');
   touchRecentProject(activeProjectPath, data);
   return formatted;
@@ -313,8 +323,34 @@ function attachWatcher() {
       try {
         if (!fs.existsSync(activeProjectPath)) return;
         const content = fs.readFileSync(activeProjectPath, 'utf-8');
-        if (content === lastWrittenContent) return;
-        const project = JSON.parse(content) as ProjectData;
+        if (content === lastWrittenContent) {
+          if (hasProjectParseError) {
+            hasProjectParseError = false;
+            broadcast({
+              type: 'project:error',
+              path: activeProjectPath,
+              error: null,
+              timestamp: Date.now(),
+            });
+          }
+          return;
+        }
+        let project: ProjectData;
+        try {
+          project = JSON.parse(content) as ProjectData;
+        } catch (parseErr) {
+          hasProjectParseError = true;
+          const message = (parseErr as Error).message || 'Invalid JSON';
+          console.warn('[JsonCut] Invalid project.json:', message);
+          broadcast({
+            type: 'project:error',
+            path: activeProjectPath,
+            error: message,
+            timestamp: Date.now(),
+          });
+          return;
+        }
+        hasProjectParseError = false;
         lastWrittenContent = content;
         attachMediaWatchers(project);
         const mediaState = inspectProjectMedia(project);
@@ -329,7 +365,7 @@ function attachWatcher() {
           timestamp: Date.now(),
         });
       } catch (err) {
-        console.warn('[JsonCut] Waiting for valid JSON:', (err as Error).message);
+        console.warn('[JsonCut] Watcher read error:', (err as Error).message);
       }
     }, 90);
   });
@@ -459,7 +495,7 @@ async function start() {
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
-        'Access-Control-Allow-Methods': 'GET,PUT,POST,OPTIONS',
+        'Access-Control-Allow-Methods': 'GET,PUT,POST,DELETE,OPTIONS',
         'Access-Control-Allow-Headers': 'Content-Type',
       });
       res.end();
@@ -517,6 +553,7 @@ async function start() {
         const project = JSON.parse(content) as ProjectData;
         activeProjectPath = resolved;
         lastWrittenContent = content;
+        hasProjectParseError = false;
         touchRecentProject(activeProjectPath, project);
         attachWatcher();
         attachMediaWatchers(project);
@@ -594,6 +631,7 @@ async function start() {
         fs.writeFileSync(projPath, formatted, 'utf-8');
         activeProjectPath = projPath;
         lastWrittenContent = formatted;
+        hasProjectParseError = false;
         touchRecentProject(activeProjectPath, blank);
         attachWatcher();
         broadcast({
@@ -834,6 +872,23 @@ async function start() {
         return;
       }
 
+      if (url.pathname === '/api/jsonsound/open' && req.method === 'POST') {
+        const raw = await readBody(req);
+        const body = raw ? (JSON.parse(raw) as { path?: string }) : {};
+        if (!body.path || !body.path.trim()) {
+          sendJson(res, 400, { ok: false, error: '缺少目标文件路径 (path)' });
+          return;
+        }
+        try {
+          const projectDir = path.dirname(activeProjectPath);
+          const result = openInJsonSound(body.path, projectDir);
+          sendJson(res, 200, { ok: true, ...result });
+        } catch (err) {
+          sendJson(res, 404, { ok: false, error: (err as Error).message });
+        }
+        return;
+      }
+
       if (url.pathname === '/api/capcut/targets' && req.method === 'GET') {
         sendJson(res, 200, { targets: detectCapCutTargets() });
         return;
@@ -868,6 +923,11 @@ async function start() {
       }
 
       if (url.pathname === '/api/export' && req.method === 'POST') {
+        const activeJob = getActiveExportJob();
+        if (activeJob) {
+          sendJson(res, 409, { error: '已有导出任务正在进行', job: activeJob });
+          return;
+        }
         const raw = await readBody(req);
         const body = raw ? (JSON.parse(raw) as { preset?: ExportPreset }) : {};
         const preset: ExportPreset = body.preset || 'standard';
@@ -877,21 +937,90 @@ async function start() {
         const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
         const outputPath = path.join(projectDir, 'exports', `${safeTitle}_${preset}_${stamp}.mp4`);
 
-        const startedAt = Date.now();
-        broadcast({ type: 'export:progress', percent: 1 });
-        await exportProjectToMp4(
-          project,
-          projectDir,
-          outputPath,
-          (percent) => {
-            broadcast({ type: 'export:progress', percent });
-          },
-          preset
-        );
+        try {
+          const job = startExportJob(project, projectDir, outputPath, preset, broadcast);
+          sendJson(res, 202, {
+            ok: true,
+            async: true,
+            jobId: job.jobId,
+            status: job.status,
+            stage: job.stage,
+            stageLabel: job.stageLabel,
+            percent: job.percent,
+            outputPath: job.outputPath,
+            job,
+          });
+        } catch (err) {
+          if (err instanceof ExportConflictError) {
+            sendJson(res, 409, { error: err.message, job: err.activeJob });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      if (url.pathname === '/api/export/status' && req.method === 'GET') {
+        sendJson(res, 200, { ok: true, job: getLatestExportJob() });
+        return;
+      }
+
+      if (url.pathname === '/api/export/cancel' && req.method === 'POST') {
+        const result = cancelExportJob(undefined, broadcast);
+        if (!result.found || !result.job) {
+          sendJson(res, 404, { error: '当前没有正在进行的导出任务' });
+          return;
+        }
         sendJson(res, 200, {
           ok: true,
-          outputPath,
-          durationMs: Date.now() - startedAt,
+          jobId: result.job.jobId,
+          status: result.job.status,
+          job: result.job,
+        });
+        return;
+      }
+
+      const exportCancelMatch = url.pathname.match(/^\/api\/export\/([^/]+)\/cancel$/);
+      if (exportCancelMatch && req.method === 'POST') {
+        const jobId = decodeURIComponent(exportCancelMatch[1]);
+        const result = cancelExportJob(jobId, broadcast);
+        if (!result.found || !result.job) {
+          sendJson(res, 404, { error: '导出任务不存在' });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          jobId: result.job.jobId,
+          status: result.job.status,
+          job: result.job,
+        });
+        return;
+      }
+
+      const exportIdMatch = url.pathname.match(/^\/api\/export\/([^/]+)$/);
+      if (exportIdMatch && req.method === 'GET') {
+        const jobId = decodeURIComponent(exportIdMatch[1]);
+        const job = getExportJob(jobId);
+        if (!job) {
+          sendJson(res, 404, { error: '导出任务不存在' });
+          return;
+        }
+        sendJson(res, 200, { ok: true, job });
+        return;
+      }
+
+      if (exportIdMatch && req.method === 'DELETE') {
+        const jobId = decodeURIComponent(exportIdMatch[1]);
+        const result = cancelExportJob(jobId, broadcast);
+        if (!result.found || !result.job) {
+          sendJson(res, 404, { error: '导出任务不存在' });
+          return;
+        }
+        sendJson(res, 200, {
+          ok: true,
+          jobId: result.job.jobId,
+          status: result.job.status,
+          job: result.job,
         });
         return;
       }

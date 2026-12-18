@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   AudioLines,
   Check,
@@ -19,15 +19,19 @@ import {
   ZoomOut,
 } from 'lucide-react';
 import type { Annotation, Clip, ProjectData, TimelineMarker, Track } from '../types.ts';
+import type { PlaybackClock } from '../hooks/usePlaybackClock.ts';
+import { resolveNonOverlappingStart } from '../utils/timeline.ts';
 
 interface TimelineProps {
   project: ProjectData;
+  projectPath: string;
   mediaVersions: Record<string, number>;
   autoScores: Record<string, string>;
   sheetMarkers: Record<string, TimelineMarker[]>;
   soloTrackIds: Set<string>;
-  currentTime: number;
+  clock: PlaybackClock;
   totalDuration: number;
+  isPlaying: boolean;
   selectedClipIds: Set<string>;
   changedClipIds: Set<string>;
   onSeek: (time: number) => void;
@@ -322,49 +326,66 @@ function RealWaveform({
   );
 }
 
-function resolveNonOverlappingStart(
-  track: Track,
-  excludeClipId: string,
-  desiredStart: number,
-  duration: number
-): number {
-  const others = track.clips
-    .filter((c) => c.id !== excludeClipId)
-    .sort((a, b) => a.start - b.start);
+const SplitClipButton = memo(function SplitClipButton({
+  clock,
+  orderedTracks,
+  selectedClipIds,
+  onSplitClip,
+}: {
+  clock: PlaybackClock;
+  orderedTracks: Track[];
+  selectedClipIds: Set<string>;
+  onSplitClip: () => void;
+}) {
+  const computeCanSplit = useCallback(
+    (t: number) => {
+      for (const tr of orderedTracks) {
+        for (const c of tr.clips) {
+          if (selectedClipIds.size > 0 && !selectedClipIds.has(c.id)) continue;
+          if (t > c.start + 0.15 && t < c.start + c.duration - 0.15) {
+            return true;
+          }
+        }
+      }
+      return false;
+    },
+    [orderedTracks, selectedClipIds]
+  );
 
-  const clamped = Math.max(0, Number(desiredStart.toFixed(2)));
-  const end = clamped + duration;
+  const [canSplit, setCanSplit] = useState(() => computeCanSplit(clock.getTime()));
 
-  const overlaps = (s: number) =>
-    others.some((o) => s < o.start + o.duration - 0.01 && s + duration > o.start + 0.01);
+  useEffect(() => {
+    setCanSplit(computeCanSplit(clock.getTime()));
+    return clock.subscribe((t) => {
+      const next = computeCanSplit(t);
+      setCanSplit((prev) => (prev === next ? prev : next));
+    });
+  }, [clock, computeCanSplit]);
 
-  if (!overlaps(clamped)) return clamped;
-
-  const candidates: number[] = [];
-  for (const o of others) {
-    if (clamped < o.start + o.duration && end > o.start) {
-      const before = Number((o.start - duration).toFixed(2));
-      const after = Number((o.start + o.duration).toFixed(2));
-      if (before >= 0 && !overlaps(before)) candidates.push(before);
-      if (!overlaps(after)) candidates.push(after);
-    }
-  }
-  if (candidates.length > 0) {
-    candidates.sort((a, b) => Math.abs(a - clamped) - Math.abs(b - clamped));
-    return candidates[0];
-  }
-  const maxEnd = others.reduce((m, o) => Math.max(m, o.start + o.duration), 0);
-  return Number(maxEnd.toFixed(2));
-}
+  return (
+    <button
+      onClick={onSplitClip}
+      disabled={!canSplit}
+      aria-label="在播放头位置切断片段"
+      className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg hover:bg-gray-100 disabled:opacity-35 disabled:pointer-events-none text-xs font-medium text-gray-700 hover:text-gray-900 transition-colors cursor-pointer"
+      title="在播放头位置一刀切断 (快捷键 S)"
+    >
+      <Scissors className="w-3.5 h-3.5" />
+      <span>切断</span>
+    </button>
+  );
+});
 
 export function Timeline({
   project,
+  projectPath,
   mediaVersions,
   autoScores,
   sheetMarkers,
   soloTrackIds,
-  currentTime,
+  clock,
   totalDuration,
+  isPlaying,
   selectedClipIds,
   changedClipIds,
   onSeek,
@@ -400,9 +421,17 @@ export function Timeline({
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const tracksContainerRef = useRef<HTMLDivElement>(null);
+  const playheadRef = useRef<HTMLDivElement>(null);
   const laneRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const userResizedRef = useRef(false);
-  const lastAutoFitKeyRef = useRef('');
+  const lastAutoFitPathRef = useRef<string | null>(null);
+  const pendingZoomScrollRef = useRef<number | null>(null);
+  const pxPerSecRef = useRef(pxPerSec);
+  pxPerSecRef.current = pxPerSec;
+  const isPlayingRef = useRef(isPlaying);
+  isPlayingRef.current = isPlaying;
+  const wasPlayingRef = useRef(false);
+  const prevPlaybackTimeRef = useRef(clock.getTime());
 
   const orderedTracks = useMemo(() => {
     return [...project.tracks].sort((a, b) => TRACK_ORDER[a.type] - TRACK_ORDER[b.type]);
@@ -419,18 +448,144 @@ export function Timeline({
     setPanelHeight(ideal);
   }, [orderedTracks.length, compact]);
 
-  // Auto-fit timeline zoom cleanly to content duration on initial load or project switch
+  // Auto-fit timeline zoom cleanly only on initial load or when switching to a different project path
   useEffect(() => {
-    const key = `${project.meta.title}|${orderedTracks.length}|${Math.round(totalDuration)}`;
-    if (lastAutoFitKeyRef.current === key) return;
+    if (lastAutoFitPathRef.current === projectPath) return;
     const scroller = scrollRef.current;
     if (!scroller || totalDuration <= 0) return;
     const avail = Math.max(360, scroller.clientWidth - TRACK_HEADER_W - 44);
     const idealPx = Math.max(24, Math.min(180, Math.floor(avail / Math.max(totalDuration + 0.5, 4))));
+    pendingZoomScrollRef.current = 0;
+    pxPerSecRef.current = idealPx;
     setPxPerSec(idealPx);
     scroller.scrollLeft = 0;
-    lastAutoFitKeyRef.current = key;
-  }, [project.meta.title, orderedTracks.length, totalDuration]);
+    lastAutoFitPathRef.current = projectPath;
+  }, [projectPath, totalDuration]);
+
+  // Apply anchored zoom scrollLeft synchronously after DOM width reflects new pxPerSec
+  useLayoutEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller || pendingZoomScrollRef.current === null) return;
+    scroller.scrollLeft = Math.max(0, pendingZoomScrollRef.current);
+    pendingZoomScrollRef.current = null;
+  }, [pxPerSec]);
+
+  const zoomTo = (
+    computeNextPx: (cur: number) => number,
+    anchor: 'cursor' | 'playhead',
+    clientX?: number
+  ) => {
+    const scroller = scrollRef.current;
+    const oldPx = pxPerSecRef.current;
+    const newPx = Math.max(8, Math.min(240, Math.round(computeNextPx(oldPx))));
+    if (newPx === oldPx) return;
+    if (scroller) {
+      const laneWidth = Math.max(100, scroller.clientWidth - TRACK_HEADER_W);
+      const curScrollLeft =
+        pendingZoomScrollRef.current !== null ? pendingZoomScrollRef.current : scroller.scrollLeft;
+      let anchorTime: number;
+      let targetLaneX: number;
+      if (anchor === 'cursor' && clientX !== undefined) {
+        const rect = scroller.getBoundingClientRect();
+        const rawLaneX = clientX - rect.left - TRACK_HEADER_W;
+        targetLaneX = Math.max(0, Math.min(laneWidth, rawLaneX));
+        anchorTime = (curScrollLeft + targetLaneX) / oldPx;
+      } else {
+        anchorTime = clock.getTime();
+        const curLaneX = anchorTime * oldPx - curScrollLeft;
+        targetLaneX = curLaneX >= 0 && curLaneX <= laneWidth ? curLaneX : laneWidth * 0.5;
+      }
+      pendingZoomScrollRef.current = Math.max(0, anchorTime * newPx - targetLaneX);
+    }
+    pxPerSecRef.current = newPx;
+    setPxPerSec(newPx);
+  };
+
+  const zoomToRef = useRef(zoomTo);
+  zoomToRef.current = zoomTo;
+
+  // Non-passive wheel listener so Ctrl/Cmd+Wheel zooms cleanly around cursor without zooming the browser viewport
+  useEffect(() => {
+    const scroller = scrollRef.current;
+    if (!scroller) return;
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        const factor = e.deltaY < 0 ? 1.15 : 0.85;
+        zoomToRef.current((z) => z * factor, 'cursor', e.clientX);
+      }
+    };
+    scroller.addEventListener('wheel', onWheel, { passive: false });
+    return () => scroller.removeEventListener('wheel', onWheel);
+  }, []);
+
+  // Direct DOM playhead update & horizontal auto-scroll via clock subscription (zero React re-renders during playback)
+  useEffect(() => {
+    const syncPlayheadDom = (t: number) => {
+      if (playheadRef.current) {
+        playheadRef.current.style.left = `${TRACK_HEADER_W + t * pxPerSecRef.current - 7}px`;
+      }
+    };
+
+    syncPlayheadDom(clock.getTime());
+
+    return clock.subscribe((t) => {
+      syncPlayheadDom(t);
+      const scroller = scrollRef.current;
+      const prevTime = prevPlaybackTimeRef.current;
+      prevPlaybackTimeRef.current = t;
+
+      if (!isPlayingRef.current || !scroller) return;
+      const laneWidth = scroller.clientWidth - TRACK_HEADER_W;
+      if (laneWidth <= 40 || scroller.scrollWidth <= scroller.clientWidth) return;
+
+      const margin = Math.min(48, laneWidth * 0.12);
+      const visibleLeft = scroller.scrollLeft;
+      const visibleRight = visibleLeft + laneWidth;
+      const px = pxPerSecRef.current;
+      const playheadX = t * px;
+      const prevX = prevTime * px;
+
+      if (prevX < visibleRight - margin && playheadX >= visibleRight - margin) {
+        scroller.scrollLeft = Math.max(0, playheadX - Math.min(80, laneWidth * 0.15));
+      } else if (
+        t < prevTime &&
+        prevX > visibleLeft + margin &&
+        playheadX <= visibleLeft + margin
+      ) {
+        scroller.scrollLeft = Math.max(0, playheadX - laneWidth + Math.min(80, laneWidth * 0.15));
+      }
+    });
+  }, [clock]);
+
+  // Re-sync playhead DOM synchronously after React re-renders (zoom, project edits)
+  useLayoutEffect(() => {
+    if (playheadRef.current) {
+      playheadRef.current.style.left = `${TRACK_HEADER_W + clock.getTime() * pxPerSecRef.current - 7}px`;
+    }
+  }, [clock, pxPerSec, project]);
+
+  // Scroll playhead into view when playback starts
+  useEffect(() => {
+    const prevPlaying = wasPlayingRef.current;
+    wasPlayingRef.current = isPlaying;
+    const t = clock.getTime();
+    prevPlaybackTimeRef.current = t;
+
+    const scroller = scrollRef.current;
+    if (!isPlaying || prevPlaying || !scroller) return;
+    const laneWidth = scroller.clientWidth - TRACK_HEADER_W;
+    if (laneWidth <= 40 || scroller.scrollWidth <= scroller.clientWidth) return;
+
+    const margin = Math.min(48, laneWidth * 0.12);
+    const visibleLeft = scroller.scrollLeft;
+    const visibleRight = visibleLeft + laneWidth;
+    const playheadX = t * pxPerSecRef.current;
+
+    if (playheadX < visibleLeft || playheadX >= visibleRight - margin) {
+      scroller.scrollLeft = Math.max(0, playheadX - Math.min(80, laneWidth * 0.15));
+    }
+  }, [isPlaying, clock]);
 
   const startResizeTimeline = (e: React.PointerEvent) => {
     e.preventDefault();
@@ -545,21 +700,11 @@ export function Timeline({
     if (!scroller) return;
     const avail = Math.max(300, scroller.clientWidth - TRACK_HEADER_W - 60);
     const nextPx = Math.max(8, Math.min(240, Math.floor(avail / Math.max(totalDuration + 1, 4))));
+    pendingZoomScrollRef.current = 0;
+    pxPerSecRef.current = nextPx;
     setPxPerSec(nextPx);
     scroller.scrollLeft = 0;
   };
-
-  const canSplit = useMemo(() => {
-    for (const t of orderedTracks) {
-      for (const c of t.clips) {
-        if (selectedClipIds.size > 0 && !selectedClipIds.has(c.id)) continue;
-        if (currentTime > c.start + 0.15 && currentTime < c.start + c.duration - 0.15) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }, [orderedTracks, selectedClipIds, currentTime]);
 
   interface SnapTarget {
     time: number;
@@ -571,7 +716,7 @@ export function Timeline({
   const getSnapTargets = (excludeIds: Set<string>): SnapTarget[] => {
     const targets: SnapTarget[] = [
       { time: 0, kind: 'clip', priority: 2 },
-      { time: currentTime, kind: 'clip', priority: 2 },
+      { time: clock.getTime(), kind: 'clip', priority: 2 },
     ];
     for (const t of tracksRef.current) {
       for (const c of t.clips) {
@@ -779,6 +924,17 @@ export function Timeline({
       return c.start >= origEnd - 0.02 ? Math.min(minStart, c.start) : minStart;
     }, Infinity);
 
+    const clipAsset = clip.assetId ? project.assets[clip.assetId] : undefined;
+    const clipSpeed = clip.speed ?? 1;
+    const hasMediaTrim = clip.assetId !== undefined && clipAsset?.type !== 'image';
+    const isMediaWithDur =
+      (clipAsset?.type === 'video' || clipAsset?.type === 'audio') &&
+      typeof clipAsset.duration === 'number' &&
+      clipAsset.duration > 0;
+    const maxMediaDur = isMediaWithDur
+      ? Math.max(0.2, (clipAsset!.duration! - origTrimStart) / clipSpeed)
+      : Infinity;
+
     const onMove = (ev: PointerEvent) => {
       const dxSec = (ev.clientX - startClientX) / pxPerSec;
       const shouldRecord = !recorded;
@@ -787,7 +943,7 @@ export function Timeline({
       if (isMultiMove) {
         const clampedDx = Math.max(-minOrigStart, dxSec);
         const snappedLead = applySnap(Math.max(0, origStart + clampedDx), activeSelection, ev.altKey);
-        const effectiveDx = snappedLead - origStart;
+        const effectiveDx = Math.max(-minOrigStart, snappedLead - origStart);
         const updates: Record<string, number> = {};
         for (const [id, s] of batchOrigins.entries()) {
           updates[id] = Math.max(0, Number((s + effectiveDx).toFixed(2)));
@@ -806,8 +962,7 @@ export function Timeline({
         setHoverTrackId(hoveredTrack.id !== currentTrackId ? hoveredTrack.id : null);
 
         const safeStart = resolveNonOverlappingStart(
-          hoveredTrack,
-          clip.id,
+          hoveredTrack.clips.filter((c) => c.id !== clip.id),
           snappedStart,
           origDur
         );
@@ -821,7 +976,9 @@ export function Timeline({
           });
         }
       } else if (mode === 'trim-left') {
-        const minAllowedStart = leftLimit;
+        const minAllowedStart = hasMediaTrim
+          ? Math.max(leftLimit, Number((origStart - origTrimStart / clipSpeed).toFixed(2)))
+          : leftLimit;
         const maxAllowedStart = Number((origEnd - 0.2).toFixed(2));
         const rawStart = Math.max(minAllowedStart, Math.min(maxAllowedStart, origStart + dxSec));
         const snappedStart = Math.max(
@@ -830,7 +987,9 @@ export function Timeline({
         );
         const actualDx = snappedStart - origStart;
         const nextDur = Math.max(0.2, Number((origDur - actualDx).toFixed(2)));
-        const nextTrim = Math.max(0, Number((origTrimStart + actualDx).toFixed(2)));
+        const nextTrim = hasMediaTrim
+          ? Math.max(0, Number((origTrimStart + actualDx * clipSpeed).toFixed(2)))
+          : origTrimStart;
         onUpdateClip(
           clip.id,
           (c) => ({ ...c, start: snappedStart, duration: nextDur, trimStart: nextTrim }),
@@ -838,7 +997,10 @@ export function Timeline({
         );
       } else if (mode === 'trim-right') {
         const minAllowedEnd = Number((origStart + 0.2).toFixed(2));
-        const maxAllowedEnd = rightLimit;
+        const maxAllowedEnd = Math.max(
+          minAllowedEnd,
+          Math.min(rightLimit, Number((origStart + maxMediaDur).toFixed(2)))
+        );
         const rawEnd = Math.max(minAllowedEnd, Math.min(maxAllowedEnd, origEnd + dxSec));
         const snappedEnd = Math.max(
           minAllowedEnd,
@@ -867,11 +1029,34 @@ export function Timeline({
     e.stopPropagation();
     const startClientX = e.clientX;
     const origSeam = rightClip.start;
+    const leftAsset = leftClip.assetId ? project.assets[leftClip.assetId] : undefined;
+    const rightAsset = rightClip.assetId ? project.assets[rightClip.assetId] : undefined;
+    const leftSpeed = leftClip.speed ?? 1;
+    const rightSpeed = rightClip.speed ?? 1;
+    const rightTrimAvail =
+      rightClip.assetId !== undefined && rightAsset?.type !== 'image'
+        ? (rightClip.trimStart ?? 0) / rightSpeed
+        : Infinity;
     const minSeam = Math.max(
       leftClip.start + 0.2,
-      rightClip.assetId !== undefined ? origSeam - (rightClip.trimStart ?? 0) : leftClip.start + 0.2
+      Number((origSeam - rightTrimAvail).toFixed(2))
     );
-    const maxSeam = Number((rightClip.start + rightClip.duration - 0.2).toFixed(2));
+    const leftAssetMaxEnd =
+      (leftAsset?.type === 'video' || leftAsset?.type === 'audio') &&
+      typeof leftAsset.duration === 'number' &&
+      leftAsset.duration > 0
+        ? Math.max(
+            origSeam,
+            leftClip.start + (leftAsset.duration - (leftClip.trimStart ?? 0)) / leftSpeed
+          )
+        : Infinity;
+    const maxSeam = Math.max(
+      minSeam,
+      Math.min(
+        Number((rightClip.start + rightClip.duration - 0.2).toFixed(2)),
+        Number(leftAssetMaxEnd.toFixed(2))
+      )
+    );
     const excludeBoth = new Set([leftClip.id, rightClip.id]);
     let recorded = false;
 
@@ -931,16 +1116,12 @@ export function Timeline({
       {/* Zen Minimalist Timeline Sub-toolbar */}
       <div className="h-10 shrink-0 px-3 border-b border-gray-100 flex items-center justify-between text-xs text-gray-700">
         <div className="flex items-center gap-1">
-          <button
-            onClick={onSplitClip}
-            disabled={!canSplit}
-            aria-label="在播放头位置切断片段"
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg hover:bg-gray-100 disabled:opacity-35 disabled:pointer-events-none text-xs font-medium text-gray-700 hover:text-gray-900 transition-colors cursor-pointer"
-            title="在播放头位置一刀切断 (快捷键 S)"
-          >
-            <Scissors className="w-3.5 h-3.5" />
-            <span>切断</span>
-          </button>
+          <SplitClipButton
+            clock={clock}
+            orderedTracks={orderedTracks}
+            selectedClipIds={selectedClipIds}
+            onSplitClip={onSplitClip}
+          />
 
           <button
             onClick={onAddSubtitle}
@@ -1048,7 +1229,7 @@ export function Timeline({
           <div className="h-4 w-px bg-gray-200 mx-1" />
 
           <button
-            onClick={() => setPxPerSec((z) => Math.max(8, Math.round(z * 0.75)))}
+            onClick={() => zoomTo((z) => z * 0.75, 'playhead')}
             aria-label="缩小时间轴"
             className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-gray-100 text-gray-600 hover:text-gray-900 cursor-pointer"
             title="缩小时间轴"
@@ -1061,11 +1242,11 @@ export function Timeline({
             max={240}
             aria-label="时间轴缩放滑块"
             value={pxPerSec}
-            onChange={(e) => setPxPerSec(Number(e.target.value))}
+            onChange={(e) => zoomTo(() => Number(e.target.value), 'playhead')}
             className="w-20 accent-gray-800 h-1.5 cursor-pointer"
           />
           <button
-            onClick={() => setPxPerSec((z) => Math.min(240, Math.round(z * 1.3)))}
+            onClick={() => zoomTo((z) => z * 1.3, 'playhead')}
             aria-label="放大时间轴"
             className="w-7 h-7 rounded-lg flex items-center justify-center hover:bg-gray-100 text-gray-600 hover:text-gray-900 cursor-pointer"
             title="放大时间轴"
@@ -1079,14 +1260,6 @@ export function Timeline({
       <div
         ref={scrollRef}
         className="flex-1 overflow-auto relative"
-        onWheel={(e) => {
-          if (e.ctrlKey || e.metaKey) {
-            e.preventDefault();
-            setPxPerSec((z) =>
-              Math.max(8, Math.min(240, Math.round(z * (e.deltaY < 0 ? 1.15 : 0.85))))
-            );
-          }
-        }}
       >
         <div
           ref={tracksContainerRef}
@@ -1350,7 +1523,7 @@ export function Timeline({
                                 ? 'inline-flex bg-amber-600 text-white shadow-2xs'
                                 : 'hidden group-hover/track:inline-flex focus-visible:inline-flex text-gray-600 hover:bg-gray-100 hover:text-gray-900'
                             }`}
-                            title={soloTrackIds.has(track.id) ? '取消独奏 (S)' : '独奏此轨声音 (S)'}
+                            title={soloTrackIds.has(track.id) ? '取消独奏' : '独奏此轨声音'}
                           >
                             S
                           </button>
@@ -1567,9 +1740,10 @@ export function Timeline({
 
           {/* Tactile Grabbable Vermilion Playhead (Direct Scrub from Handle OR Anywhere on Red Line!) */}
           <div
+            ref={playheadRef}
             onPointerDown={startPlayheadScrub}
             className="group/ph absolute top-0 bottom-0 z-35 cursor-grab active:cursor-grabbing"
-            style={{ left: TRACK_HEADER_W + currentTime * pxPerSec - 7, width: 14 }}
+            style={{ left: TRACK_HEADER_W + clock.getTime() * pxPerSec - 7, width: 14 }}
             title="按住红线任意位置左右拖动播放头"
           >
             <div className="mx-auto w-3.5 h-3.5 bg-[#EF4444] rounded-b-md shadow-sm ring-2 ring-white/90 group-hover/ph:scale-115 transition-transform" />

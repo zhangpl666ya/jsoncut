@@ -4,9 +4,11 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.IO.Pipes;
 using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
@@ -15,6 +17,12 @@ using Microsoft.Web.WebView2.WinForms;
 
 class JsonCutWindow : Form {
     static readonly string AppName = "JsonCut";
+    const string SingleInstanceMutexName = @"Local\JsonCut_SingleInstance_Mutex_v1";
+    const string SingleInstancePipeName = "JsonCut_SingleInstance_Pipe_v1";
+    const int SW_RESTORE = 9;
+    const int ASFW_ANY = -1;
+    const uint JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000;
+    const int JobObjectExtendedLimitInformation = 9;
     static readonly string AppDir = AppDomain.CurrentDomain.BaseDirectory;
     static readonly string ProjectRoot = Path.GetFullPath(Path.Combine(AppDir, ".."));
     static readonly string DataDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "JsonCut");
@@ -49,8 +57,43 @@ class JsonCutWindow : Form {
     [StructLayout(LayoutKind.Sequential)]
     struct MARGINS { public int Left, Right, Top, Bottom; }
 
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_BASIC_LIMIT_INFORMATION {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct IO_COUNTERS {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
     [DllImport("user32.dll")] static extern bool SetProcessDpiAwarenessContext(IntPtr how);
     [DllImport("user32.dll")] static extern bool SetForegroundWindow(IntPtr h);
+    [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll")] static extern bool AllowSetForegroundWindow(int dwProcessId);
     [DllImport("user32.dll")] static extern bool IsIconic(IntPtr h);
     [DllImport("user32.dll")] static extern bool IsZoomed(IntPtr h);
     [DllImport("user32.dll")] static extern bool ShowWindow(IntPtr h, int how);
@@ -59,12 +102,23 @@ class JsonCutWindow : Form {
     [DllImport("user32.dll")] static extern int GetSystemMetrics(int nIndex);
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int val, int size);
     [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr h, ref MARGINS pMarInset);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, IntPtr lpJobObjectInfo, uint cbJobObjectInfoLength);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr hObject);
 
     readonly WebView2 web = new WebView2();
     readonly Label splash = new Label();
     readonly float scale;
-    readonly string initialProjectArg;
+    readonly object ipcLock = new object();
+    string initialProjectArg;
+    string pendingExternalProject;
+    bool pendingActivate;
+    bool serverStartRequested;
+    bool webReady;
+    volatile bool closing;
     Process serverProc;
+    IntPtr serverJobHandle = IntPtr.Zero;
     bool lastMaximized;
 
     [STAThread]
@@ -73,17 +127,130 @@ class JsonCutWindow : Form {
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
 
-        if (args.Length == 0) {
-            foreach (var p in Process.GetProcessesByName(AppName)
-                .Where(p => p.Id != Process.GetCurrentProcess().Id && p.MainWindowHandle != IntPtr.Zero)) {
-                if (IsIconic(p.MainWindowHandle)) ShowWindow(p.MainWindowHandle, 9);
-                SetForegroundWindow(p.MainWindowHandle);
+        var projectArg = ExtractProjectArg(args);
+
+        bool createdNew;
+        using (var mutex = new Mutex(true, SingleInstanceMutexName, out createdNew)) {
+            if (!createdNew) {
+                AllowSetForegroundWindow(ASFW_ANY);
+                SendToRunningInstance(projectArg);
+                return;
+            }
+
+            Directory.CreateDirectory(DataDir);
+            using (var stopPipeEvent = new ManualResetEvent(false)) {
+                var window = new JsonCutWindow(projectArg);
+                var pipeThread = StartSingleInstancePipeServer(window, stopPipeEvent);
+                try {
+                    Application.Run(window);
+                } finally {
+                    stopPipeEvent.Set();
+                    try { pipeThread.Join(500); } catch { }
+                    window.StopServer();
+                }
+            }
+        }
+    }
+
+    static string ExtractProjectArg(string[] args) {
+        if (args == null || args.Length == 0) return "";
+        string raw = null;
+        for (int i = 0; i < args.Length; i++) {
+            if (string.IsNullOrWhiteSpace(args[i])) continue;
+            if (args[i] == "--project" && i + 1 < args.Length) {
+                raw = args[++i];
+                break;
+            }
+            if (!args[i].StartsWith("-")) {
+                raw = args[i];
+                break;
+            }
+        }
+        if (string.IsNullOrWhiteSpace(raw)) return "";
+        var cleaned = raw.Trim().Trim('"');
+        try {
+            return Path.GetFullPath(cleaned);
+        } catch {
+            return cleaned;
+        }
+    }
+
+    static string NormalizeExternalProjectPath(string rawPath) {
+        if (string.IsNullOrWhiteSpace(rawPath)) return null;
+        var trimmed = rawPath.Trim().Trim('"');
+        if (!trimmed.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) return null;
+        try {
+            return Path.GetFullPath(trimmed);
+        } catch {
+            return trimmed;
+        }
+    }
+
+    static void SendToRunningInstance(string payload) {
+        var sw = Stopwatch.StartNew();
+        while (sw.ElapsedMilliseconds < 4000) {
+            try {
+                using (var client = new NamedPipeClientStream(".", SingleInstancePipeName, PipeDirection.InOut)) {
+                    int remaining = Math.Max(200, 4000 - (int)sw.ElapsedMilliseconds);
+                    client.Connect(remaining);
+                    using (var writer = new StreamWriter(client, new UTF8Encoding(false), 1024, true))
+                    using (var reader = new StreamReader(client, Encoding.UTF8, false, 1024, true)) {
+                        writer.WriteLine(payload ?? "");
+                        writer.Flush();
+                        reader.ReadLine();
+                    }
+                    return;
+                }
+            } catch (TimeoutException) {
+                return;
+            } catch (IOException) {
+                Thread.Sleep(50);
+            } catch {
                 return;
             }
         }
+    }
 
-        Directory.CreateDirectory(DataDir);
-        Application.Run(new JsonCutWindow(args.Length > 0 ? args[0] : null));
+    static Thread StartSingleInstancePipeServer(JsonCutWindow window, ManualResetEvent stopEvent) {
+        var thread = new Thread(() => {
+            while (!stopEvent.WaitOne(0)) {
+                NamedPipeServerStream server = null;
+                try {
+                    server = new NamedPipeServerStream(
+                        SingleInstancePipeName,
+                        PipeDirection.InOut,
+                        4,
+                        PipeTransmissionMode.Byte,
+                        PipeOptions.Asynchronous);
+
+                    var ar = server.BeginWaitForConnection(null, null);
+                    int signaled = WaitHandle.WaitAny(new WaitHandle[] { ar.AsyncWaitHandle, stopEvent });
+                    if (signaled != 0) break;
+
+                    server.EndWaitForConnection(ar);
+
+                    string line;
+                    using (var reader = new StreamReader(server, Encoding.UTF8, false, 1024, true))
+                    using (var writer = new StreamWriter(server, new UTF8Encoding(false), 1024, true)) {
+                        line = reader.ReadLine();
+                        writer.WriteLine("OK");
+                        writer.Flush();
+                    }
+
+                    window.EnqueueExternalActivation(line ?? "");
+                } catch {
+                    if (stopEvent.WaitOne(0)) break;
+                    Thread.Sleep(50);
+                } finally {
+                    if (server != null) {
+                        try { server.Dispose(); } catch { }
+                    }
+                }
+            }
+        });
+        thread.IsBackground = true;
+        thread.Start();
+        return thread;
     }
 
     JsonCutWindow(string initialArg) {
@@ -120,8 +287,12 @@ class JsonCutWindow : Form {
             }
         };
 
-        Shown += async (s, e) => await StartAsync();
+        Shown += async (s, e) => {
+            ProcessPendingIpc();
+            await StartAsync();
+        };
         FormClosing += (s, e) => {
+            closing = true;
             SaveBounds();
             StopServer();
         };
@@ -268,17 +439,141 @@ class JsonCutWindow : Form {
 
         serverProc = proc;
         proc.Start();
+        AssignServerToKillOnCloseJob(proc);
         proc.BeginOutputReadLine();
         proc.BeginErrorReadLine();
         return tcs.Task;
     }
 
-    void StopServer() {
+    void AssignServerToKillOnCloseJob(Process proc) {
         try {
-            if (serverProc != null && !serverProc.HasExited) {
-                serverProc.Kill();
+            var job = CreateJobObject(IntPtr.Zero, null);
+            if (job == IntPtr.Zero) return;
+
+            var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION {
+                BasicLimitInformation = new JOBOBJECT_BASIC_LIMIT_INFORMATION {
+                    LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+                }
+            };
+            int length = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+            IntPtr ptr = Marshal.AllocHGlobal(length);
+            bool ok;
+            try {
+                Marshal.StructureToPtr(info, ptr, false);
+                ok = SetInformationJobObject(job, JobObjectExtendedLimitInformation, ptr, (uint)length);
+            } finally {
+                Marshal.FreeHGlobal(ptr);
+            }
+
+            if (!ok || !AssignProcessToJobObject(job, proc.Handle)) {
+                CloseHandle(job);
+                return;
+            }
+
+            var prev = Interlocked.Exchange(ref serverJobHandle, job);
+            if (prev != IntPtr.Zero) {
+                try { CloseHandle(prev); } catch { }
             }
         } catch { }
+    }
+
+    public void StopServer() {
+        var proc = Interlocked.Exchange(ref serverProc, null);
+        if (proc != null) {
+            try {
+                if (!proc.HasExited) {
+                    KillProcessTree(proc.Id);
+                    if (!proc.HasExited) {
+                        proc.Kill();
+                    }
+                }
+            } catch { }
+            try { proc.Dispose(); } catch { }
+        }
+        var job = Interlocked.Exchange(ref serverJobHandle, IntPtr.Zero);
+        if (job != IntPtr.Zero) {
+            try { CloseHandle(job); } catch { }
+        }
+    }
+
+    static void KillProcessTree(int pid) {
+        try {
+            using (var killer = Process.Start(new ProcessStartInfo("taskkill", "/T /F /PID " + pid) {
+                UseShellExecute = false,
+                CreateNoWindow = true,
+                WindowStyle = ProcessWindowStyle.Hidden,
+            })) {
+                if (killer != null) {
+                    killer.WaitForExit(2500);
+                }
+            }
+        } catch { }
+    }
+
+    public void EnqueueExternalActivation(string rawPath) {
+        var cleanPath = NormalizeExternalProjectPath(rawPath);
+        lock (ipcLock) {
+            pendingActivate = true;
+            if (!string.IsNullOrEmpty(cleanPath)) {
+                pendingExternalProject = cleanPath;
+            }
+        }
+        try {
+            if (!IsDisposed && IsHandleCreated && !closing) {
+                BeginInvoke((Action)ProcessPendingIpc);
+            }
+        } catch { }
+    }
+
+    void MarkWebReady() {
+        webReady = true;
+        ProcessPendingIpc();
+    }
+
+    void BringToFrontFromExternal() {
+        if (IsDisposed || closing) return;
+        if (WindowState == FormWindowState.Minimized || IsIconic(Handle)) {
+            ShowWindow(Handle, SW_RESTORE);
+        }
+        if (!Visible) Show();
+        Activate();
+        SetForegroundWindow(Handle);
+        if (GetForegroundWindow() != Handle && Visible) {
+            bool prevTop = TopMost;
+            try {
+                TopMost = true;
+                SetForegroundWindow(Handle);
+            } finally {
+                TopMost = prevTop;
+            }
+        }
+    }
+
+    void ProcessPendingIpc() {
+        if (IsDisposed || closing) return;
+        bool shouldActivate = false;
+        string projectToOpen = null;
+        lock (ipcLock) {
+            if (pendingActivate) {
+                shouldActivate = true;
+                pendingActivate = false;
+            }
+            if (!string.IsNullOrEmpty(pendingExternalProject)) {
+                if (!serverStartRequested) {
+                    initialProjectArg = pendingExternalProject;
+                    pendingExternalProject = null;
+                } else if (webReady) {
+                    projectToOpen = pendingExternalProject;
+                    pendingExternalProject = null;
+                }
+            }
+        }
+        if (shouldActivate) {
+            BringToFrontFromExternal();
+        }
+        if (!string.IsNullOrEmpty(projectToOpen)) {
+            PostToWeb(new { type = "open-project", path = projectToOpen });
+        }
     }
 
     async Task StartAsync() {
@@ -303,6 +598,15 @@ class JsonCutWindow : Form {
             splash.Visible = false;
             web.Focus();
             PostToWeb(new { type = "window-state", maximized = WindowState == FormWindowState.Maximized });
+            if (e.IsSuccess && !webReady) {
+                var fallbackTimer = new System.Windows.Forms.Timer { Interval = 1000 };
+                fallbackTimer.Tick += (ts, te) => {
+                    fallbackTimer.Stop();
+                    fallbackTimer.Dispose();
+                    if (!webReady && !IsDisposed && !closing) MarkWebReady();
+                };
+                fallbackTimer.Start();
+            }
         };
 
         web.CoreWebView2.WebMessageReceived += (s, e) => {
@@ -313,7 +617,9 @@ class JsonCutWindow : Form {
 
                 if (dict != null && dict.ContainsKey("type")) {
                     var kind = Convert.ToString(dict["type"]);
-                    if (kind == "pick-json") {
+                    if (kind == "web-ready") {
+                        BeginInvoke((Action)MarkWebReady);
+                    } else if (kind == "pick-json") {
                         BeginInvoke((Action)PickProjectJson);
                     } else if (kind == "pick-media") {
                         BeginInvoke((Action)PickMediaFiles);
@@ -333,21 +639,33 @@ class JsonCutWindow : Form {
                     } else if (kind == "window-close") {
                         BeginInvoke((Action)Close);
                     }
-                } else if (str == "drop") {
-                    var dropped = e.AdditionalObjects.OfType<CoreWebView2File>().FirstOrDefault();
-                    if (dropped != null && !string.IsNullOrEmpty(dropped.Path)) {
-                        var p = dropped.Path;
-                        BeginInvoke((Action)(() => HandleDroppedFile(p)));
+                } else if (str == "drop" && e.AdditionalObjects != null) {
+                    var paths = e.AdditionalObjects
+                        .OfType<CoreWebView2File>()
+                        .Select(f => f != null ? f.Path : null)
+                        .Where(p => !string.IsNullOrEmpty(p))
+                        .ToList();
+                    if (paths.Count > 0) {
+                        BeginInvoke((Action)(() => HandleDroppedFiles(paths)));
                     }
                 }
             } catch { }
         };
 
         try {
+            lock (ipcLock) {
+                if (!string.IsNullOrEmpty(pendingExternalProject)) {
+                    initialProjectArg = pendingExternalProject;
+                    pendingExternalProject = null;
+                }
+                serverStartRequested = true;
+            }
             var url = await StartBridgeServerAsync();
             web.CoreWebView2.Navigate(url);
         } catch (Exception ex) {
-            splash.Text = "启动 JsonCut 后台服务失败：\n\n" + ex.Message;
+            if (!IsDisposed && !closing) {
+                splash.Text = "启动 JsonCut 后台服务失败：\n\n" + ex.Message;
+            }
         }
     }
 
@@ -374,10 +692,37 @@ class JsonCutWindow : Form {
         }
     }
 
-    void HandleDroppedFile(string filePath) {
+    static bool IsProjectJsonFile(string filePath) {
         var name = Path.GetFileName(filePath).ToLowerInvariant();
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
-        if (ext == ".json" && name != "编曲.json" && !name.EndsWith(".谱.json")) {
+        return ext == ".json" && name != "编曲.json" && !name.EndsWith(".谱.json");
+    }
+
+    void HandleDroppedFiles(IEnumerable<string> filePaths) {
+        var projectFiles = new List<string>();
+        var mediaFiles = new List<string>();
+        foreach (var filePath in filePaths) {
+            if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) continue;
+            if (IsProjectJsonFile(filePath)) {
+                projectFiles.Add(filePath);
+            } else {
+                mediaFiles.Add(filePath);
+            }
+        }
+
+        if (projectFiles.Count > 0) {
+            PostToWeb(new { type = "open-project", path = projectFiles[projectFiles.Count - 1] });
+        }
+        foreach (var mediaPath in mediaFiles) {
+            HandleDroppedFile(mediaPath);
+        }
+    }
+
+    void HandleDroppedFile(string filePath) {
+        if (string.IsNullOrWhiteSpace(filePath) || !File.Exists(filePath)) return;
+        var name = Path.GetFileName(filePath).ToLowerInvariant();
+        var ext = Path.GetExtension(filePath).ToLowerInvariant();
+        if (IsProjectJsonFile(filePath)) {
             PostToWeb(new { type = "open-project", path = filePath });
         } else if (name == "编曲.json" || name.EndsWith(".谱.json") || ext == ".mp3" || ext == ".wav" || ext == ".m4a" || ext == ".aac" || ext == ".flac" || ext == ".ogg") {
             PostToWeb(new { type = "import-jsonsound", path = filePath });

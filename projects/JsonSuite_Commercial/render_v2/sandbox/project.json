@@ -1,0 +1,162 @@
+{
+  "version": "1.0",
+  "meta": {
+    "title": "JsonCut × JsonSound 商业宣传片",
+    "width": 1280,
+    "height": 720,
+    "fps": 30,
+    "background": "#F8FAFC"
+  },
+  "assets": {
+    "clip_open": {
+      "type": "video",
+      "src": "C:\\Users\\39173\\Desktop\\jsoncut\\projects\\JsonSuite_Commercial\\media\\s02_reveal.mp4",
+      "duration": 4.0
+    },
+    "clip_main": {
+      "type": "video",
+      "src": "C:\\Users\\39173\\Desktop\\jsoncut\\projects\\JsonSuite_Commercial\\media\\s07_climax.mp4",
+      "duration": 4.0
+    },
+    "bgm_score": {
+      "type": "audio",
+      "src": "C:\\Users\\39173\\Desktop\\jsoncut\\projects\\JsonSuite_Commercial\\score_v2\\出\\成品.wav",
+      "sheetSrc": "C:\\Users\\39173\\Desktop\\jsoncut\\projects\\JsonSuite_Commercial\\score_v2\\出\\成品.谱.json",
+      "scoreSrc": "C:\\Users\\39173\\Desktop\\jsoncut\\projects\\JsonSuite_Commercial\\score_v2\\编曲.json",
+      "duration": 30.0
+    }
+  },
+  "tracks": [
+    {
+      "id": "track_v1",
+      "type": "video",
+      "name": "主视频轨",
+      "clips": [
+        {
+          "id": "v_01",
+          "name": "01 开场主视觉",
+          "assetId": "clip_open",
+          "start": 0,
+          "duration": 3.75,
+          "trimStart": 0,
+          "speed": 1,
+          "volume": 0,
+          "fadeIn": 0.2,
+          "fadeOut": 0,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          },
+          "ffmpegFilter": ""
+        },
+        {
+          "id": "v_02",
+          "name": "02 产品特写镜头",
+          "assetId": "clip_main",
+          "start": 3.75,
+          "duration": 3.75,
+          "trimStart": 0,
+          "speed": 1,
+          "volume": 0,
+          "fadeIn": 0,
+          "fadeOut": 0.2,
+          "transform": {
+            "x": 0,
+            "y": 0,
+            "scale": 1,
+            "rotation": 0,
+            "opacity": 1
+          },
+          "ffmpegFilter": ""
+        }
+      ]
+    },
+    {
+      "id": "track_t1",
+      "type": "text",
+      "name": "主标题字幕",
+      "clips": [
+        {
+          "id": "t_01",
+          "name": "主标题",
+          "text": "保存即渲染 · 所见即所得",
+          "start": 0.2,
+          "duration": 3.55,
+          "transform": {
+            "x": 0,
+            "y": 150,
+            "scale": 1,
+            "opacity": 1
+          },
+          "style": {
+            "fontSize": 44,
+            "fontWeight": 700,
+            "color": "#FFFFFF",
+            "backgroundColor": "rgba(37,99,235,0.94)",
+            "strokeColor": "#000000",
+            "strokeWidth": 0,
+            "padding": 16,
+            "borderRadius": 12,
+            "align": "center"
+          }
+        },
+        {
+          "id": "t_02",
+          "name": "卡点副标题",
+          "text": "蓝色节拍刻度 · 精准磁吸对齐",
+          "start": 3.75,
+          "duration": 3.5,
+          "transform": {
+            "x": 0,
+            "y": 210,
+            "scale": 1,
+            "opacity": 1
+          },
+          "style": {
+            "fontSize": 36,
+            "fontWeight": 700,
+            "color": "#FFFFFF",
+            "backgroundColor": "rgba(37,99,235,0.92)",
+            "strokeColor": "#000000",
+            "strokeWidth": 0,
+            "padding": 14,
+            "borderRadius": 10,
+            "align": "center"
+          }
+        }
+      ]
+    },
+    {
+      "id": "track_a1",
+      "type": "audio",
+      "name": "JsonSound 原创配乐 (128 BPM)",
+      "clips": [
+        {
+          "id": "a_01",
+          "name": "JsonSound 商业配乐 (-14 LUFS)",
+          "assetId": "bgm_score",
+          "start": 0,
+          "duration": 11.25,
+          "trimStart": 0,
+          "volume": 0.85,
+          "fadeIn": 0,
+          "fadeOut": 0.4
+        }
+      ]
+    }
+  ],
+  "annotations": [
+    {
+      "id": "pin_demo_1",
+      "time": 1.88,
+      "clipId": "t_01",
+      "x": -120,
+      "y": 150,
+      "text": "字幕居中对齐，字号再放大 6px",
+      "resolved": true
+    }
+  ]
+}

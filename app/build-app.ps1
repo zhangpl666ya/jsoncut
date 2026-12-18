@@ -4,15 +4,27 @@ $here = Split-Path $MyInvocation.MyCommand.Path
 $root = Split-Path $here
 $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 
-# 确保 WebView2 运行时 DLL 在 app 目录内（自包含，不依赖外部目录）
-$aiSoundApp = "C:\Users\39173\Desktop\JsonSound\程序"
+# 确保 WebView2 运行时 DLL 在 app 目录内（自包含，不依赖外部目录；优先使用环境变量或同级 JsonSound 目录）
+$jsonSoundAppCandidates = @()
+if ($env:JSONSOUND_APP_DIR) { $jsonSoundAppCandidates += $env:JSONSOUND_APP_DIR }
+if ($env:JSONSOUND_DIR) { $jsonSoundAppCandidates += (Join-Path $env:JSONSOUND_DIR "程序") }
+$jsonSoundAppCandidates += (Join-Path (Split-Path $root) "JsonSound\程序")
+
 foreach ($dll in @("Microsoft.Web.WebView2.Core.dll", "Microsoft.Web.WebView2.WinForms.dll", "WebView2Loader.dll")) {
   $dst = Join-Path $here $dll
   if (-not (Test-Path $dst)) {
-    $src = Join-Path $aiSoundApp $dll
-    if (Test-Path $src) {
-      Copy-Item $src $dst -Force
+    foreach ($candidateDir in $jsonSoundAppCandidates) {
+      if (-not $candidateDir) { continue }
+      $src = Join-Path $candidateDir $dll
+      if (Test-Path $src) {
+        Copy-Item $src $dst -Force
+        break
+      }
     }
+  }
+  if (-not (Test-Path $dst)) {
+    Write-Error "Missing WebView2 runtime DLL: $dst (set JSONSOUND_APP_DIR or place sibling JsonSound\程序)"
+    exit 1
   }
 }
 
