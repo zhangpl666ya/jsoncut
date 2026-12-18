@@ -5,6 +5,7 @@ import {
   ChevronDown,
   Download,
   ExternalLink,
+  Keyboard,
   PanelLeft,
   Redo2,
   Settings2,
@@ -36,6 +37,7 @@ interface TopBarProps {
   onToggleAssets: () => void;
   onOpenProjectHub: () => void;
   onOpenProjectSettings: () => void;
+  onOpenShortcuts?: () => void;
   onUndo: () => void;
   onRedo: () => void;
   onOpenPath: (path: string) => Promise<boolean>;
@@ -68,6 +70,7 @@ export function TopBar({
   onToggleAssets,
   onOpenProjectHub,
   onOpenProjectSettings,
+  onOpenShortcuts,
   onUndo,
   onRedo,
   onOpenPath,
@@ -230,6 +233,16 @@ export function TopBar({
 
       {/* Right: Undo/Redo + Export Popover + Frameless Window Controls */}
       <div className="flex items-center gap-1 shrink-0">
+        {onOpenShortcuts && (
+          <button
+            onClick={onOpenShortcuts}
+            aria-label="查看快捷键"
+            className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition-colors cursor-pointer"
+            title="快捷键 (?)"
+          >
+            <Keyboard className="w-4 h-4" />
+          </button>
+        )}
         <button
           onClick={onUndo}
           disabled={!canUndo}
@@ -302,7 +315,7 @@ export function TopBar({
           )}
 
           {exportMenuOpen && (
-            <div className="absolute right-0 top-10 w-72 bg-white rounded-xl border border-gray-200/95 shadow-[0_16px_44px_rgba(15,23,42,0.14)] p-3.5 space-y-3.5 z-50">
+            <div className="absolute right-0 top-10 w-72 bg-white rounded-xl border border-gray-200/95 shadow-[0_16px_44px_rgba(15,23,42,0.14)] p-3.5 space-y-3.5 z-50 jt-pop-in">
               {/* MP4 Export Section */}
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-gray-900">

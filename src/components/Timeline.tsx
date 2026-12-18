@@ -1641,6 +1641,21 @@ export function Timeline({
                             </span>
                           </div>
 
+                          {/* Subtitle preview: show what the caption actually says under its name */}
+                          {track.type === 'text' &&
+                            !compact &&
+                            clip.name &&
+                            clip.text &&
+                            clip.text.trim() !== clip.name.trim() &&
+                            width > 90 && (
+                              <div
+                                className="px-2.5 -mt-1 text-[11px] leading-4 text-gray-500 truncate pointer-events-none relative z-10"
+                                title={clip.text}
+                              >
+                                {clip.text}
+                              </div>
+                            )}
+
                           {/* Crisp Real Audio SVG Waveform */}
                           {track.type === 'audio' && asset?.src && (
                             <RealWaveform

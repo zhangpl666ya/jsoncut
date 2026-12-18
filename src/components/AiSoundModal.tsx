@@ -46,6 +46,19 @@ export function AiSoundModal({ open, getCurrentTime, onClose, onImported }: AiSo
     }
   }, [open, getCurrentTime]);
 
+  // Esc closes the dialog (same as 工程设置)
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        e.stopPropagation();
+        onClose();
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open, onClose]);
+
   if (!open) return null;
 
   const filtered = items.filter((i) => i.kind === tab);
@@ -92,11 +105,11 @@ export function AiSoundModal({ open, getCurrentTime, onClose, onImported }: AiSo
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/20 backdrop-blur-[2px] flex items-center justify-center p-6 select-none"
+      className="fixed inset-0 z-50 bg-black/20 backdrop-blur-[2px] flex items-center justify-center p-6 select-none jt-backdrop-in"
       onPointerDown={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden flex flex-col max-h-[80vh]"
+        className="w-full max-w-xl bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden flex flex-col max-h-[80vh] jt-dialog-in"
         onPointerDown={(e) => e.stopPropagation()}
       >
         {/* Header */}

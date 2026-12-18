@@ -35,6 +35,8 @@ declare module 'lucide-react' {
   export const FolderOpen: typeof Icon;
   export const FolderPlus: typeof Icon;
   export const Image: typeof Icon;
+  export const Info: typeof Icon;
+  export const Keyboard: typeof Icon;
   export const Layers: typeof Icon;
   export const LayoutGrid: typeof Icon;
   export const MapPin: typeof Icon;

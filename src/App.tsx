@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AlertCircle, Sparkles, Undo2, X } from 'lucide-react';
+import { AlertCircle, CheckCircle2, Info, Sparkles, Undo2, X } from 'lucide-react';
 import { TopBar } from './components/TopBar.tsx';
 import { PreviewCanvas } from './components/PreviewCanvas.tsx';
 import { Timeline } from './components/Timeline.tsx';
@@ -7,6 +7,7 @@ import { Inspector } from './components/Inspector.tsx';
 import { AiSoundModal } from './components/AiSoundModal.tsx';
 import { ProjectHubModal } from './components/ProjectHubModal.tsx';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal.tsx';
+import { ShortcutsModal } from './components/ShortcutsModal.tsx';
 import { AssetsPanel } from './components/AssetsPanel.tsx';
 import { useProjectSync } from './hooks/useProjectSync.ts';
 import { usePlaybackClock } from './hooks/usePlaybackClock.ts';
@@ -36,6 +37,12 @@ function insertTrackGrouped(tracks: Track[], newTrack: Track): Track[] {
   const next = [...tracks];
   next.splice(idx, 0, newTrack);
   return next;
+}
+
+function toastTone(msg: string): 'error' | 'success' | 'info' {
+  if (/失败|错误|无法|不能|出错|找不到|未找到|冲突/.test(msg)) return 'error';
+  if (/^已|成功|完成|写入|已复制/.test(msg)) return 'success';
+  return 'info';
 }
 
 export default function App() {
@@ -93,6 +100,7 @@ export default function App() {
   const [jsonSoundOpen, setJsonSoundOpen] = useState(false);
   const [projectHubOpen, setProjectHubOpen] = useState(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
+  const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
   const [pinMode, setPinMode] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
@@ -760,6 +768,8 @@ export default function App() {
     [showToast]
   );
 
+  const anyModalOpen = projectHubOpen || projectSettingsOpen || jsonSoundOpen || shortcutsOpen;
+
   // Global keyboard shortcuts: Space, J/K/L shuttle, ArrowLeft/Right frame step, S split, Ctrl+C/V copy/paste, Ctrl+Z undo, M note, Delete
   useEffect(() => {
     const fps = project?.meta?.fps || 30;
@@ -767,6 +777,15 @@ export default function App() {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      // A dialog is on top: don't let Space / S / Delete act on the timeline hidden behind it
+      // (Undo / redo still work, e.g. to step back a live change made in 工程设置.)
+      if (anyModalOpen && !((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key))) return;
+
+      if (e.key === '?' && !e.ctrlKey && !e.metaKey) {
+        e.preventDefault();
+        setShortcutsOpen(true);
         return;
       }
 
@@ -826,7 +845,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [project?.meta?.fps, totalDuration, isPlaying, clock, undo, redo, selectedClipIds, handleDeleteClips, handleSplitClip, handleCopyClips, handlePasteClips]);
+  }, [project?.meta?.fps, totalDuration, isPlaying, clock, undo, redo, selectedClipIds, handleDeleteClips, handleSplitClip, handleCopyClips, handlePasteClips, anyModalOpen]);
 
   if (!project) {
     return (
@@ -844,10 +863,18 @@ export default function App() {
               <div className="break-all text-red-700">{syncError}</div>
             </div>
           ) : (
-            <>
-              <div className="w-6 h-6 border-2 border-gray-300 border-t-gray-900 rounded-full animate-spin mx-auto" />
-              <div className="text-xs text-gray-600">正在连接本地 JsonCut 服务...</div>
-            </>
+            <div className="flex flex-col items-center gap-3 jt-backdrop-in">
+              <div className="relative w-12 h-12">
+                <img
+                  src="/icon.png"
+                  alt=""
+                  className="w-12 h-12 rounded-xl shadow-sm border border-gray-200/80 object-cover"
+                />
+                <div className="absolute -inset-1.5 rounded-2xl border-2 border-transparent border-t-gray-900/70 animate-spin" />
+              </div>
+              <div className="text-[13px] font-semibold text-gray-900 tracking-tight">JsonCut</div>
+              <div className="text-xs text-gray-600">正在连接本地服务，马上就好…</div>
+            </div>
           )}
         </div>
       </div>
@@ -883,6 +910,7 @@ export default function App() {
         onToggleAssets={() => setAssetsOpen((o) => !o)}
         onOpenProjectHub={() => setProjectHubOpen(true)}
         onOpenProjectSettings={() => setProjectSettingsOpen(true)}
+        onOpenShortcuts={() => setShortcutsOpen(true)}
         onUndo={undo}
         onRedo={redo}
         onOpenPath={openProjectFile}
@@ -1034,6 +1062,8 @@ export default function App() {
         }}
       />
 
+      <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
+
       <ProjectSettingsModal
         open={projectSettingsOpen}
         meta={project.meta}
@@ -1048,7 +1078,7 @@ export default function App() {
           aria-live="polite"
           onMouseEnter={pauseAiDiffDismiss}
           onMouseLeave={() => resumeAiDiffDismiss(4000)}
-          className="fixed top-15 right-80 z-40 w-84 bg-white/98 backdrop-blur-md rounded-xl border border-gray-200 shadow-[0_10px_30px_rgba(15,23,42,0.10)] p-3.5 space-y-2.5 select-none"
+          className="fixed top-15 right-80 z-40 w-84 bg-white/98 backdrop-blur-md rounded-xl border border-gray-200 shadow-[0_10px_30px_rgba(15,23,42,0.10)] p-3.5 space-y-2.5 select-none jt-slide-in"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">
@@ -1113,10 +1143,22 @@ export default function App() {
         </div>
       )}
 
-      {/* Minimalist Floating Toast */}
+      {/* Minimalist Floating Toast (tone inferred from the message: error / success / info) */}
       {toast && (
-        <div className="fixed top-14 left-1/2 -translate-x-1/2 z-50 px-3.5 py-1.5 rounded-full bg-[#111827]/92 text-white text-xs shadow-lg backdrop-blur-xs pointer-events-none">
-          {toast}
+        <div
+          key={toast}
+          role="status"
+          aria-live="polite"
+          className="fixed top-14 left-1/2 z-50 max-w-[min(640px,80vw)] pl-2.5 pr-3.5 py-1.5 rounded-full bg-[#111827]/92 text-white text-xs shadow-lg backdrop-blur-xs pointer-events-none flex items-center gap-1.5 jt-toast-in"
+        >
+          {toastTone(toast) === 'error' ? (
+            <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+          ) : toastTone(toast) === 'success' ? (
+            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+          ) : (
+            <Info className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+          )}
+          <span className="truncate">{toast}</span>
         </div>
       )}
     </div>

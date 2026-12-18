@@ -84,14 +84,14 @@ export function ProjectSettingsModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/20 backdrop-blur-[2px] flex items-center justify-center p-6 select-none"
+      className="fixed inset-0 z-50 bg-black/20 backdrop-blur-[2px] flex items-center justify-center p-6 select-none jt-backdrop-in"
       onPointerDown={onClose}
     >
       <div
         role="dialog"
         aria-modal="true"
         aria-label="工程设置"
-        className="w-full max-w-md bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden"
+        className="w-full max-w-md bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden jt-dialog-in"
         onPointerDown={(e) => e.stopPropagation()}
       >
         {/* Header */}
