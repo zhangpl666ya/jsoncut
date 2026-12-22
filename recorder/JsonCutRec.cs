@@ -710,7 +710,8 @@ static class JsonCutRec
         readonly float[] ring = new float[RING * 2];
         readonly ManualResetEvent ready = new ManualResetEvent(false), stop = new ManualResetEvent(false);
         readonly bool system, mic;
-        long flushed;
+        // AAC 编码器会在开头垫 1024 个采样，少送这么多，声音才不会整体晚 21 毫秒
+        long flushed = 1024;
         double total;
         volatile bool failed;
         string opened = "";

@@ -21,6 +21,21 @@ static class WindowProbe
     interface IDevice { [PreserveSig] int Activate(ref Guid iid, int context, IntPtr args, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
     [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IMeter { [PreserveSig] int GetPeak(out float peak); }
+    [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IClient
+    {
+        [PreserveSig] int Initialize(int mode, uint flags, long buffer, long period, IntPtr format, IntPtr session);
+        int S1(); int S2(); int S3(); int S4(); int S5(); int S6();
+        [PreserveSig] int Start(); int S7(); int S8(); int S9();
+        [PreserveSig] int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    }
+    [ComImport, Guid("C8ADBD64-E71E-48A0-A4DE-185C395CD317"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface ICapture
+    {
+        [PreserveSig] int GetBuffer(out IntPtr data, out uint frames, out uint flags, out long pos, out long hns);
+        [PreserveSig] int ReleaseBuffer(uint frames);
+        [PreserveSig] int GetNext(out uint frames);
+    }
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
 
     delegate bool EnumProc(IntPtr h, IntPtr l);
@@ -97,18 +112,54 @@ static class WindowProbe
             Guid iid = typeof(IMeter).GUID;
             if (((IDevices)new DeviceEnumerator()).GetDefault(0, 0, out dev) != 0 || dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return;
             IMeter meter = (IMeter)o;
+            // 同时自己接一路回环，看系统给的时间戳和电平差多少
+            iid = typeof(IClient).GUID;
+            dev.Activate(ref iid, 23, IntPtr.Zero, out o);
+            IClient client = (IClient)o;
+            IntPtr fmt = Marshal.AllocHGlobal(18);
+            Marshal.Copy(new byte[] { 1, 0, 2, 0, 0x80, 0xBB, 0, 0, 0, 0xEE, 2, 0, 4, 0, 16, 0, 0, 0 }, 0, fmt, 18);
+            client.Initialize(0, 0x88020000u, 10000000, 0, fmt, IntPtr.Zero);
+            iid = typeof(ICapture).GUID;
+            client.GetService(ref iid, out o);
+            ICapture capture = (ICapture)o;
+            client.Start();
+            short[] buf = new short[96000];
+            double metered = -1, stamped = -1, read = -1;
+            long flashAt = 0;
+            string info = "";
             while (true)
             {
                 float peak;
                 long from = Interlocked.Read(ref armed);
-                if (from != 0 && meter.GetPeak(out peak) == 0 && peak > 0.05f)
+                if (from != flashAt) { flashAt = from; metered = stamped = -1; }
+                if (metered < 0 && meter.GetPeak(out peak) == 0 && peak > 0.05f) metered = Ms(Stopwatch.GetTimestamp() - flashAt);
+                uint n;
+                while (capture.GetNext(out n) == 0 && n > 0)
                 {
-                    Log("beep " + (Stopwatch.GetTimestamp() - from) * 1000 / Stopwatch.Frequency);
-                    Interlocked.Exchange(ref armed, 0);
+                    IntPtr data; uint frames, flags; long pos, hns;
+                    if (capture.GetBuffer(out data, out frames, out flags, out pos, out hns) != 0) break;
+                    Marshal.Copy(data, buf, 0, (int)frames * 2);
+                    capture.ReleaseBuffer(frames);
+                    if (stamped >= 0 || (flags & 2) != 0) continue;
+                    for (int i = 0; i < frames; i++)
+                    {
+                        if (Math.Abs((int)buf[i * 2]) < 1500) continue;
+                        double flashHns = flashAt * 1e7 / Stopwatch.Frequency;
+                        stamped = (hns - flashHns) / 1e4 + i / 48.0;
+                        read = Ms(Stopwatch.GetTimestamp() - flashAt);
+                        info = " flags=" + flags + " frames=" + frames;
+                        break;
+                    }
+                }
+                if (flashAt != 0 && metered >= 0 && stamped >= 0 && read >= 0)
+                {
+                    Log("beep " + (int)metered + " 回环时间戳 " + (int)stamped + " 读到时 " + (int)read + info);
+                    read = -1;
                 }
                 Thread.Sleep(1);
             }
         }
+        static double Ms(long ticks) { return ticks * 1000.0 / Stopwatch.Frequency; }
         static MemoryStream Tone()
         {
             const int rate = 48000, n = rate * 3 / 10;

@@ -268,6 +268,7 @@ async function controls() {
   check(done.durationSec > 7 && done.durationSec < 12, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
   checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec, zeros2);
 
+  console.log(`现场：\n${(fs.readFileSync(log, 'utf8').match(/.* beep .*/g) ?? []).join('\n').replace(/^/gm, '        ')}`);
   for (const [name, file] of [['SCREEN', screen], ['WINDOW', win]]) {
     const jpg = decode(['-ss', '1.2', '-i', file, '-frames:v', '1', '-vf', 'scale=480:-2', '-f', 'mjpeg', '-q:v', '8']);
     console.log(`${name}JPG ${jpg.toString('base64')}`);
