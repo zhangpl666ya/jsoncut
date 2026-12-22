@@ -1,0 +1,151 @@
+# JsonCut 使用说明（给 AI）
+
+你用命令或直接改 `project.json` 来剪，用户在 JsonCut 窗口里看、留批注。改文件后窗口自动热更新。
+每个命令都有 `--help`，加 `--json` 得到结构化输出。
+
+当前工程的认定顺序：`--project <文件>` > 环境变量 `JSONCUT_PROJECT` > 当前目录的 `project.json` 或唯一的 `*.jsoncut.json` > 窗口里打开的工程。
+你的终端不保留目录时，每条命令都带 `--project`。
+
+## 只是要给用户看一个视频
+
+```sh
+jsoncut open out.mp4                    # 自动在旁边建工程并打开窗口
+jsoncut open intro.mp4 main.mp4 bgm.mp3 # 按顺序拼起来
+```
+
+别的工具（Manim、Remotion、FFmpeg 脚本等）生成的视频，也用这条命令交给用户看。
+
+## 标准工作流
+
+```sh
+jsoncut new promo --size 16:9                     # 也可 9:16、1:1、4:5、1920x1080
+cd promo
+jsoncut scene add template:title --for 4          # 代码镜头
+jsoncut add ../demo.mp4 --trim 2 --for 8          # 实拍、录屏、图片，默认接在末尾
+jsoncut add ../bgm.mp3 --at 0 --for 12 --volume 0.3  # 配乐截到画面总长
+jsoncut text "三步装好" --at 4.5 --for 2.5 --in rise --out fade
+jsoncut check                                     # 体检，有错误时退出码 1
+jsoncut sheet                                     # 出联系表图片，用读图工具亲自看
+jsoncut frame 1,4.5 --width 960                   # 看某几帧的细节
+jsoncut open .                                    # 打开窗口给用户
+jsoncut notes                                     # 用户留的批注
+jsoncut notes done all                            # 改完后标记
+jsoncut export                                    # 成片在 exports/ 下
+```
+
+要点：
+- `check` 通过不代表好看。交给用户前一定看 `sheet`：字有没有压住主体、有没有黑帧、版式是否一致。
+- 打开窗口后告诉用户可以在画面或时间轴上点选留批注；之后每轮先看 `jsoncut notes`。
+- `add` 和 `text` 会返回新片段的 id；随时 `jsoncut status` 看时间线。
+
+## 常用编辑
+
+id 从 `jsoncut status` 里抄，下面的 `<id>` 换成真实值：
+
+```sh
+jsoncut set <id> start=2 duration=3 volume=0.5
+jsoncut set <id> transform.scale=1.2 transform.x=-200
+jsoncut set <id> transitionIn.type=dissolve transitionIn.duration=0.4
+jsoncut set <id> motion.from.scale=1 motion.to.scale=1.12
+jsoncut set <id> ffmpegFilter="eq=contrast=1.1:saturation=1.15"
+jsoncut split <id> 6.5                 # 时间线上的绝对秒数
+jsoncut rm <id> --ripple               # 删掉并让后面的前移
+jsoncut silence <id> --dry-run         # 口播去静音：先看能剪多少，再去掉 --dry-run
+jsoncut subs import captions.srt       # 支持 srt / vtt；subs export -o out.srt
+jsoncut reframe 9:16 -o vertical.json  # 另存竖版；不带 -o 会改当前工程
+```
+
+`jsoncut text` 的样式 `--preset`：`clean` 白底深字（默认）、`dark` 深底白字、`bold` 短视频粗描边、`title` 居中大标题、`minimal` 细字无底。
+位置用 `--x/--y`。同一时间点已有字幕时会自动放到另一条轨。
+
+## project.json 速查
+
+成批修改时直接改文件更快。
+
+- 时间单位秒；坐标以画布中心为 (0,0)，y 向下，单位是工程像素。
+- 结构：`meta{title,width,height,fps,background}`、`assets{id:{type,src,duration}}`、`tracks[{id,type,name,clips[]}]`、`annotations[]`。
+- 轨道 `type`：`video`（视频和图片）、`text`、`audio`。多条视频轨后者盖前者，字幕在最上层。
+- 片段：`id start duration`，素材类另有 `assetId trimStart speed(0.25-4) volume(0-1.5) fadeIn fadeOut`。
+- `transform {x,y,scale,rotation,opacity}`：视频 `scale:1` 是完整放进画布。
+- `transitionIn {type: dissolve|flash|fadeblack, duration}`。
+- `motion {from:{scale,x,y}, to:{...}, easing: easeInOut|linear}`：整段内推拉摇移，x/y 是叠加偏移。
+- 字幕：`text`、`style {fontSize,fontWeight,color,backgroundColor,strokeColor,strokeWidth,padding,borderRadius,align,fontFamily}`。
+- 字幕动画：`animation {in,out,duration}`，取值 `none fade rise drop slide-left slide-right pop`。
+
+```json
+{ "id": "t1", "text": "一行说清楚", "start": 1, "duration": 2.5,
+  "transform": { "x": 0, "y": 400, "scale": 1 },
+  "style": { "fontSize": 48, "color": "#FFFFFF", "backgroundColor": "rgba(17,24,39,0.78)", "padding": 20 },
+  "animation": { "in": "rise", "out": "fade" } }
+```
+
+## 代码镜头：用 HTML 做画面
+
+标题卡、代码演示、终端、数据动画，写网页比写滤镜快得多。渲染逐帧推进虚拟时钟，结果与机器快慢无关。
+
+```sh
+jsoncut scene list                        # 内置模板和各自的参数示例，照抄再改
+jsoncut scene add template:terminal       # 先用模板自带的示例参数
+jsoncut scene new intro.html              # 生成可运行的范本，改它
+jsoncut scene frame intro.html 1.5        # 只截一帧自查，很快
+jsoncut scene add intro.html --for 5
+jsoncut scene render                      # 改完 HTML 后重渲（窗口开着时会自动重渲）
+```
+
+参数写进文件，避免命令行引号问题：新建 `props.json`，内容如 `{"title":"发布日","subtitle":"v2 上线"}`，然后
+`jsoncut scene add template:title --props-file props.json`。
+改已有镜头的参数：改工程里 `assets.<id>.scene.props` 再 `jsoncut scene render`。
+
+内置模板的 `accent` 参数控制强调色（十六进制）。同一支片子里所有镜头保持同一个 `accent`。
+
+页面约定：
+- 读 `window.JSONCUT`：`{ props, width, height, fps, duration }`。
+- 画布就是视口，用 `vw/vh/vmin` 排版，换画幅不用重写。
+- 动画可直接用 CSS animation / transition、Web Animations、`requestAnimationFrame`、定时器、GSAP，它们都跟随虚拟时钟。
+- 需要逐帧精确控制时定义 `window.seek(t)`（t 为镜头内秒数）。它必须是**纯函数**：只由 t 决定画面，不依赖上一次调用，因为帧是跳着并行渲的。
+- 异步加载数据时设 `window.JSONCUT_READY = 一个 Promise`。
+- 依赖（库、图片、字体）放在 HTML 旁边用相对路径引用，离线也能渲。
+
+## 录屏
+
+```sh
+jsoncut windows                             # 列出可录的窗口
+jsoncut record --window "记事本" --for 20   # 录 20 秒，自动加到时间线末尾
+jsoncut record --screen --for 10            # 整个屏幕
+jsoncut record --window "Terminal"          # 不带 --for：后台开录
+jsoncut record stop                         # 停止并导入
+```
+
+`--window` 是标题的一部分，不区分大小写。Windows 上用户也可以按 Ctrl+Shift+F9 停止，之后仍运行一次 `jsoncut record stop` 完成导入。开录前跟用户说一声要录哪个窗口、录多久，画面里可能有隐私内容。
+本机是否支持按窗口录制看 `jsoncut doctor`；不支持时让用户在 JsonCut 窗口里点录屏。
+
+## 与 JsonSound 联动（配乐、卡点）
+
+- 已有谱面：在音频素材上写 `sheetSrc`（`.谱.json`）或 `scoreSrc`（`编曲.json`），时间轴自动出现节拍线，剪切点对齐它。
+- 请 JsonSound 配乐：`jsoncut open . --no-window --json` 取返回的 `url`，再 `POST <url>/api/jsonsound/send`，会导出无声参考视频、动作点和初始编曲。
+
+## 剪出好片子
+
+- 开头 3 秒就亮出结果或问题，不要从标题慢慢淡入开始。
+- 每 2-5 秒有一次画面变化（换镜头、推近、新元素）。静止超过 6 秒会掉注意力。
+- 一屏一个信息。字幕按每秒 4-6 个汉字估时长，最短 1.2 秒；一条不超过两行。
+- 文字离左右边缘至少 5%、上下至少 8%；竖屏底部约五分之一会被平台按钮盖住。
+- 转场多数直接切；全片只用一两种转场和一套字体配色。
+- 配乐音量 0.2-0.35，让人声清楚；结尾淡出。剪切点尽量落在节拍上。
+- 录屏素材用 `motion` 推近正在操作的区域，手机上才看得清；等待和打字过程剪掉或 `speed=2`。
+
+## 出问题时
+
+| 现象 | 处理 |
+|---|---|
+| 找不到 `jsoncut` 命令 | 用安装目录里的 `node bin/jsoncut.mjs`，记忆片段里有完整路径 |
+| 环境类报错 | `jsoncut doctor`，按给出的修法做 |
+| 找不到浏览器内核 | 装 Edge 或 Chrome，或设 `JSONCUT_BROWSER` |
+| 找不到当前工程 | 加 `--project <工程.json>` |
+| JSON 语法错误 | 按报错的行列号改；不能有注释和多余逗号 |
+| 镜头渲染报错 | 看报错，改 HTML，`jsoncut scene render`；不要重复 `scene add` |
+| 导出被体检拦下 | 按提示修；确认无碍才用 `--force` |
+| 滤镜导出失败 | 换常见滤镜（`eq`、`gblur`、`hue`、`crop`），自带 FFmpeg 可能较老 |
+| 窗口没弹出 | 看输出里的地址，让用户在浏览器打开 |
+
+完整字段说明见安装目录的 `SPEC.md`。
