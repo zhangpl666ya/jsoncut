@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { Settings2, X } from 'lucide-react';
 import type { ProjectMeta } from '../types.ts';
 
@@ -10,13 +11,14 @@ interface ProjectSettingsModalProps {
     updater: (meta: ProjectMeta) => ProjectMeta,
     options?: { recordHistory?: boolean }
   ) => void;
+  onReframe: (size: string, mode: 'fill' | 'fit') => Promise<void>;
 }
 
-const RESOLUTION_PRESETS = [
-  { label: '16:9 横屏', width: 1920, height: 1080 },
-  { label: '9:16 竖屏', width: 1080, height: 1920 },
-  { label: '1:1 方形', width: 1080, height: 1080 },
-  { label: '720p 横屏', width: 1280, height: 720 },
+const RATIO_PRESETS = [
+  { size: '16:9', label: '横屏', ratio: 16 / 9 },
+  { size: '9:16', label: '竖屏', ratio: 9 / 16 },
+  { size: '1:1', label: '方形', ratio: 1 },
+  { size: '4:5', label: '竖版', ratio: 4 / 5 },
 ] as const;
 
 const FPS_PRESETS = [24, 25, 30, 60] as const;
@@ -28,7 +30,11 @@ export function ProjectSettingsModal({
   meta,
   onClose,
   onUpdateMeta,
+  onReframe,
 }: ProjectSettingsModalProps) {
+  const [fitMode, setFitMode] = useState<'fill' | 'fit'>('fill');
+  const [reframing, setReframing] = useState(false);
+  const dialogRef = useDialogFocus(open, onClose);
   const continuousSessionRef = useRef<{ field: string; timer: number | null } | null>(null);
 
   const endContinuousSession = useCallback(() => {
@@ -42,18 +48,6 @@ export function ProjectSettingsModal({
     if (!open) endContinuousSession();
     return endContinuousSession;
   }, [open, endContinuousSession]);
-
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
 
   const updateContinuous = useCallback(
     (field: string, updater: (prev: ProjectMeta) => ProjectMeta) => {
@@ -75,6 +69,13 @@ export function ProjectSettingsModal({
 
   if (!open) return null;
 
+  const reframe = async (size: string) => {
+    endContinuousSession();
+    setReframing(true);
+    await onReframe(size, fitMode);
+    setReframing(false);
+  };
+
   const inputCls =
     'w-full px-2.5 py-1.5 rounded-lg border border-gray-200 text-xs font-mono-num text-gray-900 bg-gray-50/70 focus:bg-white focus:border-blue-500 focus:outline-none transition-colors';
 
@@ -88,10 +89,12 @@ export function ProjectSettingsModal({
       onPointerDown={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="工程设置"
-        className="w-full max-w-md bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden jt-dialog-in"
+        className="outline-none w-full max-w-md max-h-[90vh] overflow-y-auto bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] jt-dialog-in"
         onPointerDown={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -140,34 +143,41 @@ export function ProjectSettingsModal({
                 {meta.width} × {meta.height}
               </span>
             </div>
-            <div className="grid grid-cols-2 gap-1.5">
-              {RESOLUTION_PRESETS.map((p) => {
-                const active = meta.width === p.width && meta.height === p.height;
+            <div className="grid grid-cols-4 gap-1.5">
+              {RATIO_PRESETS.map((p) => {
+                const active = Math.abs(meta.width / meta.height - p.ratio) < 0.01;
                 return (
                   <button
-                    key={p.label}
+                    key={p.size}
                     type="button"
-                    onClick={() => {
-                      endContinuousSession();
-                      onUpdateMeta((m) => ({ ...m, width: p.width, height: p.height }));
-                    }}
-                    className={`px-2.5 py-2 rounded-lg border text-left transition-colors cursor-pointer ${
+                    disabled={reframing}
+                    aria-pressed={active}
+                    onClick={() => void reframe(p.size)}
+                    className={`px-2 py-2 rounded-lg border text-center transition-colors cursor-pointer disabled:opacity-50 ${
                       active
                         ? 'bg-gray-900 border-gray-900 text-white'
                         : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-gray-100'
                     }`}
                   >
-                    <div className="text-xs font-medium">{p.label}</div>
-                    <div
-                      className={`text-[11px] font-mono-num mt-0.5 ${
-                        active ? 'text-gray-200' : 'text-gray-500'
-                      }`}
-                    >
-                      {p.width}×{p.height}
+                    <div className="text-xs font-medium font-mono-num">{p.size}</div>
+                    <div className={`text-[11px] mt-0.5 ${active ? 'text-gray-200' : 'text-gray-500'}`}>
+                      {p.label}
                     </div>
                   </button>
                 );
               })}
+            </div>
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-[11px] text-gray-500">切换画幅时字幕与画面自动适配，可撤销</span>
+              <select
+                aria-label="画面适配方式"
+                value={fitMode}
+                onChange={(e) => setFitMode(e.target.value as 'fill' | 'fit')}
+                className="h-7 px-1.5 rounded-md border border-gray-200 bg-white text-xs text-gray-700 shrink-0"
+              >
+                <option value="fill">裁切铺满</option>
+                <option value="fit">完整保留</option>
+              </select>
             </div>
             <div className="grid grid-cols-2 gap-2.5 pt-1">
               <label className="space-y-1">

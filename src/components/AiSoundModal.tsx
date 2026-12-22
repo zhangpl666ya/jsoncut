@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { AudioLines, Check, Music, RefreshCw, Sparkles, X } from 'lucide-react';
 import type { JsonSoundItem } from '../types.ts';
 
@@ -46,18 +47,7 @@ export function AiSoundModal({ open, getCurrentTime, onClose, onImported }: AiSo
     }
   }, [open, getCurrentTime]);
 
-  // Esc closes the dialog (same as 工程设置)
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  const dialogRef = useDialogFocus(open, onClose);
 
   if (!open) return null;
 
@@ -73,6 +63,8 @@ export function AiSoundModal({ open, getCurrentTime, onClose, onImported }: AiSo
     setImportingId(payload.key);
     setError(null);
     try {
+      // 是用户自己点的导入，不按「AI 改动」弹摘要
+      window.dispatchEvent(new Event('jsoncut:local-action'));
       const res = await fetch('/api/jsonsound/import', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -109,7 +101,12 @@ export function AiSoundModal({ open, getCurrentTime, onClose, onImported }: AiSo
       onPointerDown={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden flex flex-col max-h-[80vh] jt-dialog-in"
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="从 JsonSound 导入"
+        className="outline-none w-full max-w-xl bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden flex flex-col max-h-[80vh] jt-dialog-in"
         onPointerDown={(e) => e.stopPropagation()}
       >
         {/* Header */}

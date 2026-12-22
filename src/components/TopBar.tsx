@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   AudioLines,
+  Bot,
+  Captions,
   Check,
   ChevronDown,
   Download,
@@ -11,8 +13,12 @@ import {
   Settings2,
   Sparkles,
   Undo2,
+  Upload,
+  Video,
   X,
 } from 'lucide-react';
+import { RecordingPill } from './RecorderModal.tsx';
+import type { ActiveRecording } from '../hooks/useRecorder.ts';
 import type { ExportJobState, ExportPreset, ProjectData } from '../types.ts';
 
 interface CapCutTarget {
@@ -47,6 +53,13 @@ interface TopBarProps {
   onExportCapCut: (target: 'capcut' | 'jianying') => void;
   onSendToJsonSound: () => void;
   onRevealPath: (path: string) => void;
+  recording: ActiveRecording | null;
+  onOpenRecorder: () => void;
+  onStopRecording: () => void;
+  agentsPending: boolean;
+  onOpenAgents: () => void;
+  onImportSubtitles: (file: File) => void;
+  onExportSrt: () => void;
 }
 
 const EXPORT_PRESETS: Array<{ id: ExportPreset; label: string; desc: string }> = [
@@ -80,7 +93,15 @@ export function TopBar({
   onExportCapCut,
   onSendToJsonSound,
   onRevealPath,
+  recording,
+  onOpenRecorder,
+  onStopRecording,
+  agentsPending,
+  onOpenAgents,
+  onImportSubtitles,
+  onExportSrt,
 }: TopBarProps) {
+  const subtitleInputRef = useRef<HTMLInputElement>(null);
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(projectPath);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -144,7 +165,10 @@ export function TopBar({
   return (
     <header
       onPointerDown={handleTitlebarPointerDown}
-      className="h-12 shrink-0 bg-white border-b border-gray-200/85 pl-4 pr-2.5 flex items-center justify-between gap-4 select-none relative z-40"
+      // 录制中顶栏要盖在任何弹窗之上，停止按钮随时点得到
+      className={`h-12 shrink-0 bg-white border-b border-gray-200/85 pl-4 pr-2.5 flex items-center justify-between gap-2 lg:gap-4 select-none relative ${
+        recording ? 'z-[60]' : 'z-40'
+      }`}
     >
       {/* Left: Zen Brand + Project Switcher + Subtle Sync Dot */}
       <div className="flex items-center gap-2 min-w-0">
@@ -159,7 +183,7 @@ export function TopBar({
             alt="JsonCut"
             className="w-6 h-6 rounded-md shadow-xs border border-gray-200/80 object-cover pointer-events-none shrink-0"
           />
-          <span className="font-semibold text-[13px] tracking-tight text-gray-900 truncate max-w-[260px]">
+          <span className="font-semibold text-[13px] tracking-tight text-gray-900 truncate max-w-[130px] lg:max-w-[260px]">
             {project.meta.title || 'JsonCut'}
           </span>
           <span
@@ -192,7 +216,7 @@ export function TopBar({
           title={`工程设置 (${project.meta.width}×${project.meta.height} · ${project.meta.fps}fps)`}
         >
           <Settings2 className="w-3.5 h-3.5" />
-          <span className="hidden md:inline font-mono-num text-[11px]">
+          <span className="hidden xl:inline font-mono-num text-[11px]">
             {project.meta.width}×{project.meta.height} · {project.meta.fps}fps
           </span>
         </button>
@@ -228,8 +252,10 @@ export function TopBar({
         )}
       </div>
 
-      {/* Center: Clean Draggable Whitespace */}
-      <div className="flex-1" />
+      {/* Center: Clean Draggable Whitespace（录制中显示状态条） */}
+      <div className="flex-1 flex justify-center min-w-0">
+        {recording && <RecordingPill recording={recording} onStop={onStopRecording} />}
+      </div>
 
       {/* Right: Undo/Redo + Export Popover + Frameless Window Controls */}
       <div className="flex items-center gap-1 shrink-0">
@@ -243,6 +269,17 @@ export function TopBar({
             <Keyboard className="w-4 h-4" />
           </button>
         )}
+        <button
+          onClick={onOpenAgents}
+          aria-label={agentsPending ? '接入 AI（检测到尚未接入的 AI）' : '接入 AI'}
+          className="relative w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition-colors cursor-pointer"
+          title={agentsPending ? '接入 AI：检测到尚未接入的 AI' : '接入 AI'}
+        >
+          <Bot className="w-4 h-4" />
+          {agentsPending && (
+            <span className="absolute top-1 right-1 w-2 h-2 rounded-full bg-blue-600 ring-2 ring-white" />
+          )}
+        </button>
         <button
           onClick={onUndo}
           disabled={!canUndo}
@@ -264,6 +301,17 @@ export function TopBar({
 
         <div className="h-4 w-px bg-gray-200 mx-1" />
 
+        {!recording && (
+          <button
+            onClick={onOpenRecorder}
+            className="h-8 px-3 mr-1 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 hover:border-gray-300 text-xs font-medium text-gray-800 flex items-center gap-1.5 whitespace-nowrap transition-colors cursor-pointer"
+            title="录屏 (R)"
+          >
+            <Video className="w-3.5 h-3.5" />
+            <span>录屏</span>
+          </button>
+        )}
+
         {/* Sleek Export Status Pill or Popover Trigger */}
         <div className="relative" ref={exportMenuRef} data-no-drag>
           {isExporting ? (
@@ -272,7 +320,7 @@ export function TopBar({
               aria-live="polite"
               className="flex items-center gap-2 h-8 pl-3 pr-1.5 rounded-lg bg-[#111827] text-white text-xs shadow-xs"
             >
-              <span className="text-[11px] font-medium text-gray-200 whitespace-nowrap">
+              <span className={`text-[11px] font-medium text-gray-200 whitespace-nowrap ${recording ? 'hidden xl:inline' : ''}`}>
                 {activeStageLabel}
               </span>
               <div
@@ -314,8 +362,21 @@ export function TopBar({
             </button>
           )}
 
+          <input
+            ref={subtitleInputRef}
+            type="file"
+            accept=".srt,.vtt"
+            hidden
+            onChange={(e) => {
+              const file = e.target.files?.[0];
+              e.target.value = '';
+              setExportMenuOpen(false);
+              if (file) onImportSubtitles(file);
+            }}
+          />
+
           {exportMenuOpen && (
-            <div className="absolute right-0 top-10 w-72 bg-white rounded-xl border border-gray-200/95 shadow-[0_16px_44px_rgba(15,23,42,0.14)] p-3.5 space-y-3.5 z-50 jt-pop-in">
+            <div className="absolute right-0 top-10 w-72 bg-white rounded-xl border border-gray-200/95 shadow-[0_16px_44px_rgba(15,23,42,0.14)] p-3.5 space-y-3.5 z-50 max-h-[calc(100vh-4rem)] overflow-y-auto jt-pop-in">
               {/* MP4 Export Section */}
               <div className="space-y-2">
                 <div className="text-xs font-semibold text-gray-900">
@@ -353,6 +414,33 @@ export function TopBar({
                   <Download className="w-3.5 h-3.5" />
                   <span>开始渲染 MP4</span>
                 </button>
+              </div>
+
+              {/* 字幕文件 */}
+              <div className="pt-3 border-t border-gray-100 space-y-2">
+                <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
+                  <Captions className="w-3.5 h-3.5 text-amber-600" />
+                  <span>字幕文件</span>
+                </div>
+                <div className="grid grid-cols-2 gap-1.5">
+                  <button
+                    onClick={() => {
+                      setExportMenuOpen(false);
+                      onExportSrt();
+                    }}
+                    className="px-2 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-medium text-gray-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    导出字幕 SRT
+                  </button>
+                  <button
+                    onClick={() => subtitleInputRef.current?.click()}
+                    className="px-2 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-medium text-gray-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    导入 SRT / VTT
+                  </button>
+                </div>
               </div>
 
               {/* CapCut / Jianying Draft Bridge */}

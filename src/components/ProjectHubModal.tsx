@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { Check, FolderOpen, FolderPlus, LayoutGrid, Trash2, X } from 'lucide-react';
 import type { RecentProjectItem } from '../types.ts';
 
@@ -15,6 +16,7 @@ const PRESETS = [
   { label: '16:9 横屏', width: 1920, height: 1080 },
   { label: '9:16 竖屏', width: 1080, height: 1920 },
   { label: '1:1 方形', width: 1080, height: 1080 },
+  { label: '4:5 竖版', width: 1080, height: 1350 },
 ] as const;
 
 export function ProjectHubModal({
@@ -31,18 +33,7 @@ export function ProjectHubModal({
   const [presetIdx, setPresetIdx] = useState(0);
   const [creating, setCreating] = useState(false);
 
-  // Esc closes the dialog (same as 工程设置)
-  useEffect(() => {
-    if (!open) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        onClose();
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [open, onClose]);
+  const dialogRef = useDialogFocus(open, onClose);
 
   const loadRecent = async () => {
     setLoading(true);
@@ -103,7 +94,12 @@ export function ProjectHubModal({
       onPointerDown={onClose}
     >
       <div
-        className="w-full max-w-xl bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden flex flex-col max-h-[82vh] jt-dialog-in"
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-label="工程管理"
+        className="outline-none w-full max-w-xl bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden flex flex-col max-h-[82vh] jt-dialog-in"
         onPointerDown={(e) => e.stopPropagation()}
       >
         {/* Header */}

@@ -1,4 +1,5 @@
-import { useEffect, useRef } from 'react';
+import { useEffect } from 'react';
+import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import { Keyboard, X } from 'lucide-react';
 
 interface ShortcutsModalProps {
@@ -26,6 +27,10 @@ const GROUPS: Array<{ title: string; rows: Row[] }> = [
       ['删除选中片段', 'Delete'],
       ['撤销 / 重做', 'Ctrl+Z / Ctrl+Y'],
     ],
+  },
+  {
+    title: '录屏',
+    rows: [['打开录屏 / 停止录制', 'R']],
   },
   {
     title: '时间轴',
@@ -70,24 +75,19 @@ function Keys({ combo }: { combo: string }) {
 }
 
 export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
-  const closeRef = useRef<HTMLButtonElement>(null);
+  const dialogRef = useDialogFocus(open, onClose);
 
   useEffect(() => {
     if (!open) return;
-    const prev = document.activeElement as HTMLElement | null;
-    closeRef.current?.focus();
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' || e.key === '?') {
+      if (e.key === '?') {
         e.preventDefault();
         e.stopPropagation();
         onClose();
       }
     };
     window.addEventListener('keydown', onKeyDown, true);
-    return () => {
-      window.removeEventListener('keydown', onKeyDown, true);
-      prev?.focus?.();
-    };
+    return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [open, onClose]);
 
   if (!open) return null;
@@ -98,10 +98,12 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
       onPointerDown={onClose}
     >
       <div
+        ref={dialogRef}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label="快捷键"
-        className="w-full max-w-md bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden flex flex-col max-h-[84vh] jt-dialog-in"
+        className="outline-none w-full max-w-md bg-white rounded-2xl border border-gray-200/90 shadow-[0_24px_60px_rgba(15,23,42,0.14)] overflow-hidden flex flex-col max-h-[84vh] jt-dialog-in"
         onPointerDown={(e) => e.stopPropagation()}
       >
         <div className="px-5 py-4 border-b border-gray-100 flex items-center justify-between">
@@ -115,7 +117,6 @@ export function ShortcutsModal({ open, onClose }: ShortcutsModalProps) {
             </div>
           </div>
           <button
-            ref={closeRef}
             onClick={onClose}
             aria-label="关闭快捷键面板"
             className="w-8 h-8 rounded-lg flex items-center justify-center text-gray-600 hover:text-gray-900 hover:bg-gray-100 transition-colors cursor-pointer"

@@ -9,6 +9,10 @@ import { ProjectHubModal } from './components/ProjectHubModal.tsx';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal.tsx';
 import { ShortcutsModal } from './components/ShortcutsModal.tsx';
 import { AssetsPanel } from './components/AssetsPanel.tsx';
+import { RecorderModal, RecordCountdown } from './components/RecorderModal.tsx';
+import { AgentConnectModal, useAgents } from './components/AgentConnectModal.tsx';
+import { EmptyState } from './components/EmptyState.tsx';
+import { useRecorder } from './hooks/useRecorder.ts';
 import { useProjectSync } from './hooks/useProjectSync.ts';
 import { usePlaybackClock } from './hooks/usePlaybackClock.ts';
 import type { Asset, Clip, ProjectMeta, TimelineMarker, Track } from './types.ts';
@@ -78,6 +82,12 @@ export default function App() {
     sendToJsonSound,
     revealInExplorer,
     showToast,
+    recordState,
+    setRecordState,
+    flushSave,
+    markLocalAction,
+    cancelLocalAction,
+    runLocalOp,
   } = useProjectSync();
 
   const urlParams = useMemo(() => new URLSearchParams(window.location.search), []);
@@ -102,6 +112,9 @@ export default function App() {
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
+  const [recorderOpen, setRecorderOpen] = useState(false);
+  const [agentsOpen, setAgentsOpen] = useState(false);
+  const agentsState = useAgents();
   const [pinMode, setPinMode] = useState(false);
   const [isMaximized, setIsMaximized] = useState(false);
   const [soloTrackIds, setSoloTrackIds] = useState<Set<string>>(new Set());
@@ -158,6 +171,108 @@ export default function App() {
   const webMessageQueueRef = useRef<Promise<void>>(Promise.resolve());
   const copiedClipsRef = useRef<CopiedClipItem[]>([]);
 
+  const handleClipCreated = useCallback(
+    (clipId: string) => {
+      setSingleSelectedClip(clipId);
+      setInspectorTab('inspector');
+    },
+    [setSingleSelectedClip]
+  );
+
+  const recorder = useRecorder({
+    project,
+    serverState: recordState,
+    setServerState: setRecordState,
+    getPlayhead: getCurrentTime,
+    flushSave,
+    showToast,
+    onImported: handleClipCreated,
+  });
+  const { active: activeRecording, countdown, starting, cancelCountdown, stop: stopRecording } = recorder;
+
+  const toggleRecording = useCallback(() => {
+    if (countdown !== null) cancelCountdown();
+    else if (activeRecording) void stopRecording();
+    else if (!starting) setRecorderOpen(true);
+  }, [countdown, starting, activeRecording, cancelCountdown, stopRecording]);
+
+  const handlePickMedia = useCallback(() => {
+    if (window.chrome?.webview) {
+      window.chrome.webview.postMessage({ type: 'pick-media' });
+    } else {
+      showToast('请直接将本地视频/图片/音频拖入桌面版 JsonCut 窗口');
+    }
+  }, [showToast]);
+
+  const handleImportSubtitles = useCallback(
+    async (file: File) => {
+      try {
+        const bytes = await file.arrayBuffer();
+        let content: string;
+        try {
+          content = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+        } catch {
+          // 国内不少字幕文件仍是 GBK
+          content = new TextDecoder('gb18030').decode(bytes);
+        }
+        const data = await runLocalOp<{ summary: string }>('/api/ops/subtitles', { content });
+        showToast(data.summary ? `已导入字幕：${data.summary}` : '已导入字幕', 3500);
+      } catch (err) {
+        showToast(`导入字幕失败：${(err as Error).message}`, 5000);
+      }
+    },
+    [runLocalOp, showToast]
+  );
+
+  const handleExportSrt = useCallback(async () => {
+    try {
+      await flushSave();
+      const res = await fetch('/api/ops/srt');
+      if (!res.ok) {
+        const data = await res.json().catch(() => null);
+        throw new Error(data?.error || `HTTP ${res.status}`);
+      }
+      const blob = await res.blob();
+      if (blob.size === 0) {
+        showToast('工程里还没有字幕，无法导出 SRT', 3000);
+        return;
+      }
+      const disposition = res.headers.get('Content-Disposition') || '';
+      const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+      const plain = disposition.match(/filename="?([^";]+)"?/i)?.[1];
+      const a = document.createElement('a');
+      a.href = URL.createObjectURL(blob);
+      a.download = encoded ? decodeURIComponent(encoded) : plain || `${project?.meta.title || 'subtitles'}.srt`;
+      a.click();
+      window.setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+      showToast('已导出字幕 SRT');
+    } catch (err) {
+      showToast(`导出字幕失败：${(err as Error).message}`, 5000);
+    }
+  }, [flushSave, project?.meta.title, showToast]);
+
+  const handleReframe = useCallback(
+    async (size: string, mode: 'fill' | 'fit') => {
+      try {
+        const data = await runLocalOp<{ summary: string }>('/api/ops/reframe', { size, mode });
+        showToast(data.summary ? `已改画幅：${data.summary}` : `已改为 ${size}`, 3500);
+      } catch (err) {
+        showToast(`改画幅失败：${(err as Error).message}`, 5000);
+      }
+    },
+    [runLocalOp, showToast]
+  );
+
+  const handleCopyAiPrompt = useCallback(() => {
+    if (!project) return;
+    const { width, height, fps } = project.meta;
+    const text = `请用 JsonCut 帮我做视频。\n当前工程：${projectPath}\n画幅：${width}×${height} · ${fps}fps\n先运行 \`jsoncut guide\` 阅读用法，再直接改这个工程，窗口会实时更新。\n我想做的是：`;
+    navigator.clipboard.writeText(text).then(
+      () => showToast('已复制提示词，发给你的 AI 并补上想做什么', 3500),
+      () => showToast('复制失败，请检查浏览器的剪贴板权限', 3500)
+    );
+  }, [project, projectPath, showToast]);
+
   // Listen to native desktop host (JsonCut.exe WebView2) events
   useEffect(() => {
     const wv = window.chrome?.webview;
@@ -185,6 +300,8 @@ export default function App() {
       } else if (msg.type === 'import-aisound' || msg.type === 'import-jsonsound') {
         enqueueTask(async () => {
           try {
+            await flushSave();
+            markLocalAction();
             const res = await fetch('/api/jsonsound/import', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -199,15 +316,19 @@ export default function App() {
               setSingleSelectedClip(d.clipId);
               showToast(`已导入 JsonSound 音频${d.markerCount ? `（关联 ${d.markerCount} 个卡点）` : ''}`);
             } else {
+              cancelLocalAction();
               showToast(d.error || '导入失败', 3500);
             }
           } catch {
+            cancelLocalAction();
             showToast('导入失败', 3000);
           }
         });
       } else if (msg.type === 'import-media') {
         enqueueTask(async () => {
           try {
+            await flushSave();
+            markLocalAction();
             const res = await fetch('/api/media/import', {
               method: 'POST',
               headers: { 'Content-Type': 'application/json' },
@@ -218,9 +339,11 @@ export default function App() {
               setSingleSelectedClip(d.clipId);
               showToast('已导入本地素材到时间轴');
             } else {
+              cancelLocalAction();
               showToast(d.error || '导入素材失败', 3500);
             }
           } catch {
+            cancelLocalAction();
             showToast('导入素材失败', 3000);
           }
         });
@@ -229,7 +352,7 @@ export default function App() {
     wv.addEventListener('message', onMessage);
     wv.postMessage({ type: 'web-ready' });
     return () => wv.removeEventListener('message', onMessage);
-  }, [openProjectFile, showToast, setSingleSelectedClip, clock]);
+  }, [openProjectFile, showToast, setSingleSelectedClip, clock, flushSave, markLocalAction, cancelLocalAction]);
 
   // Smooth requestAnimationFrame playback loop supporting J / K / L shuttle speed (zero React state ticks)
   useEffect(() => {
@@ -571,12 +694,13 @@ export default function App() {
   );
 
   const handlePruneUnusedAssets = useCallback(async () => {
-    const res = await fetch('/api/assets/prune', { method: 'POST' });
-    const data = await res.json();
-    if (res.ok) {
+    try {
+      const data = await runLocalOp<{ removed: number }>('/api/assets/prune', {});
       showToast(`已清理 ${data.removed} 个未引用的素材`, 2000);
+    } catch (err) {
+      showToast(`清理素材失败：${(err as Error).message}`, 3500);
     }
-  }, [showToast]);
+  }, [runLocalOp, showToast]);
 
   const handleAddTrack = useCallback(
     (type: Track['type']) => {
@@ -768,7 +892,14 @@ export default function App() {
     [showToast]
   );
 
-  const anyModalOpen = projectHubOpen || projectSettingsOpen || jsonSoundOpen || shortcutsOpen;
+  const anyModalOpen =
+    projectHubOpen ||
+    projectSettingsOpen ||
+    jsonSoundOpen ||
+    shortcutsOpen ||
+    recorderOpen ||
+    agentsOpen ||
+    countdown !== null;
 
   // Global keyboard shortcuts: Space, J/K/L shuttle, ArrowLeft/Right frame step, S split, Ctrl+C/V copy/paste, Ctrl+Z undo, M note, Delete
   useEffect(() => {
@@ -832,6 +963,9 @@ export default function App() {
       } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 's') {
         e.preventDefault();
         handleSplitClip();
+      } else if (!e.ctrlKey && !e.metaKey && !e.altKey && !e.repeat && e.key.toLowerCase() === 'r') {
+        e.preventDefault();
+        toggleRecording();
       } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
         setInspectorTab('notes');
@@ -845,7 +979,7 @@ export default function App() {
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [project?.meta?.fps, totalDuration, isPlaying, clock, undo, redo, selectedClipIds, handleDeleteClips, handleSplitClip, handleCopyClips, handlePasteClips, anyModalOpen]);
+  }, [project?.meta?.fps, totalDuration, isPlaying, clock, undo, redo, selectedClipIds, handleDeleteClips, handleSplitClip, handleCopyClips, handlePasteClips, anyModalOpen, toggleRecording]);
 
   if (!project) {
     return (
@@ -885,9 +1019,22 @@ export default function App() {
     <div
       className="h-screen w-screen flex flex-col bg-[#F5F6F8] overflow-hidden relative"
       onDragOver={(e) => {
-        if (window.chrome?.webview) e.preventDefault();
+        if (window.chrome?.webview || e.dataTransfer.types.includes('Files')) e.preventDefault();
       }}
       onDrop={(e) => {
+        const files = Array.from(e.dataTransfer?.files ?? []);
+        const subtitle = files.find((f) => /\.(srt|vtt)$/i.test(f.name));
+        if (subtitle) {
+          e.preventDefault();
+          void handleImportSubtitles(subtitle);
+          return;
+        }
+        if (!window.chrome?.webview && files.length > 0) {
+          // 不拦住的话浏览器会直接打开这个文件，编辑器就没了
+          e.preventDefault();
+          showToast('浏览器里只能拖入 .srt / .vtt 字幕；视频、图片、音频请拖进桌面版 JsonCut');
+          return;
+        }
         const wv = window.chrome?.webview;
         if (wv?.postMessageWithAdditionalObjects && e.dataTransfer?.files?.length) {
           e.preventDefault();
@@ -920,6 +1067,13 @@ export default function App() {
         onExportCapCut={(target) => void exportCapCut(target)}
         onSendToJsonSound={() => void sendToJsonSound()}
         onRevealPath={(p) => void revealInExplorer(p)}
+        recording={activeRecording}
+        onOpenRecorder={() => setRecorderOpen(true)}
+        onStopRecording={() => void stopRecording()}
+        agentsPending={agentsState.pending}
+        onOpenAgents={() => setAgentsOpen(true)}
+        onImportSubtitles={(file) => void handleImportSubtitles(file)}
+        onExportSrt={() => void handleExportSrt()}
       />
 
       {syncError && (
@@ -949,41 +1103,45 @@ export default function App() {
             project={project}
             mediaVersions={mediaVersions}
             onAddAssetToTimeline={handleAddAssetToTimeline}
-            onPickLocalMedia={() => {
-              if (window.chrome?.webview) {
-                window.chrome.webview.postMessage({ type: 'pick-media' });
-              } else {
-                showToast('请直接将本地视频/图片/音频拖入桌面版 JsonCut 窗口');
-              }
-            }}
+            onPickLocalMedia={handlePickMedia}
+            onSceneAdded={handleClipCreated}
             onPruneUnused={() => void handlePruneUnusedAssets()}
           />
         )}
 
-        <PreviewCanvas
-          project={project}
-          mediaVersions={mediaVersions}
-          soloTrackIds={soloTrackIds}
-          clock={clock}
-          totalDuration={totalDuration}
-          isPlaying={isPlaying}
-          playbackRate={playbackRate}
-          selectedClipId={primarySelectedClipId}
-          pinMode={pinMode}
-          onTogglePinMode={() => setPinMode((p) => !p)}
-          onAddSpatialAnnotation={handleAddSpatialAnnotation}
-          onSelectAnnotationPin={() => setInspectorTab('notes')}
-          onTogglePlay={() => {
-            setPlaybackRate(1);
-            setIsPlaying((p) => !p);
-          }}
-          onSeek={handleSeek}
-          onSelectClip={(id) => {
-            setSingleSelectedClip(id);
-            if (id) setInspectorTab('inspector');
-          }}
-          onUpdateClip={handleUpdateClip}
-        />
+        <div className="flex-1 flex min-w-0 min-h-0 relative">
+          <PreviewCanvas
+            project={project}
+            mediaVersions={mediaVersions}
+            soloTrackIds={soloTrackIds}
+            clock={clock}
+            totalDuration={totalDuration}
+            isPlaying={isPlaying}
+            playbackRate={playbackRate}
+            selectedClipId={primarySelectedClipId}
+            pinMode={pinMode}
+            onTogglePinMode={() => setPinMode((p) => !p)}
+            onAddSpatialAnnotation={handleAddSpatialAnnotation}
+            onSelectAnnotationPin={() => setInspectorTab('notes')}
+            onTogglePlay={() => {
+              setPlaybackRate(1);
+              setIsPlaying((p) => !p);
+            }}
+            onSeek={handleSeek}
+            onSelectClip={(id) => {
+              setSingleSelectedClip(id);
+              if (id) setInspectorTab('inspector');
+            }}
+            onUpdateClip={handleUpdateClip}
+          />
+          {!pinMode && project.tracks.every((t) => t.clips.length === 0) && (
+            <EmptyState
+              onImport={handlePickMedia}
+              onRecord={toggleRecording}
+              onCopyPrompt={handleCopyAiPrompt}
+            />
+          )}
+        </div>
 
         <Inspector
           project={project}
@@ -1062,6 +1220,19 @@ export default function App() {
         }}
       />
 
+      <RecorderModal
+        open={recorderOpen}
+        support={recorder.support}
+        options={recorder.options}
+        onOptions={recorder.setOptions}
+        onClose={() => setRecorderOpen(false)}
+        onStartNative={(target) => void recorder.startNative(target)}
+        onStartBrowser={() => void recorder.startBrowser()}
+      />
+      {countdown !== null && <RecordCountdown value={countdown} onCancel={cancelCountdown} />}
+
+      <AgentConnectModal open={agentsOpen} onClose={() => setAgentsOpen(false)} state={agentsState} />
+
       <ShortcutsModal open={shortcutsOpen} onClose={() => setShortcutsOpen(false)} />
 
       <ProjectSettingsModal
@@ -1069,6 +1240,7 @@ export default function App() {
         meta={project.meta}
         onClose={() => setProjectSettingsOpen(false)}
         onUpdateMeta={handleUpdateMeta}
+        onReframe={handleReframe}
       />
 
       {/* Lightweight Auto-Applied Live-Sync Notice (changes already live; one-click undo + auto-dismiss) */}

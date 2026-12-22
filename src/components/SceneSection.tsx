@@ -107,7 +107,7 @@ function SceneForm({ assetId, asset, projectPath }: SceneSectionProps) {
     setSubmitting(true);
     setRequestError('');
     try {
-      await postProjectAction(url, body);
+      await postProjectAction(url, body, { commits: url !== '/api/scenes/render' });
     } catch (err) {
       setRequestError((err as Error).message);
     } finally {

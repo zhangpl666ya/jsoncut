@@ -5,6 +5,8 @@ import type {
   ExportJobState,
   ExportPreset,
   ProjectData,
+  RecordingState,
+  SceneRenderState,
   TimelineMarker,
 } from '../types.ts';
 
@@ -124,6 +126,15 @@ function computeAiDiff(prev: ProjectData | null, next: ProjectData): {
   };
 }
 
+/** 录屏导入只是往时间线上放自己刚录的东西，不算需要复核的「外部改动」 */
+function isRecordingImport(summary: AiDiffSummary, prev: ProjectData, next: ProjectData): boolean {
+  if (summary.modifiedClips.length || summary.removedClips.length) return false;
+  if (summary.addedNotes || summary.resolvedNotes || summary.updatedNotes) return false;
+  const oldIds = collectClipsMap(prev);
+  const added = [...collectClipsMap(next).values()].filter((c) => !oldIds.has(c.id));
+  return added.every((c) => /(^|[\\/])recordings[\\/]/.test((c.assetId && next.assets[c.assetId]?.src) || ''));
+}
+
 export function useProjectSync() {
   const [project, setProject] = useState<ProjectData | null>(null);
   const [projectPath, setProjectPath] = useState<string>('');
@@ -138,6 +149,9 @@ export function useProjectSync() {
   const [syncError, setSyncError] = useState<string | null>(null);
   const [exportJob, setExportJob] = useState<ExportJobState | null>(null);
   const [lastExportPath, setLastExportPath] = useState<string | null>(null);
+
+  const [recordState, setRecordStateRaw] = useState<RecordingState>({ status: 'idle' });
+  const [sceneStates, setSceneStates] = useState<Map<string, SceneRenderState>>(new Map());
 
   const exportProgress = exportJob?.status === 'running' ? exportJob.percent : null;
 
@@ -154,6 +168,8 @@ export function useProjectSync() {
   const exportPollJobIdRef = useRef<string | null>(null);
   const exportClearTimerRef = useRef<number | null>(null);
   const lastTerminalExportIdRef = useRef<string | null>(null);
+  const localMarksRef = useRef<number[]>([]);
+  const pendingSaveRef = useRef<(() => Promise<void>) | null>(null);
 
   const scheduleAiDiffDismiss = useCallback((ms = 6000) => {
     if (aiDiffTimerRef.current) window.clearTimeout(aiDiffTimerRef.current);
@@ -202,11 +218,107 @@ export function useProjectSync() {
 
     if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
     if (immediate) {
+      pendingSaveRef.current = null;
       void doSave();
     } else {
-      saveTimerRef.current = window.setTimeout(() => void doSave(), 180);
+      pendingSaveRef.current = doSave;
+      saveTimerRef.current = window.setTimeout(() => {
+        pendingSaveRef.current = null;
+        void doSave();
+      }, 180);
     }
   }, []);
+
+  /** 让服务端在改工程之前拿到界面上还没落盘的编辑，否则会被覆盖掉 */
+  const flushSave = useCallback(async () => {
+    const save = pendingSaveRef.current;
+    if (!save) return;
+    pendingSaveRef.current = null;
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    await save();
+  }, []);
+
+  /** 下一条 project:external-update 是本窗口自己触发的：能撤销，但不弹「AI 改动」摘要 */
+  const markLocalAction = useCallback(() => {
+    localMarksRef.current.push(Date.now() + 60_000);
+  }, []);
+
+  const cancelLocalAction = useCallback(() => {
+    localMarksRef.current.pop();
+  }, []);
+
+  useEffect(() => {
+    const onLocalAction = (e: Event) => {
+      markLocalAction();
+      const saved = flushSave();
+      (e as CustomEvent<{ waitUntil?: (p: Promise<void>) => void } | null>).detail?.waitUntil?.(saved);
+    };
+    window.addEventListener('jsoncut:local-action', onLocalAction);
+    window.addEventListener('jsoncut:local-action-failed', cancelLocalAction);
+    return () => {
+      window.removeEventListener('jsoncut:local-action', onLocalAction);
+      window.removeEventListener('jsoncut:local-action-failed', cancelLocalAction);
+    };
+  }, [markLocalAction, cancelLocalAction, flushSave]);
+
+  /** 调用会改工程的接口（改画幅、导入字幕等）；失败时抛出服务端给的中文原因 */
+  const runLocalOp = useCallback(
+    async <T = { summary?: string },>(url: string, body: unknown): Promise<T> => {
+      await flushSave();
+      markLocalAction();
+      try {
+        const res = await fetch(url, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await res.json().catch(() => null);
+        if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
+        return data as T;
+      } catch (err) {
+        cancelLocalAction();
+        throw err;
+      }
+    },
+    [flushSave, markLocalAction, cancelLocalAction]
+  );
+
+  // 计时由界面按 startedAt 自己走，每秒的心跳不需要触发整页重渲染
+  const setRecordState = useCallback((next: RecordingState) => {
+    setRecordStateRaw((prev) =>
+      prev.status === next.status &&
+      prev.recordingId === next.recordingId &&
+      prev.outputPath === next.outputPath &&
+      prev.targetTitle === next.targetTitle &&
+      prev.error === next.error
+        ? prev
+        : next
+    );
+  }, []);
+
+  const applySceneStates = useCallback((list: SceneRenderState[]) => {
+    if (list.length === 0) return;
+    setSceneStates((prev) => {
+      const next = new Map(prev);
+      for (const scene of list) next.set(scene.assetId, scene);
+      return next;
+    });
+    for (const scene of list) {
+      window.dispatchEvent(new CustomEvent('jsoncut:scene-state', { detail: scene }));
+    }
+  }, []);
+
+  /** 断线期间的录屏 / 渲染进度会丢，连上后补拉一次 */
+  const refreshLiveStates = useCallback(() => {
+    fetch('/api/record/state')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d?.status && setRecordState(d as RecordingState))
+      .catch(() => {});
+    fetch('/api/scenes/state')
+      .then((r) => (r.ok ? r.json() : null))
+      .then((d) => d?.scenes && applySceneStates(d.scenes))
+      .catch(() => {});
+  }, [setRecordState, applySceneStates]);
 
   const updateProject = useCallback(
     (updater: (prev: ProjectData) => ProjectData, options?: { recordHistory?: boolean; immediate?: boolean }) => {
@@ -575,7 +687,10 @@ export function useProjectSync() {
       const proto = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       ws = new WebSocket(`${proto}//${window.location.host}/ws`);
 
-      ws.onopen = () => setConnected(true);
+      ws.onopen = () => {
+        setConnected(true);
+        refreshLiveStates();
+      };
       ws.onclose = () => {
         setConnected(false);
         reconnectTimer = window.setTimeout(connect, 1500);
@@ -593,10 +708,23 @@ export function useProjectSync() {
             const prevProject = sameFile ? projectRef.current : null;
             const { summary, changedIds } = computeAiDiff(prevProject, msg.project);
 
+            let isLocal = false;
+            if (sameFile) {
+              const now = Date.now();
+              localMarksRef.current = localMarksRef.current.filter((expiry) => expiry > now);
+              isLocal = localMarksRef.current.shift() !== undefined;
+              if (!isLocal && summary && prevProject) {
+                isLocal = isRecordingImport(summary, prevProject, msg.project);
+              }
+            }
+
             if (prevProject) {
               historyRef.current = [...historyRef.current.slice(-49), prevProject];
               futureRef.current = [];
-              if (summary) {
+              if (isLocal) {
+                // 旧摘要里的「撤销此次同步」会连这次自己的操作一起撤掉，收起它
+                setAiDiff(null);
+              } else if (summary) {
                 lastAiBeforeRef.current = prevProject;
                 setAiDiff(summary);
                 scheduleAiDiffDismiss(6000);
@@ -615,7 +743,7 @@ export function useProjectSync() {
               setChangedClipIds(changedIds);
               window.setTimeout(() => setChangedClipIds(new Set()), 2500);
             }
-            if (!summary) {
+            if (!summary && !isLocal) {
               showToast('已自动同步外部工程改动');
             }
           } else if (msg.type === 'media:updated') {
@@ -628,6 +756,10 @@ export function useProjectSync() {
                 : '本地素材已原地热更新（免清缓存）',
               2600
             );
+          } else if (msg.type === 'record:state') {
+            if (msg.state) setRecordState(msg.state);
+          } else if (msg.type === 'scene:state') {
+            if (msg.scene) applySceneStates([msg.scene]);
           } else if (msg.type === 'export:progress') {
             applyExportJobUpdate({
               jobId: msg.jobId || exportJobRef.current?.jobId || 'ws_export',
@@ -660,7 +792,7 @@ export function useProjectSync() {
       stopExportPolling();
       ws?.close();
     };
-  }, [showToast, scheduleAiDiffDismiss, applyExportJobUpdate, stopExportPolling]);
+  }, [showToast, scheduleAiDiffDismiss, applyExportJobUpdate, stopExportPolling, setRecordState, applySceneStates, refreshLiveStates]);
 
   return {
     project,
@@ -694,5 +826,12 @@ export function useProjectSync() {
     sendToJsonSound,
     revealInExplorer,
     showToast,
+    recordState,
+    setRecordState,
+    sceneStates,
+    flushSave,
+    markLocalAction,
+    cancelLocalAction,
+    runLocalOp,
   };
 }

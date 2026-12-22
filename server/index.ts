@@ -609,7 +609,21 @@ async function start() {
           pid: process.pid,
           projectPath: activeProjectPath,
           clients: clients.size,
+          appDir: ROOT_DIR,
         });
+        return;
+      }
+
+      // 桌面壳是单实例：不带参数再运行一次，只会把已有窗口恢复到前台
+      if (url.pathname === '/api/app/focus' && req.method === 'POST') {
+        const exe = path.join(ROOT_DIR, 'app', 'JsonCut.exe');
+        const ok = process.platform === 'win32' && fs.existsSync(exe);
+        if (ok) {
+          const child = spawn(exe, [], { detached: true, stdio: 'ignore' });
+          child.on('error', () => {});
+          child.unref();
+        }
+        sendJson(res, 200, { ok });
         return;
       }
 
