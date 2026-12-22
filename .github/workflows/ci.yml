@@ -90,6 +90,17 @@ jobs:
         run: ./scripts/ci/record-smoke.ps1 -Target notepad -OutDir samples -Hotkey
       - name: 窗口冒烟（弹出、同一窗口里切换工程、打开视频）
         run: ./scripts/ci/window-smoke.ps1 -OutDir samples
+      - name: 录屏焦点（开录后被录窗口能收到点击）
+        if: always()
+        continue-on-error: true
+        run: node scripts/ci/record-focus-smoke.mjs
+      - name: 声音设备
+        if: always()
+        continue-on-error: true
+        run: |
+          Get-Service Audiosrv, AudioEndpointBuilder | Format-Table Name, Status, StartType
+          Get-PnpDevice -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Format-Table Class, FriendlyName, Status
+          (Get-CimInstance Win32_OperatingSystem).Caption
       - run: node scripts/package.mjs
       - name: 用发行包安装、导出、升级、卸载
         run: ./scripts/ci/install-smoke.ps1 -Source release/JsonCut-win32-x64.zip
