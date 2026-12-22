@@ -31,7 +31,7 @@ import { exportScorePackageToJsonSound } from './jsonsound-export.ts';
 import { ROOT_DIR, clearRuntimeInfo, getDataDir, getVersion, writeRuntimeInfo } from './paths.ts';
 import { addMedia, createProject } from './project-ops.ts';
 import type { RouteContext, RouteHandler } from './routes/context.ts';
-import { handleRecordRoutes, isRecordingActive } from './routes/record.ts';
+import { handleRecordRoutes, isRecordingActive, resumeRecording } from './routes/record.ts';
 import { handleSceneRoutes, watchScenes } from './routes/scenes.ts';
 import { handleAiRoutes } from './routes/ai.ts';
 import type { ExportPreset, ProjectData, RecentProjectItem } from './types.ts';
@@ -1143,6 +1143,7 @@ async function start() {
     console.log(`JSONCUT_READY ${actualUrl}`);
     console.log(`[JsonCut] Bridge server running at ${actualUrl}`);
     console.log(`[JsonCut] Watching project: ${activeProjectPath}`);
+    resumeRecording(routeContext);
   });
 }
 

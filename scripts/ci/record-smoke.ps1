@@ -2,7 +2,9 @@
 #   powershell -ExecutionPolicy Bypass -File scripts/ci/record-smoke.ps1 -Target notepad -OutDir samples
 param(
   [ValidateSet('notepad', 'edge')][string]$Target = 'notepad',
-  [string]$OutDir = 'samples'
+  [string]$OutDir = 'samples',
+  # 不定时录制，3 秒后模拟按下 Ctrl+Shift+F9，验证全局热键能停止
+  [switch]$Hotkey
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.Encoding]::UTF8
@@ -11,7 +13,7 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $cli = Join-Path $root 'bin\jsoncut.mjs'
 $tmp = Join-Path ([IO.Path]::GetTempPath()) ('jsoncut-rec-' + [Guid]::NewGuid().ToString('N').Substring(0, 8))
 New-Item -ItemType Directory -Force -Path $tmp, $OutDir | Out-Null
-$out = Join-Path (Resolve-Path $OutDir).Path "record-$Target.mp4"
+$out = Join-Path (Resolve-Path $OutDir).Path "record-$Target$(if ($Hotkey) { '-hotkey' }).mp4"
 $env:JSONCUT_DATA_DIR = Join-Path $tmp 'data'
 $marker = "jsoncutsmoke$Target"
 
@@ -41,8 +43,26 @@ try {
   Start-Sleep -Seconds 2
 
   Push-Location $tmp
-  try { & node $cli record --window $marker --for 3 --output $out --no-import } finally { Pop-Location }
-  if ($LASTEXITCODE -ne 0) { throw '录制失败' }
+  try {
+    if ($Hotkey) {
+      & node $cli record --window $marker --output $out --no-import
+      if ($LASTEXITCODE -ne 0) { throw '录制失败' }
+      Start-Sleep -Seconds 3
+      Add-Type -Namespace Smoke -Name Keys -MemberDefinition '[DllImport("user32.dll")] public static extern void keybd_event(byte vk, byte scan, uint flags, UIntPtr extra);'
+      foreach ($k in 0x11, 0x10, 0x78) { [Smoke.Keys]::keybd_event($k, 0, 0, [UIntPtr]::Zero) }
+      Start-Sleep -Milliseconds 80
+      foreach ($k in 0x78, 0x10, 0x11) { [Smoke.Keys]::keybd_event($k, 0, 2, [UIntPtr]::Zero) }
+      $status = ''
+      for ($i = 0; $i -lt 20 -and $status -ne 'done'; $i++) {
+        Start-Sleep -Milliseconds 500
+        $status = ((& node $cli record status --json) -join "`n" | ConvertFrom-Json).state.status
+      }
+      if ($status -ne 'done') { throw "按热键后录制没有结束，状态：$status" }
+    } else {
+      & node $cli record --window $marker --for 3 --output $out --no-import
+      if ($LASTEXITCODE -ne 0) { throw '录制失败' }
+    }
+  } finally { Pop-Location }
   if (-not (Test-Path -LiteralPath $out)) { throw "没有生成 $out" }
 
   Push-Location $root
