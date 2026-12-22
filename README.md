@@ -44,7 +44,7 @@ curl -fsSL https://raw.githubusercontent.com/zhangpl666ya/jsoncut/main/install.s
 
   ![代码镜头](docs/scenes.jpg)
 
-- **录指定窗口**：只录你点名的那个窗口或整个屏幕，录完直接进时间线。Windows 上原生支持；其他系统能不能按窗口录以 `jsoncut doctor` 的结果为准，也可以在界面里用浏览器的屏幕共享来录。
+- **录指定窗口**：只录你点名的那个窗口或整个屏幕，录完直接进时间线。Windows 上原生支持，连同系统正在播放的声音一起录，可以加上麦克风；屏幕上有个悬浮球，随时暂停、继续、停止，它自己不会被录进去。其他系统能不能按窗口录以 `jsoncut doctor` 的结果为准，也可以在界面里用浏览器的屏幕共享来录。
 
   ![录屏](docs/recorder.png)
 

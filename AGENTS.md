@@ -122,7 +122,7 @@ JSON，失败返回 4xx/5xx + `{ error }`。
 - 编辑：`POST /api/ops/subtitles|silence|reframe`、`GET /api/ops/srt`
 - 渲染自查：`GET /api/render/frame?t=&w=`、`GET /api/render/sheet?count=`
 - 代码镜头：`GET /api/scenes/templates|state`、`POST /api/scenes/add|update|render`
-- 录屏：`GET /api/record/support|windows|thumb|state`、`POST /api/record/start|stop|upload`
+- 录屏：`GET /api/record/support|windows|thumb|state`、`POST /api/record/start|pause|stop|upload`
 - 导出：`POST /api/export`（202 + `jobId`，已有任务时 409）、`GET /api/export/status`、`GET|DELETE /api/export/:id`、`POST /api/export/cancel`、`POST /api/export/:id/cancel`、`GET /api/capcut/targets`、`POST /api/capcut/export`
 - JsonSound：`GET /api/jsonsound/list|sheet`、`POST /api/jsonsound/import|send|open`
 - 其他：`GET /api/agents`、`POST /api/agents/setup`、`POST /api/reveal`
@@ -151,6 +151,7 @@ powershell -ExecutionPolicy Bypass -File recorder/build.ps1    # Windows：app/J
 - **字幕回退**：没有可用浏览器时改用 FFmpeg `drawtext`，圆角、对齐等与预览有差异。
 - **代码镜头不可信**：打开工程就会运行里面的 HTML，工程可能来自别人。页面只经 `scene-host.ts` 取文件（工程目录、HTML 所在目录，别处只放行图片、音视频与字体）；不要改回 `file://` 或给浏览器加放宽文件访问的参数。
 - **代码镜头**：时间只由渲染器推进；`window.seek(t)` 会被多页并行、跳帧调用，必须是纯函数。渲染行为变化时递增 `ENGINE_VERSION` 让缓存失效。
+- **录屏器**（`recorder/JsonCutRec.cs`）：画面和声音都按同一个 `RecClock` 定位，暂停时它停走，不要另起计时。悬浮球不能抢焦点（`WS_EX_NOACTIVATE`），也不能被录进去。开录要先收起 JsonCut、再切到被录窗口。必须能用系统自带的 C# 5 编译器编译。
 - **Web Audio**：每个媒体元素只能 `createMediaElementSource` 一次；素材须走同源 `/api/media` 且带 CORS 头，否则静音输出。
 - **Windows 取消 FFmpeg**：`taskkill` 后输出文件句柄要到进程 `close` 才释放，清理半成品要等它并对 `EBUSY`/`EPERM` 重试。
 - 测试和手动试跑用 `JSONCUT_DATA_DIR` 指向临时目录；涉及用户主目录的一律用临时目录。

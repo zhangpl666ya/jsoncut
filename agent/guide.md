@@ -118,10 +118,13 @@ jsoncut windows                             # 列出可录的窗口
 jsoncut record --window "记事本" --for 20   # 录 20 秒，自动加到时间线末尾
 jsoncut record --screen --for 10            # 整个屏幕
 jsoncut record --window "Terminal"          # 不带 --for：后台开录
+jsoncut record pause                        # 暂停；resume 继续（仅 Windows）
 jsoncut record stop                         # 停止并导入
 ```
 
-`--window` 是标题的一部分，不区分大小写。Windows 上用户也可以按 Ctrl+Shift+F9 停止，之后仍运行一次 `jsoncut record stop` 完成导入。开录前跟用户说一声要录哪个窗口、录多久，画面里可能有隐私内容。
+`--window` 是标题的一部分，不区分大小写。Windows 上用户也可以用悬浮球或热键自己控制（Ctrl+Shift+F9 停止，Ctrl+Shift+F10 暂停 / 继续），停止之后仍运行一次 `jsoncut record stop` 完成导入。
+Windows 上默认录下系统正在播放的全部声音，不只是那个窗口的；不要声音用 `--no-audio`，要人声解说加 `--mic`。其他系统录出来没有声音。
+开录前跟用户说一声要录哪个窗口、录多久、录不录声音，里面可能有隐私内容。返回里的 `note` 是录制中的问题（例如麦克风没有权限），要转告用户。
 本机是否支持按窗口录制看 `jsoncut doctor`；不支持时让用户在 JsonCut 窗口里点录屏。
 
 ## 与 JsonSound 联动（配乐、卡点）

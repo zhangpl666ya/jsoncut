@@ -30,7 +30,11 @@ const GROUPS: Array<{ title: string; rows: Row[] }> = [
   },
   {
     title: '录屏',
-    rows: [['打开录屏 / 停止录制', 'R']],
+    rows: [
+      ['打开录屏 / 停止录制', 'R'],
+      ['录制中随处可用：停止', 'Ctrl+Shift+F9'],
+      ['录制中随处可用：暂停 / 继续', 'Ctrl+Shift+F10'],
+    ],
   },
   {
     title: '时间轴',
