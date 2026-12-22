@@ -179,10 +179,10 @@ const realBeeps = () =>
   }));
 
 /** 录像里每次闪白到响声的间隔，要和现场量到的一致，暂停前后都是 */
-function checkSync(name, file, crop, expectAudio, pausedAt, zeros) {
+function checkSync(name, file, crop, expectAudio, pausedAt, zeros, before = Infinity) {
   if (!expectAudio) return check(audioInfo(file) === '', `${name}：没有播放设备时成片不带空音轨`);
   // 离开头和暂停点太近的可能被截掉一半，不算
-  const f = flashes(file, crop).filter((t) => t > 0.4 && Math.abs(t - pausedAt) > 0.5);
+  const f = flashes(file, crop).filter((t) => t > 0.4 && t < before && Math.abs(t - pausedAt) > 0.5);
   const b = beeps(file);
   const gaps = f.map((t) => b.map((x) => x - t).sort((p, q) => Math.abs(p) - Math.abs(q))[0] ?? 9).map((v) => Math.round(v * 1000));
   const real = realBeeps();
@@ -256,7 +256,7 @@ async function controls() {
   console.log(`声音：${second.audio ?? '无'}；提示：${second.note ?? '无'}；焦点：${second.focus}`);
   check(second.audio === first.audio && !second.mic, '开录时没选麦克风，就没有在收音');
   await sleep(1500);
-  let micSpan = null;
+  let micSpan = null, unplug = null, lateFrom = Infinity;
   if (hasAudio) {
     b = await ball();
     // 离屏幕右边不够远时，按键从左边出来
@@ -276,19 +276,22 @@ async function controls() {
     const off = await toggle(false);
     micSpan.push(off.elapsedSec);
     check(!off.mic && !off.paused, `再点一下停止收音（第 ${micSpan.join('–')} 秒收过）`);
-    // 收回权限再点：要保持关闭，不能显示成正在收音
-    const consent = (v) => ['HKLM', 'HKCU'].forEach((r) => execFileSync('reg', ['add', `${r}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged`, '/v', 'Value', '/t', 'REG_SZ', '/d', v, '/f'], { stdio: 'ignore' }));
-    if (process.env.CI) {
-      consent('Deny');
+    // 正在收音时设备没了：自动变回关闭；再点也打不开，不能显示成正在收音
+    unplug = async () => {
+      if (!process.env.CI) return;
+      await toggle(true);
+      const endpoint = (verb) => execFileSync('powershell', ['-NoProfile', '-Command', `Get-PnpDevice -Class AudioEndpoint | ? FriendlyName -like 'CABLE Output*' | ${verb}-PnpDevice -Confirm:$false`], { stdio: 'inherit' });
+      endpoint('Disable');
+      await until('设备没了之后自动停止收音', () => !status().mic, 8000);
       run('move', b.x, b.y);
       await sleep(200);
       run('click', b.x + side * b.mic, b.y);
-      await sleep(1500);
-      const denied = status();
-      check(!denied.mic && denied.status === 'recording', '没有麦克风权限时点开关：保持关闭，录制照常');
-      consent('Allow');
+      await sleep(1200);
+      const st = status();
+      check(!st.mic && st.status === 'recording' && !st.paused, '收音时麦克风断开：自动变回关闭，再点也不会假装在收音，录制照常');
+      endpoint('Enable');
       run('move', 420, 300);
-    }
+    };
   }
   await sleep(1500);
   const zeros2 = [zeroTime()];
@@ -299,10 +302,14 @@ async function controls() {
   await until('热键继续', () => status().paused === false, 5000);
   await sleep(4200);
   zeros2.push(zeroTime());
+  if (unplug) {
+    lateFrom = status().elapsedSec;
+    await unplug();
+  }
   run('hotkey', 0x78);
   const done = await until('热键停止', () => (status().status === 'done' ? status() : null), 30000);
-  check(done.durationSec > 7 && done.durationSec < 25, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
-  checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec, zeros2);
+  check(done.durationSec > 7 && done.durationSec < 45, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
+  checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec, zeros2, lateFrom - 0.5);
   if (micSpan) {
     // 虚拟声卡的麦克风收到的就是系统声音，开着的那段应该明显更响
     const pcm = decode(['-i', win, '-vn', '-ac', '1', '-ar', '48000', '-f', 's16le']);
@@ -313,7 +320,7 @@ async function controls() {
       return [t, Math.round(Math.sqrt(sum / n))];
     });
     const inside = loud.filter(([t]) => t > micSpan[0] + 0.2 && t < micSpan[1] - 0.6).map((v) => v[1]);
-    const outside = loud.filter(([t]) => t < micSpan[0] - 0.8 || (t > micSpan[1] + 0.8 && t < done.durationSec - 0.5)).map((v) => v[1]);
+    const outside = loud.filter(([t]) => t < micSpan[0] - 0.8 || (t > micSpan[1] + 0.8 && t < lateFrom - 0.5)).map((v) => v[1]);
     check(inside.length > 0 && outside.length > 0 && Math.max(...outside) - Math.min(...outside) < 600 && inside.every((v) => Math.abs(v - outside[0]) > 600),
       `麦克风只录进了打开的那段：开着时响度 ${inside.join('、')}，关着时 ${outside.join('、')}`);
   }
@@ -368,7 +375,9 @@ async function rate() {
         continue;
       }
       const c = countFrames(out);
-      const text = `${label}：录到 ${s.width}×${s.height} ${s.engine}${s.engineNote ? `（${s.engineNote}）` : ''}，${c.frames} 帧里画面变化 ${c.fresh} 次（每秒 ${(c.fresh / 5).toFixed(1)}），最长连续 ${c.longest} 帧相同；补 ${s.repeatedFrames ?? '?'} 帧，抓图 ${s.grabMs ?? '?'} 毫秒，写入 ${s.writeMs ?? '?'} 毫秒`;
+      const text = `${label}：录到 ${s.width}×${s.height} ${s.engine}${s.engineNote ? `（${s.engineNote}）` : ''}，${c.frames} 帧里画面变化 ${c.fresh} 次（每秒 ${(c.fresh / 5).toFixed(1)}），最长连续 ${c.longest} 帧相同；补 ${s.repeatedFrames ?? '?'} 帧，抓图 ${s.grabMs ?? '?'} 毫秒，写入 ${s.writeMs ?? '?'} 毫秒，送帧延迟 ${s.lagMs ?? '?'} 毫秒`;
+      // 成片总帧数必须正好是 5 秒
+      if (c.frames !== fps * 5) check(false, `${label}：应有 ${fps * 5} 帧，实际 ${c.frames} 帧`);
       if (engine === 'wgc' && fps === 30) check(s.engine === 'wgc' && s.width === w && c.fresh >= c.frames * 0.9, text);
       else console.log(`参考  ${text}`);
     }

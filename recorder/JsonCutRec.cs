@@ -319,6 +319,7 @@ static class JsonCutRec
         delegate int Query(IntPtr self, ref Guid iid, out IntPtr result);
         delegate int GetObject(IntPtr self, out IntPtr result);
         delegate int GetSize(IntPtr self, out SIZE size);
+        delegate int GetTime(IntPtr self, out long hns);
         delegate int SetBool(IntPtr self, byte value);
         delegate int CreateItem(IntPtr self, IntPtr target, ref Guid iid, out IntPtr item);
         delegate int CreatePool(IntPtr self, IntPtr device, int format, int buffers, SIZE size, out IntPtr pool);
@@ -335,6 +336,7 @@ static class JsonCutRec
         SIZE poolSize;
         public SIZE Content;            // 最近一帧里有效画面的大小
         public bool DrawsCursor;        // 老系统关不掉系统自己画的指针
+        public double Latency;          // 画面合成后多少秒才交到我们手里
 
         static T Method<T>(IntPtr o, int slot) where T : class
         {
@@ -411,14 +413,22 @@ static class JsonCutRec
         /// 只留最新的一帧，旧的还给系统；要经常调用，否则缓冲区占满后拿到的是旧画面
         public void Poll()
         {
+            bool got = false;
             while (true)
             {
                 IntPtr frame;
                 Check(Method<GetObject>(pool, 7)(pool, out frame), "NextFrame");
-                if (frame == IntPtr.Zero) return;
+                if (frame == IntPtr.Zero) break;
+                got = true;
                 CloseAndFree(ref latest);
                 latest = frame;
             }
+            long hns;
+            if (!got || Method<GetTime>(latest, 7)(latest, out hns) < 0) return;
+            double lag = (RecClock.NowHns() - hns) / 1e7;
+            if (lag <= 0 || lag > 0.25) return;
+            // 取得晚也会让它变大，所以变小时跟得快，变大时跟得慢
+            Latency = Latency == 0 ? lag : Latency + (lag - Latency) * (lag < Latency ? 0.3 : 0.03);
         }
 
         /// 把最新一帧拷到内存可读的纹理；没有新画面返回 false
@@ -506,6 +516,7 @@ static class JsonCutRec
         {
             get { return gpu != null ? "wgc" : Target == IntPtr.Zero ? "screen" : FromScreen ? "screen-region" : "printwindow"; }
         }
+        public double Latency { get { return gpu != null ? gpu.Latency : 0; } }
         public bool ReadsScreen { get { return Target == IntPtr.Zero || (gpu == null && FromScreen); } }
 
         void DropGpu(string why)
@@ -676,12 +687,14 @@ static class JsonCutRec
     }
 
     // ---------------- 写画面 ----------------
-    /// 单独一个线程把画面送进 FFmpeg，编码再慢也不耽误抓下一帧
+    /// 单独一个线程把画面送进 FFmpeg，编码再慢也不耽误抓下一帧。
+    /// 用最简单的 Matroska 流包一层，给每张画面标上它在成片里是第几帧：中间缺的由 FFmpeg 重复上一帧，不用再传一遍
     sealed class FrameWriter
     {
         readonly SafeFileHandle pipe;
+        readonly int width, height, fps;
         readonly Queue<Canvas> free = new Queue<Canvas>();
-        readonly Queue<KeyValuePair<Canvas, int>> ready = new Queue<KeyValuePair<Canvas, int>>();
+        readonly Queue<KeyValuePair<Canvas, long>> ready = new Queue<KeyValuePair<Canvas, long>>();
         readonly List<Canvas> all = new List<Canvas>();
         readonly object gate = new object();
         readonly Thread thread;
@@ -689,9 +702,9 @@ static class JsonCutRec
         long ticks, written;
         public volatile bool Broken;
 
-        public FrameWriter(SafeFileHandle pipe, int width, int height)
+        public FrameWriter(SafeFileHandle pipe, int width, int height, int fps)
         {
-            this.pipe = pipe;
+            this.pipe = pipe; this.width = width; this.height = height; this.fps = fps;
             for (int i = 0; i < 4; i++) { Canvas c = new Canvas(width, height); all.Add(c); free.Enqueue(c); }
             thread = new Thread(Run);
             thread.IsBackground = true;
@@ -711,43 +724,90 @@ static class JsonCutRec
             }
         }
 
-        /// 写 times 次；canvas 为 null 表示重复上一帧
-        public void Put(Canvas canvas, int times)
+        /// 这张画面从第 index 帧开始显示；canvas 为 null 表示仍是上一张
+        public void Put(Canvas canvas, long index)
         {
-            lock (gate)
+            lock (gate) { ready.Enqueue(new KeyValuePair<Canvas, long>(canvas, index)); Monitor.PulseAll(gate); }
+        }
+
+        static byte[] Number(long n)
+        {
+            int size = 1;
+            while (size < 8 && n >> (size * 8) != 0) size++;
+            byte[] b = new byte[size];
+            for (int i = 0; i < size; i++) b[size - 1 - i] = (byte)(n >> (i * 8));
+            return b;
+        }
+        static byte[] Head(string id, long size)
+        {
+            byte[] b = new byte[id.Length / 2 + 8];
+            for (int i = 0; i < id.Length / 2; i++) b[i] = Convert.ToByte(id.Substring(i * 2, 2), 16);
+            b[id.Length / 2] = 1;
+            for (int i = 0; i < 7; i++) b[b.Length - 1 - i] = (byte)(size >> (i * 8));
+            return b;
+        }
+        static byte[] Join(params byte[][] parts)
+        {
+            MemoryStream m = new MemoryStream();
+            foreach (byte[] p in parts) m.Write(p, 0, p.Length);
+            return m.ToArray();
+        }
+        static byte[] Element(string id, params byte[][] parts)
+        {
+            byte[] body = Join(parts);
+            return Join(Head(id, body.Length), body);
+        }
+
+        byte[] Header()
+        {
+            byte[] one = Number(1), tick = Number(1000000000L / fps), name = Encoding.ASCII.GetBytes("JsonCut");
+            return Join(
+                Element("1A45DFA3", Element("4286", one), Element("42F7", one), Element("42F2", Number(4)), Element("42F3", Number(8)),
+                    Element("4282", Encoding.ASCII.GetBytes("matroska")), Element("4287", Number(2)), Element("4285", Number(2))),
+                Head("18538067", 0xFFFFFFFFFFFFFF),     // 长度未知，一直写到结束
+                Element("1549A966", Element("2AD7B1", tick), Element("4D80", name), Element("5741", name)),     // 时间单位就是一帧
+                Element("1654AE6B", Element("AE", Element("D7", one), Element("73C5", one), Element("83", one), Element("9C", Number(0)),
+                    Element("23E383", tick), Element("86", Encoding.ASCII.GetBytes("V_UNCOMPRESSED")),
+                    Element("E0", Element("B0", Number(width)), Element("BA", Number(height)), Element("2EB524", Encoding.ASCII.GetBytes("BGRA"))))));
+        }
+
+        void Send(IntPtr data, int size)
+        {
+            int sent = 0, n;
+            while (sent < size && !Broken)
             {
-                while (ready.Count >= 8 && !Broken) Monitor.Wait(gate, 200);
-                ready.Enqueue(new KeyValuePair<Canvas, int>(canvas, times));
-                Monitor.PulseAll(gate);
+                if (WriteFile(pipe, new IntPtr(data.ToInt64() + sent), size - sent, out n, IntPtr.Zero)) sent += n;
+                else Broken = true;
             }
+        }
+        void Send(byte[] data)
+        {
+            GCHandle pin = GCHandle.Alloc(data, GCHandleType.Pinned);
+            try { Send(pin.AddrOfPinnedObject(), data.Length); } finally { pin.Free(); }
         }
 
         void Run()
         {
             Canvas last = null;
+            Send(Header());
             while (true)
             {
-                KeyValuePair<Canvas, int> job;
+                KeyValuePair<Canvas, long> job;
                 lock (gate)
                 {
                     while (ready.Count == 0 && !done) Monitor.Wait(gate);
                     if (ready.Count == 0) return;
                     job = ready.Dequeue();
-                    if (job.Key != null && last != null) free.Enqueue(last);
-                    Monitor.PulseAll(gate);
+                    if (job.Key != null && last != null) { free.Enqueue(last); Monitor.PulseAll(gate); }
                 }
                 if (job.Key != null) last = job.Key;
-                for (int i = 0; i < job.Value && !Broken && last != null; i++)
-                {
-                    long from = Stopwatch.GetTimestamp();
-                    int size = last.Width * last.Height * 4, sent = 0, n;
-                    while (sent < size)
-                    {
-                        if (!WriteFile(pipe, new IntPtr(last.Bits.ToInt64() + sent), size - sent, out n, IntPtr.Zero)) { Broken = true; break; }
-                        sent += n;
-                    }
-                    lock (gate) { ticks += Stopwatch.GetTimestamp() - from; written++; }
-                }
+                if (last == null) continue;
+                long from = Stopwatch.GetTimestamp();
+                int size = width * height * 4;
+                byte[] time = Element("E7", Number(job.Value)), block = Join(Head("A3", size + 4), new byte[] { 0x81, 0, 0, 0x80 });
+                Send(Join(Head("1F43B675", time.Length + block.Length + (long)size), time, block));
+                Send(last.Bits, size);
+                lock (gate) { ticks += Stopwatch.GetTimestamp() - from; written++; }
             }
         }
 
@@ -785,7 +845,7 @@ static class JsonCutRec
         public string Path, State = "starting", Title = "", Engine = "", EngineNote = "", Error, Output = "", Note = "", Audio = "", Focus = "";
         public bool Paused, Mic;
         public long Fresh, Repeated;    // 抓到的新画面数；没赶上、用上一帧补的帧数
-        public double GrabMs, WriteMs;
+        public double GrabMs, WriteMs, LagMs;
         public int Width, Height, Fps = 30;
         public long Frames;
         public double Elapsed;
@@ -816,7 +876,7 @@ static class JsonCutRec
                 sb.Append(",\"mic\":").Append(Mic ? "true" : "false");
                 sb.Append(",\"fps\":").Append(Fps).Append(",\"frames\":").Append(Frames);
                 sb.Append(",\"freshFrames\":").Append(Fresh).Append(",\"repeatedFrames\":").Append(Repeated);
-                sb.Append(",\"grabMs\":").Append(GrabMs.ToString("0.0", inv)).Append(",\"writeMs\":").Append(WriteMs.ToString("0.0", inv));
+                sb.Append(",\"grabMs\":").Append(GrabMs.ToString("0.0", inv)).Append(",\"writeMs\":").Append(WriteMs.ToString("0.0", inv)).Append(",\"lagMs\":").Append(LagMs.ToString("0", inv));
                 if (Focus.Length > 0) sb.Append(",\"focus\":").Append(Json(Focus));
                 if (Note.Length > 0) sb.Append(",\"note\":").Append(Json(Note));
                 if (Error != null) sb.Append(",\"error\":").Append(Json(Error));
@@ -1737,10 +1797,10 @@ static class JsonCutRec
             Directory.CreateDirectory(Path.GetDirectoryName(output));
             Ffmpeg enc = new Ffmpeg(ffmpeg, true,
                 "-y", "-hide_banner", "-loglevel", "error",
-                "-f", "rawvideo", "-pix_fmt", "bgra", "-s", st.Width + "x" + st.Height, "-r", fps.ToString(inv), "-i", "-",
-                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                "-f", "matroska", "-probesize", "32", "-analyzeduration", "0", "-i", "-",
+                "-an", "-vf", "format=yuv420p,fps=" + fps.ToString(inv), "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
                 "-g", (fps * 2).ToString(inv), "-movflags", "+frag_keyframe+empty_moov", "-f", "mp4", part);
-            FrameWriter writer = new FrameWriter(((FileStream)enc.Process.StandardInput.BaseStream).SafeFileHandle, st.Width, st.Height);
+            FrameWriter writer = new FrameWriter(((FileStream)enc.Process.StandardInput.BaseStream).SafeFileHandle, st.Width, st.Height, fps);
             Canvas canvas = writer.Take(1000);
             if (grab.Fill(canvas) != 1) throw new Exception("拿不到窗口画面（窗口已最小化、被关闭，或屏幕处于锁定状态）");
 
@@ -1784,9 +1844,9 @@ static class JsonCutRec
             long maxFrames = duration > 0 ? Math.Max(1, (long)Math.Round(duration * fps)) : long.MaxValue;
             bool broken = false;
             int failures = 0;
-            long grabTicks = 0, grabs = 0;
+            long grabTicks = 0, grabs = 0, sent = 0;    // sent：最近一次送去编码的是第几帧
             Thread.CurrentThread.Priority = ThreadPriority.Highest;   // 游戏占满 CPU 时也要按时抓
-            writer.Put(canvas, 1);
+            writer.Put(canvas, 0);
             canvas = null;
             st.Frames = st.Fresh = 1;
             while (st.Frames < maxFrames)
@@ -1812,7 +1872,8 @@ static class JsonCutRec
                 grab.Idle();
                 if (clock.Paused) { Thread.Sleep(20); continue; }
 
-                double now = clock.Elapsed;
+                // 画面从系统合成到交给我们要一小段时间，减掉它，声音才对得上
+                double now = clock.Elapsed - grab.Latency;
                 long due = Math.Min(maxFrames, (long)(now * fps) + 1);
                 if (st.Frames >= due)
                 {
@@ -1821,7 +1882,8 @@ static class JsonCutRec
                 }
 
                 if (canvas == null) canvas = writer.Take(50);
-                if (canvas == null) continue;   // 编码跟不上，等它腾出画布；欠下的帧由下一张补齐
+                if (canvas == null) continue;   // 编码跟不上，等它腾出画布；欠下的帧重复上一张
+                due = Math.Min(maxFrames, (long)((clock.Elapsed - grab.Latency) * fps) + 1);
                 long from = Stopwatch.GetTimestamp();
                 int got = grab.Fill(canvas);
                 grabTicks += Stopwatch.GetTimestamp() - from;
@@ -1830,30 +1892,34 @@ static class JsonCutRec
                 else if (got < 0 && target != IntPtr.Zero && !IsIconic(target) && !grab.FromScreen && ++failures > fps) grab.FromScreen = true;
                 st.Engine = grab.Engine;
                 st.EngineNote = grab.GpuError;
+                st.LagMs = grab.Latency * 1000;
                 if (grab.ReadsScreen && !readsScreen)
                 {
                     readsScreen = true;
                     if (ball != null) ball.OnScreenCapture();
                 }
 
-                // 抓得慢就用同一帧补齐时间槽，保证成片时长等于实际时长
-                due = Math.Min(maxFrames, (long)(clock.Elapsed * fps) + 1);
-                int times = (int)Math.Min(due - st.Frames, fps);
-                writer.Put(got == 1 ? canvas : null, times);
-                if (got == 1) canvas = null;
-                st.Frames += times;
-                st.Repeated += times - 1;
+                // 画面没变就不用送，隔一秒送一次，中途被强杀时少丢一点
+                long index = Math.Max(due - 1, st.Frames);
+                if (got == 1 || index - sent >= fps)
+                {
+                    writer.Put(got == 1 ? canvas : null, index);
+                    if (got == 1) canvas = null;
+                    sent = index;
+                }
+                st.Repeated += index - st.Frames;
+                st.Frames = index + 1;
             }
             clock.Pause();
             if (ball != null) ball.Dismiss();
-            long end = duration > 0 && st.Frames >= maxFrames ? maxFrames
-                : Math.Min(maxFrames, (long)Math.Round(clock.Elapsed * fps));
+            long end = Math.Max(st.Frames, Math.Min(maxFrames, (long)Math.Round(clock.Elapsed * fps)));
             st.Elapsed = clock.Elapsed;
             st.Paused = false;
             st.Mic = false;
             st.State = "finishing";
             st.Write();
-            if (st.Frames < end) { writer.Put(null, (int)(end - st.Frames)); st.Frames = end; }
+            if (sent < end - 1) writer.Put(null, end - 1);     // 最后一帧要送到，成片时长才等于实际时长
+            st.Frames = end;
             writer.Finish();
             broken |= writer.Broken;
             st.WriteMs = writer.AverageMs;
