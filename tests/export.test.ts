@@ -353,7 +353,7 @@ test('M2 POST /api/export/cancel terminates FFmpeg cleanly, cleans partial outpu
     // Wait briefly for post-close partial file unlink on Windows
     let partialExists = true;
     for (let i = 0; i < 20; i++) {
-      partialExists = fs.existsSync(body1.outputPath);
+      partialExists = fs.readdirSync(path.dirname(body1.outputPath)).length > 0;
       if (!partialExists) break;
       await new Promise((r) => setTimeout(r, 100));
     }

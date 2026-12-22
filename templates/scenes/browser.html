@@ -223,13 +223,10 @@ const focus = {
   y: clamp(Number(zoom.y ?? 0.5) || 0),
   s: clamp(Number(zoom.scale) || 1.15, 1, 6),
 };
-/** 本机绝对路径转成 file://，其余原样使用 */
+/** 本机文件路径由渲染器换成可访问的地址，这里只拦下不认识的协议 */
 function toUrl(value) {
   const v = str(value).trim();
-  if (!v || /^(data|file|blob):/i.test(v)) return v;
-  if (/^[a-z]:[\\/]/i.test(v)) return 'file:///' + encodeURI(v.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F');
-  if (v.startsWith('/')) return 'file://' + encodeURI(v).replace(/#/g, '%23').replace(/\?/g, '%3F');
-  return /^[a-z]+:/i.test(v) ? '' : v;
+  return /^[a-z][\w+.-]+:/i.test(v) && !/^(data|blob|https?):/i.test(v) ? '' : v;
 }
 
 function mock() {

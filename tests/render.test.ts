@@ -198,6 +198,15 @@ test('超长滤镜图写入文件，几百条字幕可导出', async () => {
   assert.ok(fs.statSync(out).size > 1000);
 });
 
+test('颜色写法：三位简写、带透明度的十六进制、颜色名都能导出，认不出的给体检提示', async () => {
+  for (const [background, rgbValue] of [['#f00', [255, 0, 0]], ['#0000ffff', [0, 0, 255]], ['lime', [0, 255, 0]], ['hsl(0 0% 0%)', [255, 255, 255]]] as const) {
+    const p = project([track('text', [clip('t', 0, 0.2, { text: '字', transform: { x: 0, y: 60, scale: 0.4 } })])], background);
+    near(pixel(videoFrame(await exportTo(p, 'color.mp4'), 0), 5, 5), [...rgbValue], 12, background);
+    const flagged = (await validateProject(p, dir)).some((i) => i.code === 'invalid-background');
+    assert.equal(flagged, background.startsWith('hsl'), background);
+  }
+});
+
 test('重新导出失败时保留上一次的成片，也不留临时文件', async () => {
   const good = project([track('video', [clip('a', 0, 0.5, { assetId: 'red' })])]);
   const out = await exportTo(good, 'keep.mp4');

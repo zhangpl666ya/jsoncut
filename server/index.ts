@@ -32,7 +32,7 @@ import { ROOT_DIR, clearRuntimeInfo, getDataDir, getVersion, writeRuntimeInfo } 
 import { addMedia, createProject } from './project-ops.ts';
 import type { RouteContext, RouteHandler } from './routes/context.ts';
 import { handleRecordRoutes, isRecordingActive, resumeRecording } from './routes/record.ts';
-import { handleSceneRoutes, watchScenes } from './routes/scenes.ts';
+import { handleSceneRoutes, isSceneRendering, settleScenes, watchScenes } from './routes/scenes.ts';
 import { handleAiRoutes } from './routes/ai.ts';
 import type { ExportPreset, ProjectData, RecentProjectItem } from './types.ts';
 
@@ -463,6 +463,9 @@ const routeContext: RouteContext = {
 
 const FEATURE_ROUTES: RouteHandler[] = [handleRecordRoutes, handleSceneRoutes, handleAiRoutes];
 
+/** npm run dev 时界面由 Vite 提供，经代理转发到本服务 */
+const DEV_ORIGINS = new Set(['http://localhost:5173', 'http://127.0.0.1:5173']);
+const RUNNING_FROM_SOURCE = import.meta.url.endsWith('.ts');
 const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 function isLocalUrl(value: string): boolean {
@@ -479,8 +482,13 @@ function isLocalUrl(value: string): boolean {
  */
 function isTrustedRequest(req: http.IncomingMessage): boolean {
   if (!isLocalUrl(`http://${req.headers.host ?? ''}`)) return false;
-  if (req.headers.origin && !isLocalUrl(req.headers.origin)) return false;
-  return req.headers['sec-fetch-site'] !== 'cross-site';
+  // 用户从别的网页点开 JsonCut 的地址：只放行整页打开首页，不含任何数据
+  if (req.method === 'GET' && req.url === '/' && req.headers['sec-fetch-dest'] === 'document') return true;
+  const { origin } = req.headers;
+  // 其他端口上的本机页面也不可信：代码镜头里的页面就跑在本机的另一个端口上
+  if (origin && origin !== `http://${req.headers.host}` && !(DEV_ORIGINS.has(origin) && RUNNING_FROM_SOURCE)) return false;
+  const site = req.headers['sec-fetch-site'];
+  return site === undefined || site === 'same-origin' || site === 'none';
 }
 
 function getMimeType(filePath: string): string {
@@ -1009,7 +1017,9 @@ async function start() {
         const outputPath = path.join(projectDir, 'exports', `${safeTitle}_${preset}_${stamp}.mp4`);
 
         try {
-          const job = startExportJob(project, projectDir, outputPath, preset, broadcast);
+          const job = startExportJob(project, projectDir, outputPath, preset, broadcast, (signal, onProgress) =>
+            settleScenes(routeContext, signal, onProgress)
+          );
           sendJson(res, 202, {
             ok: true,
             async: true,
@@ -1129,7 +1139,7 @@ async function start() {
 
   if (idleExitMinutes > 0) {
     setInterval(() => {
-      const busy = clients.size > 0 || getActiveExportJob() !== null || isRecordingActive();
+      const busy = clients.size > 0 || getActiveExportJob() !== null || isRecordingActive() || isSceneRendering();
       if (busy) lastClientAt = Date.now();
       else if (Date.now() - lastClientAt > idleExitMinutes * 60_000) process.exit(0);
     }, 15_000).unref();

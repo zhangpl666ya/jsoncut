@@ -100,7 +100,7 @@ jsoncut doctor
 | `server/ffmpeg.ts`、`export-manager.ts` | 滤镜图与导出；异步任务与取消 |
 | `server/render-frame.ts`、`validate.ts` | 单帧与联系表；工程体检 |
 | `server/text-render.ts` | 字幕用无头浏览器画成透明图层再叠加 |
-| `server/scenes.ts`、`templates/scenes/` | 代码镜头引擎（虚拟时钟、缓存）与内置模板 |
+| `server/scenes.ts`、`scene-host.ts`、`templates/scenes/` | 代码镜头引擎（虚拟时钟、缓存）、给镜头页面供文件的本机小服务、内置模板 |
 | `server/recorder.ts`、`recorder/` | 录屏接口；Windows 录屏器源码与构建脚本 |
 | `server/browser.ts`、`paths.ts` | 无头浏览器 CDP 客户端；目录、版本、`server.json` |
 | `server/aisound.ts`、`jsonsound-export.ts`、`capcut.ts` | JsonSound 双向联动；剪映 / CapCut 草稿 |
@@ -144,11 +144,12 @@ powershell -ExecutionPolicy Bypass -File recorder/build.ps1    # Windows：app/J
 
 - **类型剥离**：`server/`、`cli/`、以及被它们引用的 `src/` 文件会被 Node 直接运行。禁用 `enum`、`namespace`、构造函数参数属性、`import =`；类型导入写 `import type`；相对导入带 `.ts` 后缀。
 - `bin/jsoncut.mjs` 与 `JsonCut.exe` 跑的是 `dist-server/`：改了 `server/` 或 `cli/` 要 `npm run build:server` 才生效。
-- **本机访问守卫**：服务只监听 127.0.0.1，并校验 `Host`、`Origin`、`Sec-Fetch-Site`（`/ws` 同样）。新接口不要绕过它；用脚本请求时 Host 必须是本机名，带代理的环境记得对本机不走代理。
+- **本机访问守卫**：服务只监听 127.0.0.1，并校验 `Host`、`Origin`（必须同端口）、`Sec-Fetch-Site`（`/ws` 同样）。新接口不要绕过它；用脚本请求时 Host 必须是本机名，带代理的环境记得对本机不走代理。
 - 写工程文件用 `writeFileAtomic`，避免监听方读到半截 JSON。
 - **FFmpeg 可能很旧**（Windows 附带版本约 2018 年）：不用 `xfade`、`amix normalize`、`-fps_mode` 这类新特性，用前先确认版本。
 - **预览与导出要一致**：字幕样式与动画两边共用 `src/utils/`；转场与 motion 的公式在 `PreviewCanvas.tsx` 和 `server/ffmpeg.ts` 各有一份，改一边必须改另一边。单帧、联系表与成片走同一个 `buildComposition`。
 - **字幕回退**：没有可用浏览器时改用 FFmpeg `drawtext`，圆角、对齐等与预览有差异。
+- **代码镜头不可信**：打开工程就会运行里面的 HTML，工程可能来自别人。页面只经 `scene-host.ts` 取文件（工程目录、HTML 所在目录，别处只放行图片、音视频与字体）；不要改回 `file://` 或给浏览器加放宽文件访问的参数。
 - **代码镜头**：时间只由渲染器推进；`window.seek(t)` 会被多页并行、跳帧调用，必须是纯函数。渲染行为变化时递增 `ENGINE_VERSION` 让缓存失效。
 - **Web Audio**：每个媒体元素只能 `createMediaElementSource` 一次；素材须走同源 `/api/media` 且带 CORS 头，否则静音输出。
 - **Windows 取消 FFmpeg**：`taskkill` 后输出文件句柄要到进程 `close` 才释放，清理半成品要等它并对 `EBUSY`/`EPERM` 重试。

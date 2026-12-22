@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { probeMedia } from './ffmpeg.ts';
+import { parseColorToFfmpeg, probeMedia } from './ffmpeg.ts';
 import { ROOT_DIR } from './paths.ts';
 import type { ProjectData, ProjectIssue } from './types.ts';
 
@@ -67,6 +67,10 @@ async function inspect(project: unknown, projectDir: string, add: Add): Promise<
   const width = isNum(meta.width) && meta.width > 0 ? meta.width : 1920;
   const height = isNum(meta.height) && meta.height > 0 ? meta.height : 1080;
   const fps = isNum(meta.fps) && meta.fps > 0 ? meta.fps : 30;
+
+  if (meta.background !== undefined && (typeof meta.background !== 'string' || !parseColorToFfmpeg(meta.background, ''))) {
+    add('warn', 'invalid-background', `画布背景色「${String(meta.background)}」无法识别，导出时会用白色`, '写成 "#0f172a" 这样的十六进制颜色');
+  }
 
   const assets = isObj(project.assets) ? project.assets : {};
   if (!isObj(project.assets)) add('error', 'invalid-assets', 'assets 缺失或不是对象', '写成 "assets": { "素材id": { "type", "src" } }');

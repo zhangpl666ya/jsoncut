@@ -79,7 +79,9 @@ export function startExportJob(
   projectDir: string,
   outputPath: string,
   preset: ExportPreset,
-  broadcast: (payload: unknown) => void
+  broadcast: (payload: unknown) => void,
+  /** 导出前的准备（等代码镜头渲完），返回实际要导出的工程 */
+  prepare?: (signal: AbortSignal, onProgress: (percent: number) => void) => Promise<ProjectData>
 ): ExportJob {
   const existingActive = getActiveExportJob();
   if (existingActive) {
@@ -112,20 +114,24 @@ export function startExportJob(
   let lastBroadcastStage: ExportStage = job.stage;
   let lastBroadcastPercent = job.percent;
 
-  void exportProjectToMp4(project, projectDir, outputPath, undefined, preset, {
-    signal: controller.signal,
-    onStage: (stage, stageLabel, percent) => {
-      if (job.status !== 'running' || controller.signal.aborted) return;
-      job.stage = stage;
-      job.stageLabel = stageLabel;
-      job.percent = percent;
-      if (stage !== lastBroadcastStage || percent !== lastBroadcastPercent) {
-        lastBroadcastStage = stage;
-        lastBroadcastPercent = percent;
-        broadcast(makeProgressEvent(toPublicJob(job)));
-      }
-    },
-  })
+  const onStage = (stage: ExportStage, stageLabel: string, percent: number) => {
+    if (job.status !== 'running' || controller.signal.aborted) return;
+    job.stage = stage;
+    job.stageLabel = stageLabel;
+    job.percent = percent;
+    if (stage !== lastBroadcastStage || percent !== lastBroadcastPercent) {
+      lastBroadcastStage = stage;
+      lastBroadcastPercent = percent;
+      broadcast(makeProgressEvent(toPublicJob(job)));
+    }
+  };
+
+  void Promise.resolve(
+    prepare?.(controller.signal, (p) => onStage('preparing', `先渲完代码镜头 ${Math.round(p)}%`, 1)) ?? project
+  )
+    .then((latest) =>
+      exportProjectToMp4(latest, projectDir, outputPath, undefined, preset, { signal: controller.signal, onStage })
+    )
     .then(() => {
       if (job.status !== 'running' || controller.signal.aborted) return;
       const finishedAt = Date.now();

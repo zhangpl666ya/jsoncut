@@ -104,7 +104,7 @@ jsoncut scene render                      # 改完 HTML 后重渲（窗口开着
 - 动画可直接用 CSS animation / transition、Web Animations、`requestAnimationFrame`、定时器、GSAP，它们都跟随虚拟时钟。
 - 需要逐帧精确控制时定义 `window.seek(t)`（t 为镜头内秒数）。它必须是**纯函数**：只由 t 决定画面，不依赖上一次调用，因为帧是跳着并行渲的。
 - 异步加载数据时设 `window.JSONCUT_READY = 一个 Promise`。
-- 依赖（库、图片、字体）放在 HTML 旁边用相对路径引用，离线也能渲。
+- 依赖（库、图片、字体）放在工程目录里用相对路径引用，离线也能渲。不要写 `file://`；工程目录外的脚本和数据读不到。
 
 ## 录屏
 

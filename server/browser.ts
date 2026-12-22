@@ -170,7 +170,6 @@ async function launch(): Promise<BrowserConnection> {
     '--disable-background-timer-throttling',
     '--disable-renderer-backgrounding',
     '--disable-backgrounding-occluded-windows',
-    '--allow-file-access-from-files',
     '--autoplay-policy=no-user-gesture-required',
     '--force-device-scale-factor=1',
     '--force-color-profile=srgb',
@@ -269,7 +268,11 @@ export async function openPage(): Promise<BrowserPage> {
   };
 
   try {
-    const { targetId } = await conn.send('Target.createTarget', { url: 'about:blank' });
+    const { targetId } = await conn.send('Target.createTarget', {
+      url: 'about:blank',
+      // 共用窗口时只有前台标签页在出帧，多页并行截图会互相等
+      newWindow: true,
+    });
     const { sessionId } = await conn.send('Target.attachToTarget', { targetId, flatten: true });
     const send = (method: string, params: object = {}) => conn.send(method, params, sessionId);
     const errors: string[] = [];

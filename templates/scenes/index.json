@@ -165,7 +165,7 @@
     },
     "propsHelp": {
       "url": "地址栏文字",
-      "image": "截图的绝对路径、file:// 地址或 data URL；留空画占位界面",
+      "image": "截图路径（绝对路径，或相对工程目录）、网址或 data URL；留空画占位界面",
       "zoom": "推近焦点：x、y 为图内相对坐标（0~1），scale 为放大倍数",
       "caption": "画面下方的说明文字，可省略",
       "theme": "配色：'dark'（默认）或 'light'",

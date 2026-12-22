@@ -893,7 +893,7 @@ function wrapDrawtextText(
   return resultLines.join('\n');
 }
 
-function parseColorToFfmpeg(color: string | undefined, fallback = 'white'): string {
+export function parseColorToFfmpeg(color: string | undefined, fallback = 'white'): string {
   if (!color) return fallback;
   if (color === 'transparent') return 'black@0.0';
   const rgba = color.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
@@ -904,10 +904,11 @@ function parseColorToFfmpeg(color: string | undefined, fallback = 'white'): stri
     const alpha = rgba[4] !== undefined ? Number(rgba[4]) : 1;
     return `0x${hex}@${alpha.toFixed(2)}`;
   }
-  if (color.startsWith('#')) {
-    return `0x${color.slice(1)}`;
-  }
-  return color;
+  const hex = color.trim().match(/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i)?.[1];
+  // FFmpeg 不认 #000 这样的简写
+  if (hex) return `0x${hex.length < 6 ? hex.replace(/./g, '$&$&') : hex}`;
+  // 剩下的只放行颜色名；渐变、hsl() 等写法交给 FFmpeg 会让整个导出失败
+  return /^[a-z]+$/i.test(color.trim()) ? color.trim() : fallback;
 }
 
 function findSystemFont(): string {
