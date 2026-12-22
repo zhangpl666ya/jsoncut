@@ -1,0 +1,424 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>改动前后对比 · JsonCut 代码镜头</title>
+<!--
+  左右（竖屏上下）对照两段代码，自动标出删除与新增的行。
+  约定：window.JSONCUT = { props, duration } 由渲染器注入；window.seek(秒) 让画面只取决于时间。
+-->
+<style>
+:root {
+  --accent: #ff5c35;
+  --bg: #0e0f11;
+  --panel: #16181b;
+  --panel-2: #1c1e22;
+  --ink: #edebe6;
+  --ink-2: #b4b3b0;
+  --ink-3: #75767c;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-2: rgba(255, 255, 255, 0.16);
+  --grid: rgba(255, 255, 255, 0.035);
+  --glow: rgba(255, 244, 232, 0.07);
+  --shade: rgba(0, 0, 0, 0.45);
+  --ok: #6fcf97;
+  --err: #ff6b7a;
+  --sans: 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, 'Noto Sans Mono CJK SC', monospace;
+}
+:root[data-theme='light'] {
+  --bg: #f1efea;
+  --panel: #fcfbf8;
+  --panel-2: #f5f3ee;
+  --ink: #18191b;
+  --ink-2: #47484c;
+  --ink-3: #808085;
+  --line: rgba(24, 22, 18, 0.1);
+  --line-2: rgba(24, 22, 18, 0.2);
+  --grid: rgba(24, 22, 18, 0.045);
+  --glow: rgba(255, 255, 255, 0.85);
+  --shade: rgba(60, 48, 30, 0.14);
+  --ok: #17804a;
+  --err: #c8243a;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-variant-ligatures: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+  line-break: strict;
+}
+/* 背景三层：细网格、左上一束柔光、颗粒（颗粒顺带消除大面积渐变的色带） */
+.bg, .bg i { position: fixed; inset: 0; pointer-events: none; }
+.bg i:nth-child(1) {
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 7.2rem 7.2rem;
+  background-position: center;
+  -webkit-mask-image: radial-gradient(120% 90% at 20% 10%, #000, transparent 75%);
+}
+.bg i:nth-child(2) { background: radial-gradient(70% 60% at 12% -5%, var(--glow), transparent 70%); }
+.bg i:nth-child(3) { opacity: 0.5; }
+.stage { position: fixed; inset: 0; }
+.t-kw { color: var(--accent); }
+.t-str { color: #a9c98b; }
+.t-num { color: #e5b567; }
+.t-fn { color: #8fc1e3; }
+.t-type { color: #7fd0c1; }
+.t-com { color: var(--ink-3); font-style: italic; }
+.t-pun { color: var(--ink-3); }
+:root[data-theme='light'] .t-str { color: #4d7a22; }
+:root[data-theme='light'] .t-num { color: #9a6200; }
+:root[data-theme='light'] .t-fn { color: #1d64a3; }
+:root[data-theme='light'] .t-type { color: #0f766e; }
+.win {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 1.6rem;
+  box-shadow: 0 4rem 9rem -3rem var(--shade);
+}
+.bar { flex: none; display: flex; align-items: center; gap: 2rem; height: 7rem; padding: 0 2.6rem; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.dots { display: flex; gap: 1rem; }
+.dots i { width: 1.4rem; height: 1.4rem; border-radius: 50%; background: var(--line-2); }
+.dots i:first-child { background: var(--accent); }
+.win { position: absolute; }
+.bar { justify-content: space-between; }
+.label { display: flex; align-items: center; gap: 1.4rem; min-width: 0; font-size: 2.7rem; font-weight: 700; white-space: nowrap; }
+.label span { overflow: hidden; text-overflow: ellipsis; }
+.sign { flex: none; position: relative; width: 2.4rem; height: 2.4rem; border-radius: 0.5rem; background: var(--c); }
+.sign::before, .sign::after { content: ''; position: absolute; left: 0.55rem; right: 0.55rem; top: 1.05rem; height: 0.3rem; background: var(--panel); }
+.sign::after { transform: rotate(90deg); }
+.minus .sign::after { display: none; }
+.delta { font: 600 2.4rem var(--mono); color: var(--c); white-space: nowrap; }
+.view { flex: 1; position: relative; overflow: hidden; margin: 2rem 0; }
+.code { position: absolute; left: 0; right: 0; top: 0; font-family: var(--mono); line-height: 1.75; }
+.line { position: relative; display: flex; padding-right: 1.6rem; }
+.mark { position: absolute; inset: 0; transform-origin: left; background: var(--c); opacity: 0.16; }
+.edge { position: absolute; left: 0; top: 0; bottom: 0; width: 0.5rem; background: var(--c); }
+.no { flex: none; position: relative; width: 3.4em; padding-right: 1em; text-align: right; color: var(--ink-3); opacity: 0.7; }
+.src { position: relative; flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.minus { --c: var(--err); }
+.plus { --c: var(--ok); }
+</style>
+</head>
+<body>
+<div class="bg"><i></i><i></i><i></i></div>
+<main class="stage"></main>
+<script>
+'use strict';
+// 直接打开本文件预览时使用的示例参数（与 index.json 一致）
+const SAMPLE = {
+  "duration": 7,
+  "props": {
+    "language": "ts",
+    "before": {
+      "label": "改动前",
+      "code": "async function load(id: string) {\n  const user = await getUser(id);\n  const posts = await getPosts(id);\n  const likes = await getLikes(id);\n  return { user, posts, likes };\n}"
+    },
+    "after": {
+      "label": "改动后 · 快 3 倍",
+      "code": "async function load(id: string) {\n  const [user, posts, likes] = await Promise.all([\n    getUser(id),\n    getPosts(id),\n    getLikes(id),\n  ]);\n  return { user, posts, likes };\n}"
+    },
+    "theme": "dark",
+    "accent": "#ff5c35"
+  }
+};
+
+// ---- 通用部分：参数、缓动、尺寸单位（1rem = 画布短边的 1/108） ----
+const injected = window.JSONCUT;
+const J = injected || SAMPLE;
+const P = J.props && typeof J.props === 'object' ? J.props : {};
+const D = Number(J.duration) > 0 ? Number(J.duration) : SAMPLE.duration;
+const root = document.documentElement;
+root.dataset.theme = P.theme === 'light' ? 'light' : 'dark';
+if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(P.accent)) root.style.setProperty('--accent', P.accent);
+
+const str = (v) => (v == null ? '' : String(v));
+const arr = (v) => (Array.isArray(v) ? v : []);
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const span = (t, start, dur) => clamp((t - start) / Math.max(dur, 1e-6));
+const out = (p) => 1 - Math.pow(1 - p, 3);
+const expo = (p) => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p));
+const inOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+const lerp = (a, b, p) => a + (b - a) * p;
+const $ = (sel) => document.querySelector(sel);
+/** 主体入场时长：短镜头按比例压缩 */
+const IN = Math.min(0.6, D * 0.25);
+
+function el(tag, cls, text, parent) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = String(text);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+/** 淡入并沿某一轴归位；p 为 0~1 */
+function reveal(node, p, y = 0, x = 0) {
+  node.style.opacity = p;
+  node.style.transform = `translate(${(1 - p) * x}rem, ${(1 - p) * y}rem)`;
+}
+/** 二分找出让 fits() 成立的最大字号（rem） */
+function fitSize(node, min, max, fits) {
+  let lo = min;
+  let hi = max;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2;
+    node.style.fontSize = mid + 'rem';
+    if (fits()) lo = mid;
+    else hi = mid;
+  }
+  node.style.fontSize = lo + 'rem';
+  return lo;
+}
+/** 固定种子的颗粒纹理，保证每次打开一致 */
+function grain() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 160;
+  const g = c.getContext('2d');
+  const img = g.createImageData(160, 160);
+  let seed = 7;
+  for (let i = 0; i < img.data.length; i += 4) {
+    seed = (seed * 16807) % 2147483647;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = seed & 255;
+    img.data[i + 3] = 9;
+  }
+  g.putImageData(img, 0, 0);
+  $('.bg i:nth-child(3)').style.backgroundImage = `url(${c.toDataURL()})`;
+}
+
+let W = 0;
+let H = 0;
+let portrait = false;
+/** build() 按当前尺寸搭 DOM，frame(t) 只根据 t 摆放，因此可任意跳转 */
+function run(build, frame) {
+  let last = 0;
+  const relayout = () => {
+    W = innerWidth;
+    H = innerHeight;
+    portrait = H > W * 1.15;
+    root.style.fontSize = Math.min(W, H) / 108 + 'px';
+    root.dataset.shape = portrait ? 'portrait' : W > H * 1.2 ? 'landscape' : 'square';
+    $('.stage').textContent = '';
+    build($('.stage'));
+    frame(last);
+  };
+  window.seek = (t) => {
+    last = clamp(Number(t) || 0, 0, D);
+    frame(last);
+  };
+  grain();
+  relayout();
+  addEventListener('resize', relayout);
+  // 直接用浏览器打开时自动循环播放，便于预览
+  if (!injected) {
+    const t0 = performance.now();
+    const loop = (now) => {
+      window.seek(((now - t0) / 1000) % (D + 1));
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+}
+// ---- 轻量语法高亮：覆盖常见写法即可，认不出的按普通文本显示 ----
+const WORDS = (s) => new Set(s.split(' '));
+const KEYWORDS = {
+  js: WORDS('async await break case catch class const continue default delete do else export extends false finally for from function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while yield interface type implements enum public private protected readonly as satisfies keyof'),
+  python: WORDS('and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return self True try while with yield match case'),
+  go: WORDS('break case chan const continue default defer else fallthrough for func go goto if import interface map nil package range return select struct switch type var true false'),
+  rust: WORDS('as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while'),
+  bash: WORDS('if then elif else fi for while do done case esac function in return export local set unset'),
+  json: WORDS('true false null'),
+};
+const ALIAS = { javascript: 'js', jsx: 'js', ts: 'js', tsx: 'js', typescript: 'js', py: 'python', golang: 'go', rs: 'rust', sh: 'bash', shell: 'bash', zsh: 'bash', htm: 'html', xml: 'html', vue: 'html' };
+const STRING = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/;
+const NUMBER = /\b(?:0x[\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?)(?:px|rem|em|vh|vw|ms|s\b|%)?/;
+
+function rules(lang) {
+  if (lang === 'html') {
+    return [['com', /<!--[\s\S]*?-->/], ['kw', /<\/?[\w-]+|\/?>|<!DOCTYPE/i], ['str', /"[^"\n]*"|'[^'\n]*'/], ['fn', /[\w:-]+(?==)/]];
+  }
+  if (lang === 'css') {
+    return [['com', /\/\*[\s\S]*?\*\//], ['str', STRING], ['fn', /--[\w-]+|[\w-]+(?=\s*:[^{}\n]*[;}\n])/], ['num', /#[\da-fA-F]{3,8}\b/], ['num', NUMBER], ['kw', /@[\w-]+|[.#&:]+[\w-]+/]];
+  }
+  if (lang === 'json') {
+    return [['fn', /"(?:\\.|[^"\\\n])*"(?=\s*:)/], ['str', STRING], ['num', NUMBER], ['kw', /\b(?:true|false|null)\b/], ['com', /\/\/.*/]];
+  }
+  const hash = lang === 'python' || lang === 'bash';
+  return [
+    ['com', hash ? /(?<![\w$\\{])#.*/ : /\/\/.*|\/\*[\s\S]*?\*\//],
+    ['str', lang === 'python' ? /[rfbu]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')/i : lang === 'rust' ? /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'/ : STRING],
+    ['type', lang === 'bash' ? /\$\{?[\w@#?]+\}?/ : /\b[A-Z]\w*[a-z]\w*\b/],
+    ['fn', lang === 'bash' ? /(?<=^\s*|[|;&]\s*)[\w.\/-]+(?=\s|$)/ : /[A-Za-z_$][\w$]*!?(?=\s*\()/],
+    ['num', NUMBER],
+    ['num', lang === 'bash' ? /(?<=\s)--?[\w-]+/ : /(?!)/],
+    ['id', /[A-Za-z_$][\w$]*/],
+    ['pun', /[{}()[\];,.:=+\-*/<>!&|?]+/],
+  ];
+}
+
+/** 返回按行分组的 [类名, 文本] 片段 */
+function highlight(code, language) {
+  const name = str(language).toLowerCase();
+  const lang = ALIAS[name] || name || 'js';
+  const list = rules(lang);
+  const words = KEYWORDS[lang] || (lang === 'html' || lang === 'css' ? null : KEYWORDS.js);
+  const re = new RegExp(list.map(([, r]) => `(${r.source})`).join('|'), lang === 'python' || lang === 'html' ? 'gim' : 'gm');
+  const lines = [[]];
+  const push = (cls, text) => {
+    text.split('\n').forEach((part, i) => {
+      if (i) lines.push([]);
+      if (part) lines[lines.length - 1].push([cls, part]);
+    });
+  };
+  let at = 0;
+  for (const m of code.matchAll(re)) {
+    if (!m[0]) continue;
+    push('', code.slice(at, m.index));
+    let cls = list[m.slice(1).findIndex((g) => g !== undefined)][0];
+    if (words && (cls === 'id' || cls === 'fn' || cls === 'type') && words.has(m[0])) cls = 'kw';
+    push(cls, m[0]);
+    at = m.index + m[0].length;
+  }
+  push('', code.slice(at));
+  return lines;
+}
+/** 等宽字体下的显示列数（中日韩字符占两列） */
+const columns = (s) => [...s].reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2e7f ? 2 : 1), 0);
+const cleanCode = (v) => str(v).replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/\n+$/, '');
+const sides = ['before', 'after'].map((key, i) => {
+  const data = P[key] || {};
+  const code = cleanCode(data.code);
+  return {
+    label: str(data.label) || (i ? '改动后' : '改动前'),
+    code,
+    text: code ? code.split('\n') : [],
+    tokens: code ? highlight(code, P.language) : [],
+  };
+});
+
+// 最长公共子序列求出两边未改动的行
+function diff(a, b) {
+  const dp = Array.from({ length: a.length + 1 }, () => new Array(b.length + 1).fill(0));
+  for (let i = a.length - 1; i >= 0; i--) {
+    for (let j = b.length - 1; j >= 0; j--) {
+      dp[i][j] = a[i].trim() === b[j].trim() ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+    }
+  }
+  const same = [new Set(), new Set()];
+  for (let i = 0, j = 0; i < a.length && j < b.length; ) {
+    if (a[i].trim() === b[j].trim()) { same[0].add(i++); same[1].add(j++); }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) i++;
+    else j++;
+  }
+  return same;
+}
+const same = diff(sides[0].text, sides[1].text);
+const changed = sides.map((s, i) => s.text.length - same[i].size);
+
+// 节奏：旧代码 → 标出删除 → 新代码展开 → 标出新增
+const q = (x) => Math.max(IN, x * D);
+const AT = { del: Math.min(q(0.14), 1.2), next: Math.min(q(0.26), 2.2), add: Math.min(q(0.42), 3.4) };
+
+let panes;
+run(
+  (stage) => {
+    const rem = parseFloat(root.style.fontSize);
+    const stacked = W < H * 1.15;
+    const gap = 3 * rem;
+    const maxW = W - (stacked ? 8 : 10) * rem;
+    const maxH = H - (portrait ? 30 : stacked ? 8 : 16) * rem;
+    const paneW = stacked ? maxW : (maxW - gap) / 2;
+    const chrome = 11 * rem;
+    const cols = Math.max(26, ...sides.flatMap((s) => s.text.map((l) => [...l].reduce((n, c) => n + (c > '\u2e7f' ? 2 : 1), 0))));
+    const rowCount = stacked ? sides[0].text.length + sides[1].text.length : Math.max(1, ...sides.map((s) => s.text.length));
+    const room = stacked ? maxH - gap - chrome * 2 : maxH - chrome;
+    let size = clamp(Math.min((paneW / rem - 2) / (cols * 0.61 + 3.6), room / rem / (Math.max(1, rowCount) * 1.75)), 1.9, 3.2);
+    // 再小就看不清了，放不下改为滚动
+    const min = portrait ? 2.6 : 1.9;
+    size = Math.max(size, min);
+
+    panes = sides.map((side, i) => {
+      const win = el('section', 'win ' + (i ? 'plus' : 'minus'), null, stage);
+      win.dataset.box = '';
+      win.style.width = paneW + 'px';
+      const bar = el('header', 'bar', null, win);
+      const label = el('div', 'label', null, bar);
+      el('i', 'sign', null, label);
+      el('span', '', side.label, label);
+      const delta = el('div', 'delta', `${i ? '+' : '−'}${changed[i]}`, bar);
+      const view = el('div', 'view', null, win);
+      view.dataset.scroll = '';
+      const box = el('div', 'code', null, view);
+      const marks = [];
+      const rows = side.tokens.map((tokens, k) => {
+        const line = el('div', 'line', null, box);
+        const hit = !same[i].has(k);
+        if (hit) marks.push({ mark: el('i', 'mark', null, line), edge: el('i', 'edge', null, line) });
+        el('span', 'no', k + 1, line);
+        const src = el('span', 'src', null, line);
+        for (const [cls, text] of tokens) el('span', cls && 't-' + cls, text, src);
+        return { line, hit };
+      });
+      return { win, delta, view, box, rows, marks };
+    });
+
+    const need = (p) => Math.max(p.box.offsetHeight + chrome, 22 * rem);
+    const tooTall = () => (stacked ? need(panes[0]) + need(panes[1]) + gap > maxH : Math.max(...panes.map(need)) > maxH);
+    const setSize = (s) => panes.forEach((p) => (p.box.style.fontSize = s + 'rem'));
+    for (setSize(size); tooTall() && size > min; setSize(size)) size -= 0.1;
+
+    let heights;
+    if (stacked) {
+      heights = panes.map(need);
+      // 超高时短的一侧保持完整，余量全给长的一侧
+      const room2 = maxH - gap;
+      if (heights[0] + heights[1] > room2) {
+        const small = Math.min(...heights, room2 / 2);
+        heights = heights[0] <= heights[1] ? [small, room2 - small] : [room2 - small, small];
+      }
+    } else {
+      const h = clamp(Math.max(...panes.map(need)), Math.min(maxH, 40 * rem), maxH);
+      heights = [h, h];
+    }
+    const totalH = stacked ? heights[0] + heights[1] + gap : heights[0];
+    panes.forEach((p, i) => {
+      p.win.style.height = heights[i] + 'px';
+      p.win.style.left = (W - maxW) / 2 + (stacked ? 0 : i * (paneW + gap)) + 'px';
+      p.win.style.top = (H - totalH) / 2 + (stacked && i ? heights[0] + gap : 0) + 'px';
+    });
+  },
+  (t) => {
+    const [a, b] = panes;
+    reveal(a.win, expo(span(t, 0, IN)), 4);
+    const n = expo(span(t, AT.next, 0.6));
+    reveal(b.win, expo(span(t, IN * 0.25, IN)), 4);
+    // 新代码出现前，右侧先留空位
+    b.box.style.clipPath = `inset(0 0 ${(1 - inOut(span(t, AT.next, 0.7))) * 100}% 0)`;
+    b.win.style.opacity = lerp(0.45 * expo(span(t, IN * 0.25, IN)), 1, n);
+    [a, b].forEach((p, i) => {
+      const at = i ? AT.add : AT.del;
+      p.marks.forEach((m, k) => {
+        const g = inOut(span(t, at + k * Math.min(0.08, 0.5 / p.marks.length), 0.45));
+        m.mark.style.transform = `scaleX(${g})`;
+        m.edge.style.transform = `scaleY(${g})`;
+      });
+      const dim = out(span(t, at + 0.3, 0.5));
+      for (const r of p.rows) r.line.style.opacity = r.hit ? 1 : 1 - 0.38 * dim;
+      reveal(p.delta, out(span(t, at + 0.2, 0.4)), 0, 1.5);
+      // 放不下时，缓慢滚到末尾
+      const overflow = Math.max(0, p.box.offsetHeight - p.view.clientHeight);
+      const s = inOut(span(t, at + 0.8, Math.max(0.5, D - at - 1.6)));
+      p.box.style.transform = `translateY(${-overflow * s}px)`;
+    });
+  }
+);
+</script>
+</body>
+</html>

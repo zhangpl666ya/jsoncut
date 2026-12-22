@@ -1,0 +1,428 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>代码编辑器 · JsonCut 代码镜头</title>
+<!--
+  编辑器窗口逐字敲出代码并语法高亮，敲完后聚焦指定行。
+  约定：window.JSONCUT = { props, duration } 由渲染器注入；window.seek(秒) 让画面只取决于时间。
+-->
+<style>
+:root {
+  --accent: #ff5c35;
+  --bg: #0e0f11;
+  --panel: #16181b;
+  --panel-2: #1c1e22;
+  --ink: #edebe6;
+  --ink-2: #b4b3b0;
+  --ink-3: #75767c;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-2: rgba(255, 255, 255, 0.16);
+  --grid: rgba(255, 255, 255, 0.035);
+  --glow: rgba(255, 244, 232, 0.07);
+  --shade: rgba(0, 0, 0, 0.45);
+  --ok: #6fcf97;
+  --err: #ff6b7a;
+  --sans: 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, 'Noto Sans Mono CJK SC', monospace;
+}
+:root[data-theme='light'] {
+  --bg: #f1efea;
+  --panel: #fcfbf8;
+  --panel-2: #f5f3ee;
+  --ink: #18191b;
+  --ink-2: #47484c;
+  --ink-3: #808085;
+  --line: rgba(24, 22, 18, 0.1);
+  --line-2: rgba(24, 22, 18, 0.2);
+  --grid: rgba(24, 22, 18, 0.045);
+  --glow: rgba(255, 255, 255, 0.85);
+  --shade: rgba(60, 48, 30, 0.14);
+  --ok: #17804a;
+  --err: #c8243a;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-variant-ligatures: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+  line-break: strict;
+}
+/* 背景三层：细网格、左上一束柔光、颗粒（颗粒顺带消除大面积渐变的色带） */
+.bg, .bg i { position: fixed; inset: 0; pointer-events: none; }
+.bg i:nth-child(1) {
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 7.2rem 7.2rem;
+  background-position: center;
+  -webkit-mask-image: radial-gradient(120% 90% at 20% 10%, #000, transparent 75%);
+}
+.bg i:nth-child(2) { background: radial-gradient(70% 60% at 12% -5%, var(--glow), transparent 70%); }
+.bg i:nth-child(3) { opacity: 0.5; }
+.stage { position: fixed; inset: 0; }
+.t-kw { color: var(--accent); }
+.t-str { color: #a9c98b; }
+.t-num { color: #e5b567; }
+.t-fn { color: #8fc1e3; }
+.t-type { color: #7fd0c1; }
+.t-com { color: var(--ink-3); font-style: italic; }
+.t-pun { color: var(--ink-3); }
+:root[data-theme='light'] .t-str { color: #4d7a22; }
+:root[data-theme='light'] .t-num { color: #9a6200; }
+:root[data-theme='light'] .t-fn { color: #1d64a3; }
+:root[data-theme='light'] .t-type { color: #0f766e; }
+.win {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 1.6rem;
+  box-shadow: 0 4rem 9rem -3rem var(--shade);
+}
+.bar { flex: none; display: flex; align-items: center; gap: 2rem; height: 7rem; padding: 0 2.6rem; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.dots { display: flex; gap: 1rem; }
+.dots i { width: 1.4rem; height: 1.4rem; border-radius: 50%; background: var(--line-2); }
+.dots i:first-child { background: var(--accent); }
+.win { transform-origin: 50% 50%; }
+.tab { display: flex; align-items: center; gap: 1.2rem; min-width: 0; font: 500 2.3rem var(--mono); color: var(--ink); }
+.tab::before { content: ''; flex: none; width: 0.4rem; height: 2.4rem; background: var(--accent); }
+.tab span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.lang { margin-left: auto; font: 500 1.8rem var(--mono); letter-spacing: 0.14em; text-transform: uppercase; color: var(--ink-3); }
+.view { flex: 1; position: relative; overflow: hidden; margin: 2.6rem 0; }
+.code { position: absolute; left: 0; right: 0; top: 0; font-family: var(--mono); line-height: 1.7; counter-reset: ln; }
+.line { position: relative; display: flex; padding-right: 3rem; }
+.mark { position: absolute; inset: 0; background: var(--accent); opacity: 0; transform-origin: left; }
+.edge { position: absolute; left: 0; top: 0; bottom: 0; width: 0.6rem; background: var(--accent); }
+.no { flex: none; width: 4.6em; padding-right: 1.8em; text-align: right; color: var(--ink-3); opacity: 0.6; position: relative; }
+.src { position: relative; flex: 1; min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.caret { display: inline-block; width: 0.55ch; height: 1.15em; margin-right: -0.55ch; vertical-align: -0.2em; background: var(--accent); }
+.status { flex: none; display: flex; gap: 3rem; align-items: center; height: 5rem; padding: 0 2.6rem; border-top: 1px solid var(--line); font: 2rem var(--mono); color: var(--ink-3); white-space: nowrap; }
+[data-shape='portrait'] .no { width: 3em; padding-right: 1em; }
+.status b { margin-left: auto; font-weight: 500; }
+.progress { position: absolute; left: 0; bottom: 5rem; height: 2px; background: var(--accent); }
+</style>
+</head>
+<body>
+<div class="bg"><i></i><i></i><i></i></div>
+<main class="stage"></main>
+<script>
+'use strict';
+// 直接打开本文件预览时使用的示例参数（与 index.json 一致）
+const SAMPLE = {
+  "duration": 8,
+  "props": {
+    "filename": "retry.ts",
+    "language": "ts",
+    "highlight": [
+      6,
+      7
+    ],
+    "typing": true,
+    "code": "// 指数退避：失败后等得越来越久\nexport async function retry<T>(task: () => Promise<T>, times = 3) {\n  for (let i = 0; ; i++) {\n    try {\n      return await task();\n    } catch (err) {\n      if (i >= times) throw err;\n      await sleep(2 ** i * 200);\n    }\n  }\n}",
+    "theme": "dark",
+    "accent": "#ff5c35"
+  }
+};
+
+// ---- 通用部分：参数、缓动、尺寸单位（1rem = 画布短边的 1/108） ----
+const injected = window.JSONCUT;
+const J = injected || SAMPLE;
+const P = J.props && typeof J.props === 'object' ? J.props : {};
+const D = Number(J.duration) > 0 ? Number(J.duration) : SAMPLE.duration;
+const root = document.documentElement;
+root.dataset.theme = P.theme === 'light' ? 'light' : 'dark';
+if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(P.accent)) root.style.setProperty('--accent', P.accent);
+
+const str = (v) => (v == null ? '' : String(v));
+const arr = (v) => (Array.isArray(v) ? v : []);
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const span = (t, start, dur) => clamp((t - start) / Math.max(dur, 1e-6));
+const out = (p) => 1 - Math.pow(1 - p, 3);
+const expo = (p) => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p));
+const inOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+const lerp = (a, b, p) => a + (b - a) * p;
+const $ = (sel) => document.querySelector(sel);
+/** 主体入场时长：短镜头按比例压缩 */
+const IN = Math.min(0.6, D * 0.25);
+
+function el(tag, cls, text, parent) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = String(text);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+/** 淡入并沿某一轴归位；p 为 0~1 */
+function reveal(node, p, y = 0, x = 0) {
+  node.style.opacity = p;
+  node.style.transform = `translate(${(1 - p) * x}rem, ${(1 - p) * y}rem)`;
+}
+/** 二分找出让 fits() 成立的最大字号（rem） */
+function fitSize(node, min, max, fits) {
+  let lo = min;
+  let hi = max;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2;
+    node.style.fontSize = mid + 'rem';
+    if (fits()) lo = mid;
+    else hi = mid;
+  }
+  node.style.fontSize = lo + 'rem';
+  return lo;
+}
+/** 固定种子的颗粒纹理，保证每次打开一致 */
+function grain() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 160;
+  const g = c.getContext('2d');
+  const img = g.createImageData(160, 160);
+  let seed = 7;
+  for (let i = 0; i < img.data.length; i += 4) {
+    seed = (seed * 16807) % 2147483647;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = seed & 255;
+    img.data[i + 3] = 9;
+  }
+  g.putImageData(img, 0, 0);
+  $('.bg i:nth-child(3)').style.backgroundImage = `url(${c.toDataURL()})`;
+}
+
+let W = 0;
+let H = 0;
+let portrait = false;
+/** build() 按当前尺寸搭 DOM，frame(t) 只根据 t 摆放，因此可任意跳转 */
+function run(build, frame) {
+  let last = 0;
+  const relayout = () => {
+    W = innerWidth;
+    H = innerHeight;
+    portrait = H > W * 1.15;
+    root.style.fontSize = Math.min(W, H) / 108 + 'px';
+    root.dataset.shape = portrait ? 'portrait' : W > H * 1.2 ? 'landscape' : 'square';
+    $('.stage').textContent = '';
+    build($('.stage'));
+    frame(last);
+  };
+  window.seek = (t) => {
+    last = clamp(Number(t) || 0, 0, D);
+    frame(last);
+  };
+  grain();
+  relayout();
+  addEventListener('resize', relayout);
+  // 直接用浏览器打开时自动循环播放，便于预览
+  if (!injected) {
+    const t0 = performance.now();
+    const loop = (now) => {
+      window.seek(((now - t0) / 1000) % (D + 1));
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+}
+// ---- 轻量语法高亮：覆盖常见写法即可，认不出的按普通文本显示 ----
+const WORDS = (s) => new Set(s.split(' '));
+const KEYWORDS = {
+  js: WORDS('async await break case catch class const continue default delete do else export extends false finally for from function if import in instanceof let new null of return static super switch this throw true try typeof undefined var void while yield interface type implements enum public private protected readonly as satisfies keyof'),
+  python: WORDS('and as assert async await break class continue def del elif else except False finally for from global if import in is lambda None nonlocal not or pass raise return self True try while with yield match case'),
+  go: WORDS('break case chan const continue default defer else fallthrough for func go goto if import interface map nil package range return select struct switch type var true false'),
+  rust: WORDS('as async await break const continue crate dyn else enum extern false fn for if impl in let loop match mod move mut pub ref return self Self static struct super trait true type unsafe use where while'),
+  bash: WORDS('if then elif else fi for while do done case esac function in return export local set unset'),
+  json: WORDS('true false null'),
+};
+const ALIAS = { javascript: 'js', jsx: 'js', ts: 'js', tsx: 'js', typescript: 'js', py: 'python', golang: 'go', rs: 'rust', sh: 'bash', shell: 'bash', zsh: 'bash', htm: 'html', xml: 'html', vue: 'html' };
+const STRING = /"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|`(?:\\[\s\S]|[^`\\])*`/;
+const NUMBER = /\b(?:0x[\da-fA-F_]+|\d[\d_]*(?:\.\d+)?(?:e[+-]?\d+)?)(?:px|rem|em|vh|vw|ms|s\b|%)?/;
+
+function rules(lang) {
+  if (lang === 'html') {
+    return [['com', /<!--[\s\S]*?-->/], ['kw', /<\/?[\w-]+|\/?>|<!DOCTYPE/i], ['str', /"[^"\n]*"|'[^'\n]*'/], ['fn', /[\w:-]+(?==)/]];
+  }
+  if (lang === 'css') {
+    return [['com', /\/\*[\s\S]*?\*\//], ['str', STRING], ['fn', /--[\w-]+|[\w-]+(?=\s*:[^{}\n]*[;}\n])/], ['num', /#[\da-fA-F]{3,8}\b/], ['num', NUMBER], ['kw', /@[\w-]+|[.#&:]+[\w-]+/]];
+  }
+  if (lang === 'json') {
+    return [['fn', /"(?:\\.|[^"\\\n])*"(?=\s*:)/], ['str', STRING], ['num', NUMBER], ['kw', /\b(?:true|false|null)\b/], ['com', /\/\/.*/]];
+  }
+  const hash = lang === 'python' || lang === 'bash';
+  return [
+    ['com', hash ? /(?<![\w$\\{])#.*/ : /\/\/.*|\/\*[\s\S]*?\*\//],
+    ['str', lang === 'python' ? /[rfbu]{0,2}(?:"""[\s\S]*?"""|'''[\s\S]*?'''|"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*')/i : lang === 'rust' ? /"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\\n])'/ : STRING],
+    ['type', lang === 'bash' ? /\$\{?[\w@#?]+\}?/ : /\b[A-Z]\w*[a-z]\w*\b/],
+    ['fn', lang === 'bash' ? /(?<=^\s*|[|;&]\s*)[\w.\/-]+(?=\s|$)/ : /[A-Za-z_$][\w$]*!?(?=\s*\()/],
+    ['num', NUMBER],
+    ['num', lang === 'bash' ? /(?<=\s)--?[\w-]+/ : /(?!)/],
+    ['id', /[A-Za-z_$][\w$]*/],
+    ['pun', /[{}()[\];,.:=+\-*/<>!&|?]+/],
+  ];
+}
+
+/** 返回按行分组的 [类名, 文本] 片段 */
+function highlight(code, language) {
+  const name = str(language).toLowerCase();
+  const lang = ALIAS[name] || name || 'js';
+  const list = rules(lang);
+  const words = KEYWORDS[lang] || (lang === 'html' || lang === 'css' ? null : KEYWORDS.js);
+  const re = new RegExp(list.map(([, r]) => `(${r.source})`).join('|'), lang === 'python' || lang === 'html' ? 'gim' : 'gm');
+  const lines = [[]];
+  const push = (cls, text) => {
+    text.split('\n').forEach((part, i) => {
+      if (i) lines.push([]);
+      if (part) lines[lines.length - 1].push([cls, part]);
+    });
+  };
+  let at = 0;
+  for (const m of code.matchAll(re)) {
+    if (!m[0]) continue;
+    push('', code.slice(at, m.index));
+    let cls = list[m.slice(1).findIndex((g) => g !== undefined)][0];
+    if (words && (cls === 'id' || cls === 'fn' || cls === 'type') && words.has(m[0])) cls = 'kw';
+    push(cls, m[0]);
+    at = m.index + m[0].length;
+  }
+  push('', code.slice(at));
+  return lines;
+}
+/** 等宽字体下的显示列数（中日韩字符占两列） */
+const columns = (s) => [...s].reduce((n, ch) => n + (ch.charCodeAt(0) > 0x2e7f ? 2 : 1), 0);
+const cleanCode = (v) => str(v).replace(/\r\n?/g, '\n').replace(/\t/g, '  ').replace(/\n+$/, '');
+const code = cleanCode(P.code);
+const lines = highlight(code, P.language);
+const focus = new Set(arr(P.highlight).map(Number).filter((n) => n >= 1 && n <= lines.length));
+const typing = P.typing !== false;
+// 浅色底上同样的透明度会显得更淡，少压一点
+const dim = P.theme === 'light' ? 0.52 : 0.7;
+
+// 打字节奏：换行稍作停顿，行首缩进一次带出
+const weights = lines.map((tokens) => {
+  const text = tokens.map((t) => t[1]).join('');
+  const indent = text.length - text.trimStart().length;
+  return [...text].map((_, i) => (i < indent ? 0 : 1)).concat(5);
+});
+const total = weights.flat().reduce((a, b) => a + b, 0) || 1;
+const hold = focus.size ? Math.min(2.6, D * 0.36) : Math.min(1.4, D * 0.22);
+const typeStart = IN * 0.7;
+// 代码很短时不拖慢，保持自然手速
+const typeDur = typing ? Math.max(0.1, Math.min(D - hold - typeStart, total / 16)) : 0;
+const focusStart = typing ? typeStart + typeDur + 0.15 : Math.max(IN + 0.3, D * 0.35);
+const focusDur = Math.min(0.7, Math.max(0.2, D - focusStart));
+
+let win, view, box, rows, pos, progress, caret;
+run(
+  (stage) => {
+    win = el('section', 'win', null, stage);
+    win.dataset.box = '';
+    const bar = el('header', 'bar', null, win);
+    el('div', 'dots', null, bar).innerHTML = '<i></i><i></i><i></i>';
+    el('span', '', str(P.filename) || 'untitled', el('div', 'tab', null, bar));
+    el('div', 'lang', str(P.language), bar);
+    view = el('div', 'view', null, win);
+    view.dataset.scroll = '';
+    box = el('div', 'code', null, view);
+    rows = lines.map((tokens, i) => {
+      const line = el('div', 'line', null, box);
+      const mark = el('i', 'mark', null, line);
+      const edge = el('i', 'edge', null, line);
+      el('span', 'no', i + 1, line);
+      const src = el('span', 'src', null, line);
+      return { line, mark, edge, src, tokens, shown: -1 };
+    });
+    caret = el('i', 'caret');
+    const status = el('footer', 'status', null, win);
+    pos = el('span', '', '', status);
+    el('span', '', 'UTF-8', status);
+    el('b', '', `${lines.length} 行`, status);
+    progress = el('i', 'progress', null, win);
+
+    // 尺寸：字号同时照顾最长行和总行数；仍放不下就换行并跟随光标滚动
+    const rem = parseFloat(root.style.fontSize);
+    const maxW = portrait ? W - 9 * rem : Math.min(W * 0.86, 172 * rem);
+    const maxH = portrait ? H * 0.74 : H - 14 * rem;
+    const chrome = 7 + 5 + 5.2;
+    const cols = Math.max(30, ...code.split('\n').map(columns));
+    const gutter = portrait ? 3 : 4.6;
+    const byWidth = (maxW / rem - 3) / (cols * 0.61 + gutter);
+    const byHeight = (maxH / rem - chrome) / (lines.length * 1.7);
+    const size = clamp(Math.min(byWidth, byHeight), portrait ? 3.2 : 2.3, portrait ? 4 : 4);
+    box.style.fontSize = size + 'rem';
+    const width = clamp((cols * 0.61 + gutter) * size * rem + 6 * rem, Math.min(maxW, (portrait ? maxW / rem : 112) * rem), maxW);
+    win.style.width = width + 'px';
+    for (const r of rows) r.tokens.forEach(([cls, text]) => el('span', cls && 't-' + cls, text, r.src));
+    const need = box.offsetHeight + chrome * rem;
+    const height = clamp(need, Math.min(maxH, 56 * rem), maxH);
+    win.style.height = height + 'px';
+    win.style.left = (W - width) / 2 + 'px';
+    win.style.top = (H - height) / 2 + 'px';
+  },
+  (t) => {
+    const enter = expo(span(t, 0, IN));
+    const f = focus.size ? inOut(span(t, focusStart, focusDur)) : 0;
+    win.style.opacity = enter;
+
+    let budget = typing ? total * span(t, typeStart, typeDur) : total;
+    let cursorRow = 0;
+    let col = 0;
+    rows.forEach((r, i) => {
+      let n = 0;
+      let done = true;
+      const w = weights[i];
+      const reached = i === 0 || budget > 0;
+      for (let k = 0; k < w.length - 1; k++) {
+        if (budget < w[k]) { done = false; break; }
+        budget -= w[k];
+        n++;
+      }
+      if (done) {
+        done = budget >= w[w.length - 1];
+        budget = Math.max(0, budget - w[w.length - 1]);
+      } else budget = 0;
+      if (reached) { cursorRow = i; col = n; }
+      if (r.shown !== n) {
+        r.shown = n;
+        let left = n;
+        r.tokens.forEach(([, text], k) => {
+          const chars = [...text];
+          r.src.children[k].textContent = chars.slice(0, Math.max(0, left)).join('');
+          left -= chars.length;
+        });
+      }
+    });
+    const typed = !typing || t >= typeStart + typeDur;
+    if (typed) { cursorRow = rows.length - 1; col = rows[cursorRow].shown; }
+    rows.forEach((r, i) => {
+      const hit = focus.has(i + 1);
+      r.line.style.opacity = focus.size && !hit ? 1 - dim * f : 1;
+      r.line.style.visibility = !typing || i <= cursorRow ? 'visible' : 'hidden';
+      r.mark.style.opacity = hit ? 0.13 * f : 0;
+      r.mark.style.transform = `scaleX(${f})`;
+      r.edge.style.transform = `scaleY(${hit ? f : 0})`;
+    });
+    rows[cursorRow].src.appendChild(caret);
+    const blinking = typed || !typing || t < typeStart;
+    caret.style.visibility = typing && f === 0 && (!blinking || Math.floor(t * 1.8) % 2 === 0) ? 'visible' : 'hidden';
+
+    // 滚动：打字时让光标行停在视口下部，聚焦时移到目标行中央
+    const maxScroll = Math.max(0, box.offsetHeight - view.clientHeight);
+    const cur = rows[cursorRow].line;
+    let scroll = typing ? clamp(cur.offsetTop + cur.offsetHeight * 3 - view.clientHeight, 0, maxScroll) : 0;
+    if (focus.size) {
+      const first = rows[Math.min(...focus) - 1].line;
+      const last = rows[Math.max(...focus) - 1].line;
+      const mid = (first.offsetTop + last.offsetTop + last.offsetHeight) / 2;
+      scroll = lerp(scroll, clamp(mid - view.clientHeight / 2, 0, maxScroll), f);
+    }
+    box.style.transform = `translateY(${-scroll}px)`;
+    // 聚焦时整窗轻微推近
+    win.style.transform = `translateY(${(1 - enter) * 4}rem) scale(${0.985 + 0.015 * enter + 0.025 * f})`;
+    pos.textContent = `行 ${cursorRow + 1}，列 ${col + 1}`;
+    progress.style.width = (typing ? span(t, typeStart, typeDur) : 1) * 100 + '%';
+    progress.style.opacity = 1 - span(t, typeStart + typeDur, 0.4);
+  }
+);
+</script>
+</body>
+</html>

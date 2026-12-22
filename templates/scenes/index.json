@@ -1,0 +1,234 @@
+[
+  {
+    "name": "code",
+    "title": "代码编辑器",
+    "description": "编辑器窗口逐字敲出代码并语法高亮，敲完后聚焦指定行。",
+    "duration": 8,
+    "props": {
+      "filename": "retry.ts",
+      "language": "ts",
+      "highlight": [
+        6,
+        7
+      ],
+      "typing": true,
+      "code": "// 指数退避：失败后等得越来越久\nexport async function retry<T>(task: () => Promise<T>, times = 3) {\n  for (let i = 0; ; i++) {\n    try {\n      return await task();\n    } catch (err) {\n      if (i >= times) throw err;\n      await sleep(2 ** i * 200);\n    }\n  }\n}",
+      "theme": "dark",
+      "accent": "#ff5c35"
+    },
+    "propsHelp": {
+      "filename": "窗口标签上显示的文件名",
+      "language": "语法高亮语言：js/ts/python/json/html/css/bash/go/rust",
+      "highlight": "打完后要聚焦的行号数组（从 1 开始），可省略",
+      "typing": "是否逐字打字；false 时代码直接出现",
+      "code": "代码正文，用 \\n 换行",
+      "theme": "配色：'dark'（默认）或 'light'",
+      "accent": "强调色，十六进制，默认 #ff5c35；同一支片子里保持一致"
+    }
+  },
+  {
+    "name": "terminal",
+    "title": "终端",
+    "description": "终端窗口里命令逐字输入、输出逐行出现，适合演示安装与运行过程。",
+    "duration": 7,
+    "props": {
+      "title": "my-app — zsh",
+      "lines": [
+        {
+          "cmd": "git clone github.com/acme/my-app && cd my-app"
+        },
+        {
+          "out": "Cloning into 'my-app'... done."
+        },
+        {
+          "cmd": "npm install"
+        },
+        {
+          "out": "added 128 packages in 4s"
+        },
+        {
+          "cmd": "npm test"
+        },
+        {
+          "err": "✗ auth.test.ts  token 过期未刷新"
+        },
+        {
+          "cmd": "npm test -- --retry"
+        },
+        {
+          "ok": "42 项测试全部通过 (1.8s)"
+        }
+      ],
+      "theme": "dark",
+      "accent": "#ff5c35"
+    },
+    "propsHelp": {
+      "title": "窗口标题",
+      "lines": "按顺序的行：{cmd} 命令、{out} 普通输出、{ok} 成功、{err} 报错",
+      "theme": "配色：'dark'（默认）或 'light'",
+      "accent": "强调色，十六进制，默认 #ff5c35；同一支片子里保持一致"
+    }
+  },
+  {
+    "name": "title",
+    "title": "标题卡",
+    "description": "开场或章节标题：大标题逐行揭开，带眉题和副标题。",
+    "duration": 4,
+    "props": {
+      "kicker": "工程实践 · 第 03 期",
+      "title": "把重试逻辑写对",
+      "subtitle": "指数退避、抖动与幂等：三个细节决定线上是否雪崩",
+      "theme": "dark",
+      "accent": "#ff5c35"
+    },
+    "propsHelp": {
+      "kicker": "标题上方的小号眉题，可省略",
+      "title": "主标题，可用 \\n 指定断行",
+      "subtitle": "一句话副标题，可省略",
+      "theme": "配色：'dark'（默认）或 'light'",
+      "accent": "强调色，十六进制，默认 #ff5c35；同一支片子里保持一致"
+    }
+  },
+  {
+    "name": "bullets",
+    "title": "要点列表",
+    "description": "要点逐条出现，指示条跟随当前项，结尾整体亮起便于回顾。",
+    "duration": 8,
+    "props": {
+      "title": "上线前的三道检查",
+      "items": [
+        {
+          "title": "超时要设上限",
+          "desc": "没有超时的请求，会拖垮整个连接池"
+        },
+        {
+          "title": "重试必须幂等",
+          "desc": "同一笔订单执行两次，结果应当一样"
+        },
+        {
+          "title": "退避加随机抖动",
+          "desc": "避免所有客户端在同一秒一起回来"
+        }
+      ],
+      "theme": "dark",
+      "accent": "#ff5c35"
+    },
+    "propsHelp": {
+      "title": "列表标题",
+      "items": "要点数组：{title, desc?}，建议 2~5 条",
+      "theme": "配色：'dark'（默认）或 'light'",
+      "accent": "强调色，十六进制，默认 #ff5c35；同一支片子里保持一致"
+    }
+  },
+  {
+    "name": "compare",
+    "title": "改动前后对比",
+    "description": "左右（竖屏上下）对照两段代码，自动标出删除与新增的行。",
+    "duration": 7,
+    "props": {
+      "language": "ts",
+      "before": {
+        "label": "改动前",
+        "code": "async function load(id: string) {\n  const user = await getUser(id);\n  const posts = await getPosts(id);\n  const likes = await getLikes(id);\n  return { user, posts, likes };\n}"
+      },
+      "after": {
+        "label": "改动后 · 快 3 倍",
+        "code": "async function load(id: string) {\n  const [user, posts, likes] = await Promise.all([\n    getUser(id),\n    getPosts(id),\n    getLikes(id),\n  ]);\n  return { user, posts, likes };\n}"
+      },
+      "theme": "dark",
+      "accent": "#ff5c35"
+    },
+    "propsHelp": {
+      "language": "两段代码的语言",
+      "before": "改动前：{label, code}",
+      "after": "改动后：{label, code}",
+      "theme": "配色：'dark'（默认）或 'light'",
+      "accent": "强调色，十六进制，默认 #ff5c35；同一支片子里保持一致"
+    }
+  },
+  {
+    "name": "browser",
+    "title": "浏览器截图推近",
+    "description": "把一张截图装进浏览器窗口，框出焦点后镜头推近；不给图片时画占位界面。",
+    "duration": 6,
+    "props": {
+      "url": "app.acme.dev/dashboard",
+      "image": "",
+      "zoom": {
+        "x": 0.45,
+        "y": 0.53,
+        "scale": 1.7
+      },
+      "caption": "部署耗时一眼可见：从 6 分钟降到 48 秒",
+      "theme": "dark",
+      "accent": "#ff5c35"
+    },
+    "propsHelp": {
+      "url": "地址栏文字",
+      "image": "截图的绝对路径、file:// 地址或 data URL；留空画占位界面",
+      "zoom": "推近焦点：x、y 为图内相对坐标（0~1），scale 为放大倍数",
+      "caption": "画面下方的说明文字，可省略",
+      "theme": "配色：'dark'（默认）或 'light'",
+      "accent": "强调色，十六进制，默认 #ff5c35；同一支片子里保持一致"
+    }
+  },
+  {
+    "name": "stat",
+    "title": "大数字",
+    "description": "一个关键指标滚动计数，下方刻度条随数值增减。",
+    "duration": 5,
+    "props": {
+      "label": "接口 P99 延迟",
+      "from": 1280,
+      "value": 86,
+      "prefix": "",
+      "suffix": "ms",
+      "note": "换掉串行查询、加上连接复用之后",
+      "theme": "dark",
+      "accent": "#ff5c35"
+    },
+    "propsHelp": {
+      "label": "指标名称",
+      "from": "起始数值，缺省为 0",
+      "value": "最终数值；小数位按它和 from 自动保留",
+      "prefix": "数字前的符号，如 ¥ 或 +",
+      "suffix": "单位，如 ms、%、×",
+      "note": "数字下方的补充说明，可省略",
+      "theme": "配色：'dark'（默认）或 'light'",
+      "accent": "强调色，十六进制，默认 #ff5c35；同一支片子里保持一致"
+    }
+  },
+  {
+    "name": "outro",
+    "title": "片尾",
+    "description": "结束页：标题、副标题和几条链接。",
+    "duration": 5,
+    "props": {
+      "title": "感谢观看",
+      "subtitle": "源码与完整笔记都在下面，欢迎提 Issue",
+      "links": [
+        {
+          "label": "源码",
+          "url": "github.com/acme/retry-kit"
+        },
+        {
+          "label": "文档",
+          "url": "retry-kit.acme.dev"
+        },
+        {
+          "label": "下期",
+          "url": "熔断器：什么时候该放弃"
+        }
+      ],
+      "theme": "dark",
+      "accent": "#ff5c35"
+    },
+    "propsHelp": {
+      "title": "结束语",
+      "subtitle": "一句话补充，可省略",
+      "links": "链接数组：{label, url} 或纯字符串",
+      "theme": "配色：'dark'（默认）或 'light'",
+      "accent": "强调色，十六进制，默认 #ff5c35；同一支片子里保持一致"
+    }
+  }
+]

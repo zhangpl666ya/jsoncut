@@ -1,0 +1,373 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>浏览器截图推近 · JsonCut 代码镜头</title>
+<!--
+  把一张截图装进浏览器窗口，框出焦点后镜头推近；不给图片时画占位界面。
+  约定：window.JSONCUT = { props, duration } 由渲染器注入；window.seek(秒) 让画面只取决于时间。
+-->
+<style>
+:root {
+  --accent: #ff5c35;
+  --bg: #0e0f11;
+  --panel: #16181b;
+  --panel-2: #1c1e22;
+  --ink: #edebe6;
+  --ink-2: #b4b3b0;
+  --ink-3: #75767c;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-2: rgba(255, 255, 255, 0.16);
+  --grid: rgba(255, 255, 255, 0.035);
+  --glow: rgba(255, 244, 232, 0.07);
+  --shade: rgba(0, 0, 0, 0.45);
+  --ok: #6fcf97;
+  --err: #ff6b7a;
+  --sans: 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, 'Noto Sans Mono CJK SC', monospace;
+}
+:root[data-theme='light'] {
+  --bg: #f1efea;
+  --panel: #fcfbf8;
+  --panel-2: #f5f3ee;
+  --ink: #18191b;
+  --ink-2: #47484c;
+  --ink-3: #808085;
+  --line: rgba(24, 22, 18, 0.1);
+  --line-2: rgba(24, 22, 18, 0.2);
+  --grid: rgba(24, 22, 18, 0.045);
+  --glow: rgba(255, 255, 255, 0.85);
+  --shade: rgba(60, 48, 30, 0.14);
+  --ok: #17804a;
+  --err: #c8243a;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-variant-ligatures: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+  line-break: strict;
+}
+/* 背景三层：细网格、左上一束柔光、颗粒（颗粒顺带消除大面积渐变的色带） */
+.bg, .bg i { position: fixed; inset: 0; pointer-events: none; }
+.bg i:nth-child(1) {
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 7.2rem 7.2rem;
+  background-position: center;
+  -webkit-mask-image: radial-gradient(120% 90% at 20% 10%, #000, transparent 75%);
+}
+.bg i:nth-child(2) { background: radial-gradient(70% 60% at 12% -5%, var(--glow), transparent 70%); }
+.bg i:nth-child(3) { opacity: 0.5; }
+.stage { position: fixed; inset: 0; }
+.win {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 1.6rem;
+  box-shadow: 0 4rem 9rem -3rem var(--shade);
+}
+.bar { flex: none; display: flex; align-items: center; gap: 2rem; height: 7rem; padding: 0 2.6rem; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.dots { display: flex; gap: 1rem; }
+.dots i { width: 1.4rem; height: 1.4rem; border-radius: 50%; background: var(--line-2); }
+.dots i:first-child { background: var(--accent); }
+.url { flex: 1; min-width: 0; max-width: 60rem; height: 4.4rem; margin: 0 auto; padding: 0 2.4rem; border-radius: 1rem; background: var(--bg); border: 1px solid var(--line); font: 2rem/4.2rem var(--mono); color: var(--ink-2); text-align: center; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.spacer { width: 6.2rem; }
+.view { flex: 1; position: relative; overflow: hidden; }
+.cam { position: absolute; left: 0; top: 0; transform-origin: 0 0; }
+.cam img { display: block; width: 100%; height: 100%; }
+.reticle { position: absolute; }
+.reticle i { position: absolute; width: 2.8rem; height: 2.8rem; border: 0 solid var(--accent); }
+.reticle i:nth-child(1) { left: 0; top: 0; border-width: 0.5rem 0 0 0.5rem; }
+.reticle i:nth-child(2) { right: 0; top: 0; border-width: 0.5rem 0.5rem 0 0; }
+.reticle i:nth-child(3) { left: 0; bottom: 0; border-width: 0 0 0.5rem 0.5rem; }
+.reticle i:nth-child(4) { right: 0; bottom: 0; border-width: 0 0.5rem 0.5rem 0; }
+.caption { position: absolute; display: flex; gap: 2.4rem; justify-content: center; align-items: stretch; font-size: 4rem; font-weight: 650; line-height: 1.45; }
+.caption i { flex: none; width: 0.7rem; background: var(--accent); transform-origin: top; }
+.caption span { text-wrap: balance; overflow-wrap: anywhere; min-width: 0; }
+/* 占位界面：固定 1600×1000 的示意稿 */
+.mock { position: relative; width: 1600px; height: 1000px; background: var(--panel); transform-origin: 0 0; }
+.mock * { position: absolute; }
+.mock b { background: var(--line); border-radius: 8px; }
+.mock b.strong { background: var(--line-2); }
+.mock .hot { background: var(--accent); }
+.mock .card { border: 2px solid var(--line); border-radius: 18px; background: var(--panel-2); }
+</style>
+</head>
+<body>
+<div class="bg"><i></i><i></i><i></i></div>
+<main class="stage"></main>
+<script>
+'use strict';
+// 直接打开本文件预览时使用的示例参数（与 index.json 一致）
+const SAMPLE = {
+  "duration": 6,
+  "props": {
+    "url": "app.acme.dev/dashboard",
+    "image": "",
+    "zoom": {
+      "x": 0.45,
+      "y": 0.53,
+      "scale": 1.7
+    },
+    "caption": "部署耗时一眼可见：从 6 分钟降到 48 秒",
+    "theme": "dark",
+    "accent": "#ff5c35"
+  }
+};
+
+// ---- 通用部分：参数、缓动、尺寸单位（1rem = 画布短边的 1/108） ----
+const injected = window.JSONCUT;
+const J = injected || SAMPLE;
+const P = J.props && typeof J.props === 'object' ? J.props : {};
+const D = Number(J.duration) > 0 ? Number(J.duration) : SAMPLE.duration;
+const root = document.documentElement;
+root.dataset.theme = P.theme === 'light' ? 'light' : 'dark';
+if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(P.accent)) root.style.setProperty('--accent', P.accent);
+
+const str = (v) => (v == null ? '' : String(v));
+const arr = (v) => (Array.isArray(v) ? v : []);
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const span = (t, start, dur) => clamp((t - start) / Math.max(dur, 1e-6));
+const out = (p) => 1 - Math.pow(1 - p, 3);
+const expo = (p) => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p));
+const inOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+const lerp = (a, b, p) => a + (b - a) * p;
+const $ = (sel) => document.querySelector(sel);
+/** 主体入场时长：短镜头按比例压缩 */
+const IN = Math.min(0.6, D * 0.25);
+
+function el(tag, cls, text, parent) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = String(text);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+/** 淡入并沿某一轴归位；p 为 0~1 */
+function reveal(node, p, y = 0, x = 0) {
+  node.style.opacity = p;
+  node.style.transform = `translate(${(1 - p) * x}rem, ${(1 - p) * y}rem)`;
+}
+/** 二分找出让 fits() 成立的最大字号（rem） */
+function fitSize(node, min, max, fits) {
+  let lo = min;
+  let hi = max;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2;
+    node.style.fontSize = mid + 'rem';
+    if (fits()) lo = mid;
+    else hi = mid;
+  }
+  node.style.fontSize = lo + 'rem';
+  return lo;
+}
+/** 固定种子的颗粒纹理，保证每次打开一致 */
+function grain() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 160;
+  const g = c.getContext('2d');
+  const img = g.createImageData(160, 160);
+  let seed = 7;
+  for (let i = 0; i < img.data.length; i += 4) {
+    seed = (seed * 16807) % 2147483647;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = seed & 255;
+    img.data[i + 3] = 9;
+  }
+  g.putImageData(img, 0, 0);
+  $('.bg i:nth-child(3)').style.backgroundImage = `url(${c.toDataURL()})`;
+}
+
+let W = 0;
+let H = 0;
+let portrait = false;
+/** build() 按当前尺寸搭 DOM，frame(t) 只根据 t 摆放，因此可任意跳转 */
+function run(build, frame) {
+  let last = 0;
+  const relayout = () => {
+    W = innerWidth;
+    H = innerHeight;
+    portrait = H > W * 1.15;
+    root.style.fontSize = Math.min(W, H) / 108 + 'px';
+    root.dataset.shape = portrait ? 'portrait' : W > H * 1.2 ? 'landscape' : 'square';
+    $('.stage').textContent = '';
+    build($('.stage'));
+    frame(last);
+  };
+  window.seek = (t) => {
+    last = clamp(Number(t) || 0, 0, D);
+    frame(last);
+  };
+  grain();
+  relayout();
+  addEventListener('resize', relayout);
+  // 直接用浏览器打开时自动循环播放，便于预览
+  if (!injected) {
+    const t0 = performance.now();
+    const loop = (now) => {
+      window.seek(((now - t0) / 1000) % (D + 1));
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+}
+const zoom = P.zoom || {};
+const focus = {
+  x: clamp(Number(zoom.x ?? 0.5) || 0),
+  y: clamp(Number(zoom.y ?? 0.5) || 0),
+  s: clamp(Number(zoom.scale) || 1.15, 1, 6),
+};
+/** 本机绝对路径转成 file://，其余原样使用 */
+function toUrl(value) {
+  const v = str(value).trim();
+  if (!v || /^(data|file|blob):/i.test(v)) return v;
+  if (/^[a-z]:[\\/]/i.test(v)) return 'file:///' + encodeURI(v.replace(/\\/g, '/')).replace(/#/g, '%23').replace(/\?/g, '%3F');
+  if (v.startsWith('/')) return 'file://' + encodeURI(v).replace(/#/g, '%23').replace(/\?/g, '%3F');
+  return /^[a-z]+:/i.test(v) ? '' : v;
+}
+
+function mock() {
+  const m = el('div', 'mock');
+  const b = (x, y, w, h, cls = '') => {
+    const n = el('b', cls, null, m);
+    n.style.cssText = `left:${x}px;top:${y}px;width:${w}px;height:${h}px`;
+    return n;
+  };
+  b(0, 0, 260, 1000).style.borderRadius = '0';
+  b(36, 40, 44, 44, 'hot');
+  b(96, 52, 110, 20, 'strong');
+  [0, 1, 2, 3, 4, 5].forEach((i) => b(36, 140 + i * 62, i === 1 ? 190 : 110 + ((i * 37) % 70), 18, i === 1 ? 'strong' : ''));
+  b(310, 48, 300, 34, 'strong');
+  b(1420, 42, 130, 46, 'hot');
+  [0, 1, 2].forEach((i) => {
+    const x = 310 + i * 420;
+    b(x, 140, 400, 180, 'card');
+    b(x + 32, 174, 130, 16);
+    b(x + 32, 218, [210, 170, 240][i], 48, 'strong');
+    b(x + 32, 284, 90, 12, i === 1 ? 'hot' : '');
+  });
+  b(310, 345, 820, 370, 'card');
+  b(342, 377, 200, 20, 'strong');
+  [120, 165, 140, 200, 175, 230, 190, 150, 110, 84, 66, 52].forEach((h, i) => b(350 + i * 62, 680 - h, 34, h, i > 8 ? 'hot' : 'strong'));
+  b(1150, 345, 400, 370, 'card');
+  b(1182, 377, 150, 20, 'strong');
+  [0, 1, 2, 3, 4].forEach((i) => {
+    b(1182, 436 + i * 54, 20, 20, i === 0 ? 'hot' : 'strong');
+    b(1220, 438 + i * 54, 180 + ((i * 53) % 110), 16);
+  });
+  b(310, 740, 1240, 220, 'card');
+  [0, 1, 2].forEach((i) => {
+    b(342, 776 + i * 62, 240, 18, 'strong');
+    b(700, 776 + i * 62, 380, 18);
+    b(1400, 772 + i * 62, 110, 26);
+  });
+  return m;
+}
+
+const url = toUrl(P.image);
+let img = null;
+if (url) {
+  // 解析页面时就发起加载，load 事件会等它
+  img = new Image();
+  img.src = url;
+}
+
+let win, bar, view, cam, art, reticle, caption, capBar, capText, box;
+function build(stage) {
+  const rem = parseFloat(root.style.fontSize);
+  const ok = img && img.naturalWidth > 0;
+  const nw = ok ? img.naturalWidth : 1600;
+  const nh = ok ? img.naturalHeight : 1000;
+
+  win = el('section', 'win', null, stage);
+  win.dataset.box = '';
+  bar = el('header', 'bar', null, win);
+  el('div', 'dots', null, bar).innerHTML = '<i></i><i></i><i></i>';
+  el('div', 'url', str(P.url) || 'localhost', bar);
+  el('div', 'spacer', null, bar);
+  view = el('div', 'view', null, win);
+  view.dataset.scroll = '';
+  cam = el('div', 'cam', null, view);
+  art = ok ? img : mock();
+  cam.appendChild(art);
+  reticle = el('div', 'reticle', null, view);
+  reticle.innerHTML = '<i></i><i></i><i></i><i></i>';
+
+  caption = el('div', 'caption', null, stage);
+  caption.dataset.box = '';
+  capBar = el('i', '', null, caption);
+  capText = el('span', '', str(P.caption), caption);
+  caption.style.display = str(P.caption) ? '' : 'none';
+  caption.style.left = '9rem';
+  caption.style.right = '9rem';
+  if (portrait) caption.style.fontSize = '4.4rem';
+  fitSize(caption, 2, portrait ? 4.6 : 4, () => caption.offsetHeight <= H * 0.2);
+  const capH = str(P.caption) ? caption.offsetHeight + 4 * rem : 0;
+
+  // 窗口内容区按图片比例；竖屏里横图会在推近时顺势拉高
+  const areaW = portrait ? W - 8 * rem : W - 20 * rem;
+  const areaH = H - (portrait ? 24 : 11) * rem - capH - 7 * rem;
+  const aspect = nw / nh;
+  const w0 = Math.min(areaW, areaH * aspect);
+  const h0 = w0 / aspect;
+  const w1 = portrait ? areaW : w0;
+  const h1 = portrait ? Math.max(h0, Math.min(areaH, areaW * 1.2)) : h0;
+  const winW = Math.max(w1, Math.min(areaW, 70 * rem));
+  // 竖长截图会让窗口太窄，这时只加宽、不加高，由取景裁切
+  box = { nw, nh, rem, w: winW, h0, h1, top: (H - (h1 + 7 * rem + capH)) / 2 };
+  cam.style.width = nw + 'px';
+  cam.style.height = nh + 'px';
+  if (!ok) art.style.width = '1600px';
+  win.style.width = winW + 'px';
+  win.style.left = (W - winW) / 2 + 'px';
+}
+
+function frame(t) {
+  const zStart = Math.min(IN + D * 0.18, D * 0.45);
+  const zDur = Math.max(0.2, Math.min(2.2, D * 0.45));
+  const z = inOut(span(t, zStart, zDur));
+  const enter = expo(span(t, 0, IN));
+  const { nw, nh, rem, w } = box;
+  const h = lerp(box.h0, box.h1, z);
+  const winTop = box.top + (box.h1 - h) / 2;
+  win.style.height = h + 7 * rem + 'px';
+  win.style.top = winTop + 'px';
+  reveal(win, enter, 5);
+
+  // 铺满视口后再按推近倍数放大，焦点逐渐移到中央且不露边
+  const scale = Math.max(w / nw, h / nh) * lerp(1, focus.s, z);
+  const cx = lerp(0.5, focus.x, z);
+  const cy = lerp(0.5, focus.y, z);
+  const vw = w - 2;
+  const tx = clamp(vw / 2 - cx * nw * scale, vw - nw * scale, 0);
+  const ty = clamp(h / 2 - cy * nh * scale, h - nh * scale, 0);
+  cam.style.transform = `translate(${tx}px, ${ty}px) scale(${scale})`;
+
+  // 推近前先用取景框点出焦点
+  const r = expo(span(t, zStart - Math.min(0.6, D * 0.12), 0.45));
+  const fw = (vw / focus.s) * 0.62 * lerp(1, focus.s, z);
+  const fh = (h / focus.s) * 0.62 * lerp(1, focus.s, z);
+  const grow = 1 + (1 - r) * 0.35;
+  const fx = clamp(tx + focus.x * nw * scale, fw / 2, vw - fw / 2);
+  const fy = clamp(ty + focus.y * nh * scale, fh / 2, h - fh / 2);
+  reticle.style.cssText = `left:${fx - (fw * grow) / 2}px;top:${fy - (fh * grow) / 2}px;width:${fw * grow}px;height:${fh * grow}px;opacity:${focus.s > 1.05 ? r * (1 - span(t, zStart + zDur * 0.55, zDur * 0.45)) : 0}`;
+
+  caption.style.top = box.top + box.h1 + 7 * rem + 4 * rem + 'px';
+  const c = expo(span(t, zStart + zDur * 0.5, 0.6));
+  capText.style.opacity = c;
+  capText.style.transform = `translateX(${(1 - c) * -1.5}rem)`;
+  capBar.style.transform = `scaleY(${c})`;
+}
+
+run(build, frame);
+// 图片若晚于脚本就绪，按真实尺寸重排一次
+if (img) img.addEventListener('load', () => dispatchEvent(new Event('resize')));
+</script>
+</body>
+</html>

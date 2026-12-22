@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>标题卡 · JsonCut 代码镜头</title>
+<!--
+  开场或章节标题：大标题逐行揭开，带眉题和副标题。
+  约定：window.JSONCUT = { props, duration } 由渲染器注入；window.seek(秒) 让画面只取决于时间。
+-->
+<style>
+:root {
+  --accent: #ff5c35;
+  --bg: #0e0f11;
+  --panel: #16181b;
+  --panel-2: #1c1e22;
+  --ink: #edebe6;
+  --ink-2: #b4b3b0;
+  --ink-3: #75767c;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-2: rgba(255, 255, 255, 0.16);
+  --grid: rgba(255, 255, 255, 0.035);
+  --glow: rgba(255, 244, 232, 0.07);
+  --shade: rgba(0, 0, 0, 0.45);
+  --ok: #6fcf97;
+  --err: #ff6b7a;
+  --sans: 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, 'Noto Sans Mono CJK SC', monospace;
+}
+:root[data-theme='light'] {
+  --bg: #f1efea;
+  --panel: #fcfbf8;
+  --panel-2: #f5f3ee;
+  --ink: #18191b;
+  --ink-2: #47484c;
+  --ink-3: #808085;
+  --line: rgba(24, 22, 18, 0.1);
+  --line-2: rgba(24, 22, 18, 0.2);
+  --grid: rgba(24, 22, 18, 0.045);
+  --glow: rgba(255, 255, 255, 0.85);
+  --shade: rgba(60, 48, 30, 0.14);
+  --ok: #17804a;
+  --err: #c8243a;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-variant-ligatures: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+  line-break: strict;
+}
+/* 背景三层：细网格、左上一束柔光、颗粒（颗粒顺带消除大面积渐变的色带） */
+.bg, .bg i { position: fixed; inset: 0; pointer-events: none; }
+.bg i:nth-child(1) {
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 7.2rem 7.2rem;
+  background-position: center;
+  -webkit-mask-image: radial-gradient(120% 90% at 20% 10%, #000, transparent 75%);
+}
+.bg i:nth-child(2) { background: radial-gradient(70% 60% at 12% -5%, var(--glow), transparent 70%); }
+.bg i:nth-child(3) { opacity: 0.5; }
+.stage { position: fixed; inset: 0; }
+.wrap { position: absolute; left: 9rem; right: 9rem; bottom: 13rem; }
+[data-shape='portrait'] .wrap { bottom: auto; top: 50%; transform: translateY(-50%); }
+.kicker { display: flex; align-items: center; gap: 2rem; margin-bottom: 4rem; font: 600 3rem var(--mono); letter-spacing: 0.16em; color: var(--accent); white-space: nowrap; }
+.kicker span { overflow: hidden; text-overflow: ellipsis; }
+.kicker i { flex: 1; min-width: 4rem; height: 1px; background: var(--line-2); transform-origin: left; }
+h1 { font-weight: 750; line-height: 1.14; letter-spacing: -0.015em; text-wrap: balance; overflow-wrap: anywhere; }
+.ln { display: block; overflow: hidden; padding-bottom: 0.08em; margin-bottom: -0.08em; }
+.ln > span { display: block; white-space: nowrap; }
+.word { white-space: nowrap; }
+.caret { display: inline-block; width: 0.34em; height: 0.12em; margin-left: 0.14em; background: var(--accent); }
+p { margin-top: 4.4rem; max-width: 30em; font-size: 4rem; line-height: 1.55; color: var(--ink-2); text-wrap: balance; overflow-wrap: anywhere; }
+.corner { position: absolute; width: 3.6rem; height: 3.6rem; border: 0 solid var(--ink-3); }
+.c1 { left: 5rem; top: 5rem; border-width: 2px 0 0 2px; }
+.c2 { right: 5rem; top: 5rem; border-width: 2px 2px 0 0; }
+.c3 { left: 5rem; bottom: 5rem; border-width: 0 0 2px 2px; }
+.c4 { right: 5rem; bottom: 5rem; border-width: 0 2px 2px 0; }
+</style>
+</head>
+<body>
+<div class="bg"><i></i><i></i><i></i></div>
+<main class="stage"></main>
+<script>
+'use strict';
+// 直接打开本文件预览时使用的示例参数（与 index.json 一致）
+const SAMPLE = {
+  "duration": 4,
+  "props": {
+    "kicker": "工程实践 · 第 03 期",
+    "title": "把重试逻辑写对",
+    "subtitle": "指数退避、抖动与幂等：三个细节决定线上是否雪崩",
+    "theme": "dark",
+    "accent": "#ff5c35"
+  }
+};
+
+// ---- 通用部分：参数、缓动、尺寸单位（1rem = 画布短边的 1/108） ----
+const injected = window.JSONCUT;
+const J = injected || SAMPLE;
+const P = J.props && typeof J.props === 'object' ? J.props : {};
+const D = Number(J.duration) > 0 ? Number(J.duration) : SAMPLE.duration;
+const root = document.documentElement;
+root.dataset.theme = P.theme === 'light' ? 'light' : 'dark';
+if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(P.accent)) root.style.setProperty('--accent', P.accent);
+
+const str = (v) => (v == null ? '' : String(v));
+const arr = (v) => (Array.isArray(v) ? v : []);
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const span = (t, start, dur) => clamp((t - start) / Math.max(dur, 1e-6));
+const out = (p) => 1 - Math.pow(1 - p, 3);
+const expo = (p) => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p));
+const inOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+const lerp = (a, b, p) => a + (b - a) * p;
+const $ = (sel) => document.querySelector(sel);
+/** 主体入场时长：短镜头按比例压缩 */
+const IN = Math.min(0.6, D * 0.25);
+
+function el(tag, cls, text, parent) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = String(text);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+/** 淡入并沿某一轴归位；p 为 0~1 */
+function reveal(node, p, y = 0, x = 0) {
+  node.style.opacity = p;
+  node.style.transform = `translate(${(1 - p) * x}rem, ${(1 - p) * y}rem)`;
+}
+/** 二分找出让 fits() 成立的最大字号（rem） */
+function fitSize(node, min, max, fits) {
+  let lo = min;
+  let hi = max;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2;
+    node.style.fontSize = mid + 'rem';
+    if (fits()) lo = mid;
+    else hi = mid;
+  }
+  node.style.fontSize = lo + 'rem';
+  return lo;
+}
+/** 固定种子的颗粒纹理，保证每次打开一致 */
+function grain() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 160;
+  const g = c.getContext('2d');
+  const img = g.createImageData(160, 160);
+  let seed = 7;
+  for (let i = 0; i < img.data.length; i += 4) {
+    seed = (seed * 16807) % 2147483647;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = seed & 255;
+    img.data[i + 3] = 9;
+  }
+  g.putImageData(img, 0, 0);
+  $('.bg i:nth-child(3)').style.backgroundImage = `url(${c.toDataURL()})`;
+}
+
+let W = 0;
+let H = 0;
+let portrait = false;
+/** build() 按当前尺寸搭 DOM，frame(t) 只根据 t 摆放，因此可任意跳转 */
+function run(build, frame) {
+  let last = 0;
+  const relayout = () => {
+    W = innerWidth;
+    H = innerHeight;
+    portrait = H > W * 1.15;
+    root.style.fontSize = Math.min(W, H) / 108 + 'px';
+    root.dataset.shape = portrait ? 'portrait' : W > H * 1.2 ? 'landscape' : 'square';
+    $('.stage').textContent = '';
+    build($('.stage'));
+    frame(last);
+  };
+  window.seek = (t) => {
+    last = clamp(Number(t) || 0, 0, D);
+    frame(last);
+  };
+  grain();
+  relayout();
+  addEventListener('resize', relayout);
+  // 直接用浏览器打开时自动循环播放，便于预览
+  if (!injected) {
+    const t0 = performance.now();
+    const loop = (now) => {
+      window.seek(((now - t0) / 1000) % (D + 1));
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+}
+let corners, kicker, rule, lines, sub, caret;
+run(
+  (stage) => {
+    corners = [1, 2, 3, 4].map((n) => el('i', 'corner c' + n, null, stage));
+    const wrap = el('div', 'wrap', null, stage);
+    wrap.dataset.box = '';
+    const head = el('div', 'kicker', null, wrap);
+    kicker = el('span', '', str(P.kicker), head);
+    rule = el('i', '', null, head);
+    const h1 = el('h1', '', null, wrap);
+    sub = el('p', '', null, wrap);
+
+    // 按词切分，让中文也在词边界换行
+    const seg = new Intl.Segmenter('zh', { granularity: 'word' });
+    const paragraphs = str(P.title).split('\n').map((text) => {
+      const words = [];
+      for (const { segment } of seg.segment(text)) {
+        // 标点跟着前一个词走，避免行首出现逗号句号
+        if (words.length && /^[\p{P}\s]+$/u.test(segment) && !/^[（《“「(]/.test(segment)) words[words.length - 1] += segment;
+        else words.push(segment);
+      }
+      const block = el('div', '', null, h1);
+      return words.map((w) => el('span', '', w, block));
+    });
+    for (const { segment } of seg.segment(str(P.subtitle))) {
+      // 短词不从中间断开；长串（网址等）仍允许换行
+      const nowrap = segment.length <= 6 && !/^[\p{P}\s]+$/u.test(segment);
+      el('span', nowrap ? 'word' : '', segment, sub);
+    }
+    const spans = paragraphs.flat();
+    const maxH = H * (portrait ? 0.45 : 0.48);
+    const size = fitSize(h1, 5, portrait ? 18 : 20, () => {
+      const lineCount = new Set(spans.map((s) => s.parentNode.offsetTop + ':' + s.offsetTop)).size;
+      return h1.offsetHeight <= maxH && h1.scrollWidth <= h1.clientWidth && lineCount <= Math.max(portrait ? 4 : 2, paragraphs.length);
+    });
+    h1.style.fontSize = size + 'rem';
+
+    // 量出实际换行，再改成逐行的遮罩结构
+    const texts = [];
+    for (const words of paragraphs) {
+      let top = null;
+      for (const w of words) {
+        if (w.offsetTop !== top) texts.push('');
+        top = w.offsetTop;
+        texts[texts.length - 1] += w.textContent;
+      }
+    }
+    h1.textContent = '';
+    lines = texts.map((text) => el('span', '', text.trim(), el('span', 'ln', null, h1)));
+    caret = el('i', 'caret', null, lines[lines.length - 1] || h1);
+    caret.hidden = !str(P.title);
+    // 单个超长单词会让 nowrap 行超宽，再收一次字号
+    fitSize(h1, 2.5, size, () => lines.every((l) => l.scrollWidth <= h1.clientWidth));
+  },
+  (t) => {
+    const k = expo(span(t, 0, IN));
+    reveal(kicker, k, 0, -2);
+    rule.style.transform = `scaleX(${inOut(span(t, IN * 0.2, IN * 1.8))})`;
+    lines.forEach((line, i) => {
+      const p = expo(span(t, IN * 0.15 + (i * IN * 0.3) / Math.max(1, lines.length - 1), IN * 0.85));
+      line.style.transform = `translateY(${(1 - p) * 108}%)`;
+    });
+    reveal(sub, out(span(t, IN * 0.9, IN)), 2);
+    corners.forEach((c) => (c.style.opacity = 0.6 * out(span(t, IN, IN))));
+    caret.style.visibility = t > IN && Math.floor((t - IN) * 1.8) % 2 === 0 ? 'visible' : t >= D - 0.5 ? 'visible' : 'hidden';
+  }
+);
+</script>
+</body>
+</html>

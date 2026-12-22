@@ -1,0 +1,345 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>终端 · JsonCut 代码镜头</title>
+<!--
+  终端窗口里命令逐字输入、输出逐行出现，适合演示安装与运行过程。
+  约定：window.JSONCUT = { props, duration } 由渲染器注入；window.seek(秒) 让画面只取决于时间。
+-->
+<style>
+:root {
+  --accent: #ff5c35;
+  --bg: #0e0f11;
+  --panel: #16181b;
+  --panel-2: #1c1e22;
+  --ink: #edebe6;
+  --ink-2: #b4b3b0;
+  --ink-3: #75767c;
+  --line: rgba(255, 255, 255, 0.09);
+  --line-2: rgba(255, 255, 255, 0.16);
+  --grid: rgba(255, 255, 255, 0.035);
+  --glow: rgba(255, 244, 232, 0.07);
+  --shade: rgba(0, 0, 0, 0.45);
+  --ok: #6fcf97;
+  --err: #ff6b7a;
+  --sans: 'Segoe UI Variable Display', 'Segoe UI', 'Microsoft YaHei UI', 'PingFang SC', 'Noto Sans CJK SC', system-ui, sans-serif;
+  --mono: 'Cascadia Code', 'JetBrains Mono', Consolas, 'SF Mono', Menlo, 'Noto Sans Mono CJK SC', monospace;
+}
+:root[data-theme='light'] {
+  --bg: #f1efea;
+  --panel: #fcfbf8;
+  --panel-2: #f5f3ee;
+  --ink: #18191b;
+  --ink-2: #47484c;
+  --ink-3: #808085;
+  --line: rgba(24, 22, 18, 0.1);
+  --line-2: rgba(24, 22, 18, 0.2);
+  --grid: rgba(24, 22, 18, 0.045);
+  --glow: rgba(255, 255, 255, 0.85);
+  --shade: rgba(60, 48, 30, 0.14);
+  --ok: #17804a;
+  --err: #c8243a;
+}
+* { margin: 0; padding: 0; box-sizing: border-box; }
+html, body { width: 100%; height: 100%; overflow: hidden; }
+body {
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--sans);
+  font-variant-ligatures: none;
+  -webkit-font-smoothing: antialiased;
+  text-rendering: geometricPrecision;
+  line-break: strict;
+}
+/* 背景三层：细网格、左上一束柔光、颗粒（颗粒顺带消除大面积渐变的色带） */
+.bg, .bg i { position: fixed; inset: 0; pointer-events: none; }
+.bg i:nth-child(1) {
+  background-image: linear-gradient(var(--grid) 1px, transparent 1px), linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+  background-size: 7.2rem 7.2rem;
+  background-position: center;
+  -webkit-mask-image: radial-gradient(120% 90% at 20% 10%, #000, transparent 75%);
+}
+.bg i:nth-child(2) { background: radial-gradient(70% 60% at 12% -5%, var(--glow), transparent 70%); }
+.bg i:nth-child(3) { opacity: 0.5; }
+.stage { position: fixed; inset: 0; }
+.win {
+  position: absolute;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 1.6rem;
+  box-shadow: 0 4rem 9rem -3rem var(--shade);
+}
+.bar { flex: none; display: flex; align-items: center; gap: 2rem; height: 7rem; padding: 0 2.6rem; border-bottom: 1px solid var(--line); background: var(--panel-2); }
+.dots { display: flex; gap: 1rem; }
+.dots i { width: 1.4rem; height: 1.4rem; border-radius: 50%; background: var(--line-2); }
+.dots i:first-child { background: var(--accent); }
+.win { --term: var(--panel); }
+.title { position: absolute; left: 0; right: 0; text-align: center; font: 500 2.3rem var(--mono); color: var(--ink-3); padding: 0 16rem; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.view { flex: 1; position: relative; overflow: hidden; margin: 3rem 3.4rem; }
+.log { position: absolute; left: 0; right: 0; top: 0; font-family: var(--mono); line-height: 1.65; }
+.block { position: relative; padding: 0 0 0 2.4rem; margin-bottom: 0.9em; }
+.rail { position: absolute; left: 0; top: 0.3em; bottom: 0.3em; width: 0.45rem; border-radius: 1rem; background: var(--line-2); }
+.row { position: relative; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cmd { color: var(--ink); font-weight: 600; padding-left: 2ch; text-indent: -2ch; }
+.cmd em { font-style: normal; color: var(--accent); }
+.out { color: var(--ink-3); }
+.ok, .err { padding-left: 2.4ch; }
+.ok { color: var(--ok); }
+.err { color: var(--err); }
+.row svg { position: absolute; left: 0; top: 0.34em; width: 1em; height: 1em; fill: none; stroke: currentColor; stroke-width: 2.4; }
+.caret { display: inline-block; width: 1ch; height: 1.15em; margin-right: -1ch; vertical-align: -0.2em; background: var(--accent); }
+</style>
+</head>
+<body>
+<div class="bg"><i></i><i></i><i></i></div>
+<main class="stage"></main>
+<script>
+'use strict';
+// 直接打开本文件预览时使用的示例参数（与 index.json 一致）
+const SAMPLE = {
+  "duration": 7,
+  "props": {
+    "title": "my-app — zsh",
+    "lines": [
+      {
+        "cmd": "git clone github.com/acme/my-app && cd my-app"
+      },
+      {
+        "out": "Cloning into 'my-app'... done."
+      },
+      {
+        "cmd": "npm install"
+      },
+      {
+        "out": "added 128 packages in 4s"
+      },
+      {
+        "cmd": "npm test"
+      },
+      {
+        "err": "✗ auth.test.ts  token 过期未刷新"
+      },
+      {
+        "cmd": "npm test -- --retry"
+      },
+      {
+        "ok": "42 项测试全部通过 (1.8s)"
+      }
+    ],
+    "theme": "dark",
+    "accent": "#ff5c35"
+  }
+};
+
+// ---- 通用部分：参数、缓动、尺寸单位（1rem = 画布短边的 1/108） ----
+const injected = window.JSONCUT;
+const J = injected || SAMPLE;
+const P = J.props && typeof J.props === 'object' ? J.props : {};
+const D = Number(J.duration) > 0 ? Number(J.duration) : SAMPLE.duration;
+const root = document.documentElement;
+root.dataset.theme = P.theme === 'light' ? 'light' : 'dark';
+if (/^#([0-9a-f]{3}|[0-9a-f]{6})$/i.test(P.accent)) root.style.setProperty('--accent', P.accent);
+
+const str = (v) => (v == null ? '' : String(v));
+const arr = (v) => (Array.isArray(v) ? v : []);
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const span = (t, start, dur) => clamp((t - start) / Math.max(dur, 1e-6));
+const out = (p) => 1 - Math.pow(1 - p, 3);
+const expo = (p) => (p >= 1 ? 1 : 1 - Math.pow(2, -10 * p));
+const inOut = (p) => (p < 0.5 ? 4 * p * p * p : 1 - Math.pow(-2 * p + 2, 3) / 2);
+const lerp = (a, b, p) => a + (b - a) * p;
+const $ = (sel) => document.querySelector(sel);
+/** 主体入场时长：短镜头按比例压缩 */
+const IN = Math.min(0.6, D * 0.25);
+
+function el(tag, cls, text, parent) {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) node.textContent = String(text);
+  if (parent) parent.appendChild(node);
+  return node;
+}
+/** 淡入并沿某一轴归位；p 为 0~1 */
+function reveal(node, p, y = 0, x = 0) {
+  node.style.opacity = p;
+  node.style.transform = `translate(${(1 - p) * x}rem, ${(1 - p) * y}rem)`;
+}
+/** 二分找出让 fits() 成立的最大字号（rem） */
+function fitSize(node, min, max, fits) {
+  let lo = min;
+  let hi = max;
+  for (let i = 0; i < 12; i++) {
+    const mid = (lo + hi) / 2;
+    node.style.fontSize = mid + 'rem';
+    if (fits()) lo = mid;
+    else hi = mid;
+  }
+  node.style.fontSize = lo + 'rem';
+  return lo;
+}
+/** 固定种子的颗粒纹理，保证每次打开一致 */
+function grain() {
+  const c = document.createElement('canvas');
+  c.width = c.height = 160;
+  const g = c.getContext('2d');
+  const img = g.createImageData(160, 160);
+  let seed = 7;
+  for (let i = 0; i < img.data.length; i += 4) {
+    seed = (seed * 16807) % 2147483647;
+    img.data[i] = img.data[i + 1] = img.data[i + 2] = seed & 255;
+    img.data[i + 3] = 9;
+  }
+  g.putImageData(img, 0, 0);
+  $('.bg i:nth-child(3)').style.backgroundImage = `url(${c.toDataURL()})`;
+}
+
+let W = 0;
+let H = 0;
+let portrait = false;
+/** build() 按当前尺寸搭 DOM，frame(t) 只根据 t 摆放，因此可任意跳转 */
+function run(build, frame) {
+  let last = 0;
+  const relayout = () => {
+    W = innerWidth;
+    H = innerHeight;
+    portrait = H > W * 1.15;
+    root.style.fontSize = Math.min(W, H) / 108 + 'px';
+    root.dataset.shape = portrait ? 'portrait' : W > H * 1.2 ? 'landscape' : 'square';
+    $('.stage').textContent = '';
+    build($('.stage'));
+    frame(last);
+  };
+  window.seek = (t) => {
+    last = clamp(Number(t) || 0, 0, D);
+    frame(last);
+  };
+  grain();
+  relayout();
+  addEventListener('resize', relayout);
+  // 直接用浏览器打开时自动循环播放，便于预览
+  if (!injected) {
+    const t0 = performance.now();
+    const loop = (now) => {
+      window.seek(((now - t0) / 1000) % (D + 1));
+      requestAnimationFrame(loop);
+    };
+    requestAnimationFrame(loop);
+  }
+}
+const ICON = {
+  ok: '<svg viewBox="0 0 16 16"><path d="M2.5 8.5l3.6 3.6L13.5 4"/></svg>',
+  err: '<svg viewBox="0 0 16 16"><path d="M3.5 3.5l9 9M12.5 3.5l-9 9"/></svg>',
+};
+const items = arr(P.lines)
+  .map((l) => {
+    if (typeof l === 'string') return { kind: 'out', text: l };
+    const kind = ['cmd', 'out', 'ok', 'err'].find((k) => l && l[k] != null);
+    // 自带的勾叉符号去掉，统一用矢量图标
+    return kind && { kind, text: str(l[kind]).replace(kind === 'cmd' ? /^\$\s+/ : /^[✓✔✗✘×]\s*/, '') };
+  })
+  .filter(Boolean);
+
+// 时间分配：命令按字数打字，之后停顿“执行”，输出整行出现
+let clock = 0;
+for (const it of items) {
+  it.at = clock;
+  it.type = it.kind === 'cmd' ? Math.max(6, [...it.text].length) : 0;
+  clock += it.kind === 'cmd' ? it.type + 9 : it.kind === 'out' ? 5 : 10;
+}
+const start = IN;
+const avail = Math.max(0.1, D - start - Math.min(1.4, D * 0.2));
+const unit = Math.min(avail / Math.max(1, clock - (items.length ? 5 : 0)), 0.065);
+
+let win, view, log, rows, caret;
+run(
+  (stage) => {
+    win = el('section', 'win', null, stage);
+    win.dataset.box = '';
+    const bar = el('header', 'bar', null, win);
+    bar.style.position = 'relative';
+    el('div', 'dots', null, bar).innerHTML = '<i></i><i></i><i></i>';
+    el('div', 'title', str(P.title) || 'terminal', bar);
+    view = el('div', 'view', null, win);
+    view.dataset.scroll = '';
+    log = el('div', 'log', null, view);
+    let block = null;
+    rows = items.map((it) => {
+      if (it.kind === 'cmd' || !block) {
+        block = el('div', 'block', null, log);
+        el('i', 'rail', null, block);
+      }
+      const row = el('div', 'row ' + it.kind, null, block);
+      if (it.kind === 'cmd') el('em', '', '$ ', row);
+      if (ICON[it.kind]) row.innerHTML = ICON[it.kind];
+      const text = el('span', '', it.text, row);
+      return { ...it, row, span: text, block };
+    });
+    caret = el('i', 'caret');
+    if (!rows.length) {
+      const row = el('div', 'row cmd', null, el('div', 'block', null, log));
+      el('em', '', '$ ', row);
+      row.appendChild(caret);
+    }
+
+    const rem = parseFloat(root.style.fontSize);
+    const width = portrait ? W - 9 * rem : Math.min(W * 0.84, 160 * rem);
+    const maxH = portrait ? H * 0.68 : H - 16 * rem;
+    const longest = Math.max(36, ...items.map((i) => [...i.text].reduce((n, c) => n + (c > '\u2e7f' ? 2 : 1), 4)));
+    win.style.width = width + 'px';
+    const size = clamp((width / rem - 10) / (longest * 0.61), portrait ? 3.4 : 2.6, portrait ? 3.8 : 3.5);
+    log.style.fontSize = size + 'rem';
+    const chrome = 13 * rem;
+    fitSize(log, portrait ? 3 : 2.4, size, () => log.offsetHeight <= maxH - chrome);
+    const height = clamp(log.offsetHeight + chrome, Math.min(maxH, (portrait ? 100 : 62) * rem), maxH);
+    win.style.height = height + 'px';
+    win.style.left = (W - width) / 2 + 'px';
+    win.style.top = (H - height) / 2 + 'px';
+  },
+  (t) => {
+    reveal(win, expo(span(t, 0, IN)), 4);
+    const now = (t - start) / unit;
+    let lastRow = null;
+    let typingNow = false;
+    let blockNow = null;
+    for (const r of rows) {
+      const on = t >= start && now >= r.at;
+      // 第一条命令的提示符开场就在，避免空窗口
+      const visible = on || r === rows[0];
+      r.row.style.display = visible ? '' : 'none';
+      r.block.style.display = r.block.firstElementChild.nextElementSibling.style.display;
+      if (!visible) continue;
+      lastRow = r;
+      blockNow = r.block;
+      if (r.kind === 'cmd') {
+        const n = on ? Math.floor(clamp((now - r.at) / r.type) * [...r.text].length + 1e-6) : 0;
+        r.span.textContent = [...r.text].slice(0, n).join('');
+        typingNow = on && now - r.at < r.type;
+      } else {
+        typingNow = false;
+        const p = out(span(t, start + r.at * unit, 0.25));
+        reveal(r.row, p, 0, -1.2);
+      }
+    }
+    for (const r of rows) {
+      const rail = r.block.firstElementChild;
+      const failed = r.block.querySelector('.err');
+      const errShown = failed && failed.style.display !== 'none';
+      rail.style.background = errShown ? 'var(--err)' : r.block === blockNow ? 'var(--accent)' : '';
+    }
+    if (lastRow) {
+      const host = lastRow.kind === 'cmd' ? lastRow.row : null;
+      if (host) host.appendChild(caret);
+      else caret.remove();
+    }
+    caret.style.visibility = typingNow || Math.floor(t * 1.8) % 2 === 0 ? 'visible' : 'hidden';
+    const bottom = lastRow ? lastRow.row.getBoundingClientRect().bottom - log.getBoundingClientRect().top : 0;
+    log.style.transform = `translateY(${-Math.max(0, bottom - view.clientHeight)}px)`;
+  }
+);
+</script>
+</body>
+</html>
