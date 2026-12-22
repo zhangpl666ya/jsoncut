@@ -280,16 +280,26 @@ async function controls() {
     unplug = async () => {
       if (!process.env.CI) return;
       await toggle(true);
-      const endpoint = (verb) => execFileSync('powershell', ['-NoProfile', '-Command', `Get-PnpDevice -Class AudioEndpoint | ? FriendlyName -like 'CABLE Output*' | ${verb}-PnpDevice -Confirm:$false`], { stdio: 'inherit' });
-      endpoint('Disable');
-      await until('设备没了之后自动停止收音', () => !status().mic, 8000);
+      const devices = (verb, cls, name) =>
+        console.log(execFileSync('powershell', ['-NoProfile', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d = Get-PnpDevice -Class ${cls} | ? FriendlyName -like '${name}*'; $d | ${verb}-PnpDevice -Confirm:$false 2>&1 | Out-String; Get-PnpDevice -Class AudioEndpoint, MEDIA | % { "        ${verb} 之后：$($_.FriendlyName) $($_.Status) $($_.Problem)" }`], { encoding: 'utf8', timeout: 60000 }).trimEnd());
+      const gone = (ms) => until('自动停止收音', () => !status().mic, ms).then(() => true, () => false);
+      // 先只停用麦克风；系统没有把它从正在用的程序手里收走时，连声卡一起停用（相当于拔掉 USB 声卡）
+      devices('Disable', 'AudioEndpoint', 'CABLE Output');
+      let off = await gone(5000);
+      console.log(`        只停用麦克风端点：${off ? '已停止收音' : '仍在收音'}`);
+      if (!off) {
+        devices('Disable', 'MEDIA', 'VB-Audio');
+        off = await gone(8000);
+      }
+      check(off, '收音时麦克风断开，自动变回关闭');
       run('move', b.x, b.y);
       await sleep(200);
       run('click', b.x + side * b.mic, b.y);
       await sleep(1200);
       const st = status();
-      check(!st.mic && st.status === 'recording' && !st.paused, '收音时麦克风断开：自动变回关闭，再点也不会假装在收音，录制照常');
-      endpoint('Enable');
+      check(!st.mic && st.status === 'recording' && !st.paused, '麦克风断开后再点开关：不会假装在收音，录制照常');
+      devices('Enable', 'MEDIA', 'VB-Audio');
+      devices('Enable', 'AudioEndpoint', 'CABLE Output');
       run('move', 420, 300);
     };
   }
@@ -304,11 +314,11 @@ async function controls() {
   zeros2.push(zeroTime());
   if (unplug) {
     lateFrom = status().elapsedSec;
-    await unplug();
+    await unplug().catch((err) => check(false, `麦克风断开的检验：${err.message}`));
   }
   run('hotkey', 0x78);
   const done = await until('热键停止', () => (status().status === 'done' ? status() : null), 30000);
-  check(done.durationSec > 7 && done.durationSec < 45, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
+  check(done.durationSec > 7 && done.durationSec < 90, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
   checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec, zeros2, lateFrom - 0.5);
   if (micSpan) {
     // 虚拟声卡的麦克风收到的就是系统声音，开着的那段应该明显更响
