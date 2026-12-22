@@ -22,7 +22,6 @@ import {
 import {
   extractMarkersFromSheet,
   importJsonSoundIntoProject,
-  importLocalMediaIntoProject,
   listJsonSoundItems,
   openInJsonSound,
   resolveArrangementScoreForAudio,
@@ -30,6 +29,7 @@ import {
 import { detectCapCutTargets, exportProjectToCapCutDraft } from './capcut.ts';
 import { exportScorePackageToJsonSound } from './jsonsound-export.ts';
 import { ROOT_DIR, clearRuntimeInfo, getDataDir, getVersion, writeRuntimeInfo } from './paths.ts';
+import { addMedia, createProject } from './project-ops.ts';
 import type { RouteContext, RouteHandler } from './routes/context.ts';
 import { handleRecordRoutes, isRecordingActive } from './routes/record.ts';
 import { handleSceneRoutes, watchScenes } from './routes/scenes.ts';
@@ -698,23 +698,7 @@ async function start() {
         const projDir = path.join(PROJECTS_DIR, safeDirName);
         fs.mkdirSync(path.join(projDir, 'media'), { recursive: true });
         const projPath = path.join(projDir, 'project.json');
-        const blank: ProjectData = {
-          version: '1.0',
-          meta: {
-            title,
-            width: body.width || 1920,
-            height: body.height || 1080,
-            fps: body.fps || 30,
-            background: '#FFFFFF',
-          },
-          assets: {},
-          tracks: [
-            { id: 'track_video_1', type: 'video', name: '主视频轨', clips: [] },
-            { id: 'track_text_1', type: 'text', name: '字幕轨', clips: [] },
-            { id: 'track_audio_1', type: 'audio', name: '音频轨', clips: [] },
-          ],
-          annotations: [],
-        };
+        const blank = createProject({ title, width: body.width, height: body.height, fps: body.fps });
         const formatted = JSON.stringify(blank, null, 2) + '\n';
         fs.writeFileSync(projPath, formatted, 'utf-8');
         openProject(projPath);
@@ -879,24 +863,19 @@ async function start() {
         const raw = await readBody(req);
         const opts = JSON.parse(raw) as { filePath: string; start?: number };
         const current = readActiveProject();
-        const result = await importLocalMediaIntoProject(current, opts);
-        writeActiveProject(result.project);
-        attachMediaWatchers(result.project);
-        const mediaState = inspectProjectMedia(result.project);
-        broadcast({
-          type: 'project:external-update',
-          project: result.project,
-          path: activeProjectPath,
-          mediaVersions: mediaState.mediaVersions,
-          autoScores: mediaState.autoScores,
-          sheetMarkers: mediaState.sheetMarkers,
-          timestamp: Date.now(),
+        const result = await addMedia(current, {
+          filePath: opts.filePath,
+          projectDir: path.dirname(activeProjectPath),
+          at: opts.start,
         });
+        routeContext.commitProject(result.project);
+        const clipId = result.clipIds[0];
+        const clip = result.project.tracks.flatMap((t) => t.clips).find((c) => c.id === clipId);
         sendJson(res, 200, {
           ok: true,
           project: result.project,
-          clipId: result.clipId,
-          kind: result.kind,
+          clipId,
+          kind: result.project.assets[clip?.assetId ?? '']?.type,
         });
         return;
       }
