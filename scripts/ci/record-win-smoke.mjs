@@ -281,24 +281,15 @@ async function controls() {
       if (!process.env.CI) return;
       await toggle(true);
       const devices = (verb, cls, name) =>
-        console.log(execFileSync('powershell', ['-NoProfile', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d = Get-PnpDevice -Class ${cls} | ? FriendlyName -like '${name}*'; $d | ${verb}-PnpDevice -Confirm:$false 2>&1 | Out-String; Get-PnpDevice -Class AudioEndpoint, MEDIA | % { "        ${verb} 之后：$($_.FriendlyName) $($_.Status) $($_.Problem)" }`], { encoding: 'utf8', timeout: 60000 }).trimEnd());
-      const gone = (ms) => until('自动停止收音', () => !status().mic, ms).then(() => true, () => false);
-      // 先只停用麦克风；系统没有把它从正在用的程序手里收走时，连声卡一起停用（相当于拔掉 USB 声卡）
+        console.log(execFileSync('powershell', ['-NoProfile', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d = Get-PnpDevice -Class ${cls} | ? FriendlyName -like '${name}*'; $d | ${verb}-PnpDevice -Confirm:$false 2>&1 | Out-String; Get-PnpDevice -Class AudioEndpoint | % { "        ${verb} 之后：$($_.FriendlyName) $($_.Status) $($_.Problem)" }`], { encoding: 'utf8', timeout: 60000 }).trimEnd());
       devices('Disable', 'AudioEndpoint', 'CABLE Output');
-      let off = await gone(5000);
-      console.log(`        只停用麦克风端点：${off ? '已停止收音' : '仍在收音'}`);
-      if (!off) {
-        devices('Disable', 'MEDIA', 'VB-Audio');
-        off = await gone(8000);
-      }
-      check(off, '收音时麦克风断开，自动变回关闭');
+      check(await until('自动停止收音', () => !status().mic, 6000).then(() => true, () => false), '收音时麦克风断开，自动变回关闭');
       run('move', b.x, b.y);
       await sleep(200);
       run('click', b.x + side * b.mic, b.y);
       await sleep(1200);
       const st = status();
       check(!st.mic && st.status === 'recording' && !st.paused, '麦克风断开后再点开关：不会假装在收音，录制照常');
-      devices('Enable', 'MEDIA', 'VB-Audio');
       devices('Enable', 'AudioEndpoint', 'CABLE Output');
       run('move', 420, 300);
     };
@@ -363,29 +354,26 @@ function countFrames(file) {
 }
 
 async function rate() {
-  const now = path.join(root, 'app', 'JsonCutRec.exe');
-  const old = process.env.OLD_RECORDER;
+  const exe = path.join(root, 'app', 'JsonCutRec.exe');
   console.log(`屏幕 ${run('screen')}`);
   for (const [w, h] of [[1920, 1080], [2560, 1600]]) {
     fs.writeFileSync(log, '');
     const title = `jsoncutmotion${w}`;
     const game = start(probe, ['motion', title, log, w, h]);
     await sleep(1500);
-    const cases = [[now, 'wgc', 30], [now, 'printwindow', 30], [now, 'wgc', 60]];
-    if (old) cases.push([old, '', 30]);
-    for (const [exe, engine, fps] of cases) {
-      const name = `rate-${w}-${engine || 'old'}-${fps}`;
+    for (const [engine, fps] of [['wgc', 30], ['printwindow', 30], ['wgc', 60]]) {
+      const name = `rate-${w}-${engine}-${fps}`;
       const out = path.join(tmp, `${name}.mp4`), st = path.join(tmp, `${name}.json`);
       const r = spawnSync(exe, ['record', '--title', title, '--out', out, '--ffmpeg', ffmpeg, '--status-file', st, '--stop-file', path.join(tmp, 'never'),
-        '--fps', String(fps), '--duration', '5', ...(engine ? ['--engine', engine] : [])], { encoding: 'utf8' });
+        '--fps', String(fps), '--duration', '5', '--engine', engine], { encoding: 'utf8' });
       const s = JSON.parse(fs.readFileSync(st, 'utf8'));
-      const label = `${w}×${h} ${engine || '旧版 printwindow'} ${fps} fps`;
+      const label = `${w}×${h} ${engine} ${fps} fps`;
       if (r.status !== 0) {
         check(false, `${label}：${s.error}`);
         continue;
       }
       const c = countFrames(out);
-      const text = `${label}：录到 ${s.width}×${s.height} ${s.engine}${s.engineNote ? `（${s.engineNote}）` : ''}，${c.frames} 帧里画面变化 ${c.fresh} 次（每秒 ${(c.fresh / 5).toFixed(1)}），最长连续 ${c.longest} 帧相同；补 ${s.repeatedFrames ?? '?'} 帧，抓图 ${s.grabMs ?? '?'} 毫秒，写入 ${s.writeMs ?? '?'} 毫秒，送帧延迟 ${s.lagMs ?? '?'} 毫秒`;
+      const text = `${label}：录到 ${s.width}×${s.height} ${s.engine}${s.engineNote ? `（${s.engineNote}）` : ''}，${c.frames} 帧里画面变化 ${c.fresh} 次（每秒 ${(c.fresh / 5).toFixed(1)}），最长连续 ${c.longest} 帧相同；补 ${s.repeatedFrames} 帧，抓图 ${s.grabMs} 毫秒，写入 ${s.writeMs} 毫秒，送帧延迟 ${s.lagMs} 毫秒`;
       // 成片总帧数必须正好是 5 秒
       if (c.frames !== fps * 5) check(false, `${label}：应有 ${fps * 5} 帧，实际 ${c.frames} 帧`);
       if (engine === 'wgc' && fps === 30) check(s.engine === 'wgc' && s.width === w && c.fresh >= c.frames * 0.9, text);

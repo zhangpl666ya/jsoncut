@@ -1057,7 +1057,11 @@ static class JsonCutRec
         int late;                       // 连续几段和时间戳对不上
         short[] buffer = new short[9600];
 
+        readonly Stopwatch sinceData = new Stopwatch();
+
         public string Error = "";
+        /// 多久没收到数据了。麦克风开着就会一直有数据，安静也有；系统声音在没有播放时没有数据
+        public double QuietSec { get { return sinceData.Elapsed.TotalSeconds; } }
         public bool Active { get { return capture != null; } }
 
         public AudioSource(bool loopback) { this.loopback = loopback; }
@@ -1095,6 +1099,7 @@ static class JsonCutRec
                 hr = client.GetService(ref iid, out o);
             }
             if (hr >= 0) { capture = (IAudioCaptureClient)o; hr = client.Start(); }
+            sinceData.Restart();
             if (hr >= 0) { Error = ""; return; }
             Close();
             Error = hr == unchecked((int)0x80070005) && !loopback
@@ -1107,7 +1112,9 @@ static class JsonCutRec
         {
             string id;
             DefaultDevice(devices, loopback, out id);
-            if (id != null && (id != deviceId || !Active)) Open(devices);
+            // 设备被停用时，已经打开的那路不一定报错，可能只是再也没有数据
+            if (id == null) { if (Active) Close(); }
+            else if (id != deviceId || !Active) Open(devices);
         }
 
         public void Pump(RecClock clock, AudioRecorder sink)
@@ -1117,6 +1124,7 @@ static class JsonCutRec
             {
                 if (capture.GetNextPacketSize(out size) < 0) { Close(); return; }
                 if (size == 0) return;
+                sinceData.Restart();
                 IntPtr data;
                 uint frames, flags;
                 long pos, hns;
@@ -1193,6 +1201,13 @@ static class JsonCutRec
         /// 按开关打开或关闭麦克风；关掉就释放设备，系统的「正在使用麦克风」也会消失
         void SyncMic(IMMDeviceEnumerator devices)
         {
+            if (voice.Active && voice.QuietSec > 3)
+            {
+                voice.Close();
+                micWanted = micOn = false;
+                if (MicFailed != null) MicFailed("麦克风没有反应，已停止收音");
+                return;
+            }
             if (micWanted && !voice.Active)
             {
                 bool lost = micOn;
