@@ -1,0 +1,101 @@
+name: ci
+
+on:
+  push:
+    branches: [main, 'claude/**']
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  # lock 文件里的下载地址指向国内镜像，GitHub 的机器上换回官方源
+  NPM_CI: npm ci --no-audit --no-fund --registry=https://registry.npmjs.org --replace-registry-host=always
+
+jobs:
+  linux:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: 安装录屏和渲染测试要用的系统组件
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb openbox x11-utils x11-apps wmctrl xdotool fonts-noto-cjk shellcheck
+      - run: $NPM_CI
+      - run: npm run typecheck
+      - run: npm run build:all
+      - run: shellcheck install.sh
+      - name: 测试（虚拟桌面）
+        run: xvfb-run -a -s "-screen 0 1920x1080x24" bash -c 'openbox >/dev/null 2>&1 & sleep 1; npm test'
+      - run: node scripts/package.mjs
+      - name: 安装、升级、卸载冒烟
+        run: |
+          export HOME="$(mktemp -d)"
+          mkdir "$HOME/.claude"
+          echo '原有内容' > "$HOME/.claude/CLAUDE.md"
+          app="$HOME/.local/share/jsoncut-app"
+          sh install.sh --source release/JsonCut-linux-x64.tar.gz
+          grep -q JsonCut "$HOME/.claude/CLAUDE.md"
+          mkdir -p "$app/projects/keep"
+          echo '{}' > "$app/projects/keep/project.json"
+          sh install.sh --source release/JsonCut-linux-x64.tar.gz
+          test -f "$app/projects/keep/project.json"
+          "$HOME/.local/bin/jsoncut" version
+          sh "$app/install.sh" --uninstall
+          test -f "$app/projects/keep/project.json"
+          test ! -e "$app/bin"
+          grep -q '原有内容' "$HOME/.claude/CLAUDE.md"
+          ! grep -qi jsoncut "$HOME/.claude/CLAUDE.md"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+      - name: 打包产物在 Node 20 上能运行
+        run: |
+          mkdir "$RUNNER_TEMP/node20"
+          tar -xzf release/JsonCut-linux-x64.tar.gz -C "$RUNNER_TEMP/node20"
+          node "$RUNNER_TEMP/node20/JsonCut/bin/jsoncut.mjs" doctor
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        # 用系统自带的 PowerShell 5.1，和用户的环境一致
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: Invoke-Expression $env:NPM_CI
+      - name: 编译 JsonCut.exe
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File app/build-app.ps1
+      - name: 编译 JsonCutRec.exe
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File recorder/build.ps1
+      - run: npm test
+      - name: 录屏冒烟（记事本窗口）
+        run: ./scripts/ci/record-smoke.ps1 -Target notepad -OutDir samples
+      - name: 录屏冒烟（Edge 硬件加速窗口）
+        run: ./scripts/ci/record-smoke.ps1 -Target edge -OutDir samples
+      - run: node scripts/package.mjs
+      - name: 用发行包安装、导出、升级、卸载
+        run: ./scripts/ci/install-smoke.ps1 -Source release/JsonCut-win32-x64.zip
+      - name: 从源码目录安装（还没有发行版时用户走的路）
+        run: ./scripts/ci/install-smoke.ps1 -Source .
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jsoncut-windows
+          path: |
+            release/*.zip
+            samples/
+          if-no-files-found: warn
