@@ -64,6 +64,37 @@ declare module 'lucide-react' {
   export const X: typeof Icon;
   export const ZoomIn: typeof Icon;
   export const ZoomOut: typeof Icon;
+  export const AppWindow: typeof Icon;
+  export const ArrowRight: typeof Icon;
+  export const Bot: typeof Icon;
+  export const Captions: typeof Icon;
+  export const Clapperboard: typeof Icon;
+  export const CircleDot: typeof Icon;
+  export const CircleStop: typeof Icon;
+  export const Clipboard: typeof Icon;
+  export const Code2: typeof Icon;
+  export const FileText: typeof Icon;
+  export const FileVideo: typeof Icon;
+  export const Gauge: typeof Icon;
+  export const Loader2: typeof Icon;
+  export const Mic: typeof Icon;
+  export const Monitor: typeof Icon;
+  export const MonitorPlay: typeof Icon;
+  export const MousePointer2: typeof Icon;
+  export const Plug: typeof Icon;
+  export const PlugZap: typeof Icon;
+  export const Radio: typeof Icon;
+  export const Ratio: typeof Icon;
+  export const Smartphone: typeof Icon;
+  export const Square: typeof Icon;
+  export const SquareTerminal: typeof Icon;
+  export const Subtitles: typeof Icon;
+  export const TriangleAlert: typeof Icon;
+  export const Upload: typeof Icon;
+  export const Video: typeof Icon;
+  export const VolumeOff: typeof Icon;
+  export const Wand2: typeof Icon;
+  export const Zap: typeof Icon;
 }
 
 declare module '@ffmpeg-installer/ffmpeg' {

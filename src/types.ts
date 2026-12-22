@@ -14,6 +14,28 @@ export interface Asset {
   height?: number;
   sheetSrc?: string;
   scoreSrc?: string;
+  /** 代码镜头：src 指向由 scene.src (HTML) 渲染出来的 MP4；改 HTML 会自动重渲并热更新 */
+  scene?: SceneSpec;
+}
+
+/** 用 HTML/CSS/JS 写的镜头。渲染时逐帧推进虚拟时钟，因此结果与机器快慢无关。 */
+export interface SceneSpec {
+  /** HTML 路径（相对 project.json 或绝对路径），或内置模板 "template:<name>" */
+  src: string;
+  duration: number;
+  /** 缺省时取工程 meta.fps / width / height */
+  fps?: number;
+  width?: number;
+  height?: number;
+  /** 传给页面的参数，页面内读取 window.JSONCUT.props */
+  props?: Record<string, unknown>;
+}
+
+export interface SceneRenderState {
+  assetId: string;
+  status: 'queued' | 'rendering' | 'done' | 'error';
+  percent: number;
+  error?: string;
 }
 
 export interface Transform {
@@ -80,6 +102,23 @@ export interface ClipMotion {
   easing?: 'linear' | 'easeInOut';
 }
 
+export type TextAnimationType =
+  | 'none'
+  | 'fade'
+  | 'rise'
+  | 'drop'
+  | 'slide-left'
+  | 'slide-right'
+  | 'pop';
+
+/** 字幕入场 / 出场动画（仅 text 片段），预览与导出一致 */
+export interface TextAnimation {
+  in?: TextAnimationType;
+  out?: TextAnimationType;
+  /** 单侧时长（秒），默认 0.35 */
+  duration?: number;
+}
+
 export interface Clip {
   id: string;
   name?: string;
@@ -97,6 +136,7 @@ export interface Clip {
   ffmpegFilter?: string;
   transitionIn?: ClipTransition;
   motion?: ClipMotion;
+  animation?: TextAnimation;
 }
 
 export interface Track {
@@ -168,4 +208,59 @@ export interface RecentProjectItem {
   clipCount: number;
   updatedAt: number;
   exists: boolean;
+}
+
+/** 可录制的窗口（id 为 Windows HWND / X11 window id 的十进制字符串） */
+export interface RecordableWindow {
+  id: string;
+  title: string;
+  process: string;
+  pid?: number;
+  width: number;
+  height: number;
+  minimized: boolean;
+}
+
+export interface RecordingState {
+  status: 'idle' | 'recording' | 'finishing' | 'done' | 'error';
+  recordingId?: string;
+  /** 被录窗口标题；录整屏时为「整个屏幕」 */
+  targetTitle?: string;
+  outputPath?: string;
+  startedAt?: number;
+  elapsedSec?: number;
+  /** 仅 status=done：成片实际时长 */
+  durationSec?: number;
+  error?: string;
+}
+
+export interface RecorderSupport {
+  /** 本机能否直接按窗口录制（无需浏览器弹窗） */
+  native: boolean;
+  engine: string;
+  /** native=false 时给人看的原因与解决办法 */
+  reason?: string;
+}
+
+/** 工程体检结果，message/fix 直接给 AI 与用户阅读 */
+export interface ProjectIssue {
+  level: 'error' | 'warn' | 'info';
+  code: string;
+  message: string;
+  fix?: string;
+  clipId?: string;
+  trackId?: string;
+  time?: number;
+}
+
+/** 本机 AI 助手的 JsonCut 接入状态 */
+export interface AgentStatus {
+  id: string;
+  name: string;
+  /** 检测到本机装有该 AI */
+  detected: boolean;
+  /** 已写入 JsonCut 记忆 */
+  connected: boolean;
+  /** 会写入 / 已写入的文件 */
+  files: string[];
 }

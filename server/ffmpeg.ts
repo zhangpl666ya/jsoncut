@@ -1,10 +1,10 @@
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
+import { getDataDir } from './paths.ts';
 import type { ExportPreset, ExportStage, ProjectData } from './types.ts';
 
 export type { ExportStage };
@@ -263,13 +263,12 @@ export async function extractVideoThumbnails(
   }
 
   const duration = (await probeDurationSeconds(filePath)) || 5;
-  const localAppData = process.env.LOCALAPPDATA || os.tmpdir();
   const hash = crypto
     .createHash('md5')
     .update(`${filePath}:${stat.mtimeMs}:${count}`)
     .digest('hex')
     .slice(0, 14);
-  const thumbDir = path.join(localAppData, 'JsonCut', 'thumb-cache', hash);
+  const thumbDir = path.join(getDataDir(), 'thumb-cache', hash);
   fs.mkdirSync(thumbDir, { recursive: true });
 
   const existingFiles = fs
@@ -393,8 +392,7 @@ export async function renderClipProxy(opts: {
     .digest('hex')
     .slice(0, 16);
 
-  const localAppData = process.env.LOCALAPPDATA || os.tmpdir();
-  const proxyDir = path.join(localAppData, 'JsonCut', 'proxy-cache');
+  const proxyDir = path.join(getDataDir(), 'proxy-cache');
   fs.mkdirSync(proxyDir, { recursive: true });
   const outPath = path.join(proxyDir, `${key}.mp4`);
 

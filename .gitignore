@@ -9,7 +9,9 @@ Thumbs.db
 Desktop.ini
 .DS_Store
 *.log
+# .NET 中间产物（根目录 bin/ 是 jsoncut 命令入口，需要入库）
 bin/
+!/bin/
 obj/
 # heavy media (rebuildable / user assets; project.json etc. stay tracked)
 *.wav
@@ -22,3 +24,4 @@ projects/*/captures/
 projects/*/exports/
 demo/exports/
 .env
+release/

@@ -1,9 +1,7 @@
 import http from 'node:http';
 import { spawn } from 'node:child_process';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, WebSocket } from 'ws';
 import {
@@ -31,25 +29,34 @@ import {
 } from './aisound.ts';
 import { detectCapCutTargets, exportProjectToCapCutDraft } from './capcut.ts';
 import { exportScorePackageToJsonSound } from './jsonsound-export.ts';
+import { ROOT_DIR, clearRuntimeInfo, getDataDir, getVersion, writeRuntimeInfo } from './paths.ts';
+import type { RouteContext, RouteHandler } from './routes/context.ts';
+import { handleRecordRoutes, isRecordingActive } from './routes/record.ts';
+import { handleSceneRoutes, watchScenes } from './routes/scenes.ts';
+import { handleAiRoutes } from './routes/ai.ts';
 import type { ExportPreset, ProjectData, RecentProjectItem } from './types.ts';
 
-const __dirname = path.dirname(fileURLToPath(import.meta.url));
-const ROOT_DIR = path.resolve(__dirname, '..');
 const DEMO_DIR = path.join(ROOT_DIR, 'demo');
 const PROJECTS_DIR = path.join(ROOT_DIR, 'projects');
 const DIST_DIR = path.join(ROOT_DIR, 'dist');
-const DATA_DIR = path.join(process.env.LOCALAPPDATA || os.tmpdir(), 'JsonCut');
+const DATA_DIR = getDataDir();
+const VERSION = getVersion();
+const STARTED_AT = Date.now();
 const RECENT_FILE = path.join(DATA_DIR, 'recent.json');
 
-// Parse CLI args: --port <num> [--project <path>] or positional <path.json>
+// Parse CLI args: --port <num> [--project <path>] [--idle-exit <minutes>] or positional <path.json>
 let requestedPort = Number(process.env.PORT ?? 4173);
 let requestedProject = process.env.JSONCUT_PROJECT || '';
+// CLI 在后台拉起服务时带上：没有任何界面连接超过 N 分钟就自行退出，不留常驻进程
+let idleExitMinutes = 0;
 const argv = process.argv.slice(2);
 for (let i = 0; i < argv.length; i++) {
   if (argv[i] === '--port' && argv[i + 1]) {
     requestedPort = Number(argv[++i]);
   } else if (argv[i] === '--project' && argv[i + 1]) {
     requestedProject = argv[++i];
+  } else if (argv[i] === '--idle-exit' && argv[i + 1]) {
+    idleExitMinutes = Number(argv[++i]) || 0;
   } else if (!argv[i].startsWith('-') && argv[i].toLowerCase().endsWith('.json')) {
     requestedProject = argv[i];
   }
@@ -134,6 +141,8 @@ function attachMediaWatchers(project?: ProjectData) {
     }
   })();
   if (!proj) return;
+
+  watchScenes(proj, routeContext);
 
   const { mediaVersions, watchDirs } = inspectProjectMedia(proj);
   lastMediaVersions = mediaVersions;
@@ -228,6 +237,48 @@ function writeActiveProject(data: ProjectData): string {
   fs.writeFileSync(activeProjectPath, formatted, 'utf-8');
   touchRecentProject(activeProjectPath, data);
   return formatted;
+}
+
+function broadcastProject(project: ProjectData, mediaState = inspectProjectMedia(project)) {
+  broadcast({
+    type: 'project:external-update',
+    project,
+    path: activeProjectPath,
+    mediaVersions: mediaState.mediaVersions,
+    autoScores: mediaState.autoScores,
+    sheetMarkers: mediaState.sheetMarkers,
+    timestamp: Date.now(),
+  });
+}
+
+function openProject(absPath: string) {
+  const content = fs.readFileSync(absPath, 'utf-8');
+  const project = JSON.parse(content) as ProjectData;
+  activeProjectPath = absPath;
+  lastWrittenContent = content;
+  hasProjectParseError = false;
+  touchRecentProject(activeProjectPath, project);
+  attachWatcher();
+  attachMediaWatchers(project);
+  publishRuntimeInfo();
+  const mediaState = inspectProjectMedia(project);
+  broadcastProject(project, mediaState);
+  return { project, mediaState };
+}
+
+let listeningPort = 0;
+
+function publishRuntimeInfo() {
+  if (!listeningPort) return;
+  writeRuntimeInfo({
+    app: 'jsoncut',
+    pid: process.pid,
+    port: listeningPort,
+    url: `http://127.0.0.1:${listeningPort}`,
+    projectPath: activeProjectPath,
+    version: VERSION,
+    startedAt: STARTED_AT,
+  });
 }
 
 function readRecentProjectsRaw(): Array<{ path: string; updatedAt: number }> {
@@ -390,6 +441,48 @@ function readBody(req: http.IncomingMessage): Promise<string> {
   });
 }
 
+const routeContext: RouteContext = {
+  getProjectPath: () => activeProjectPath,
+  readProject: readActiveProject,
+  commitProject(project) {
+    writeActiveProject(project);
+    attachMediaWatchers(project);
+    broadcastProject(project);
+  },
+  openProject(absPath) {
+    openProject(absPath);
+  },
+  broadcast,
+  sendJson,
+  async readJson<T>(req: http.IncomingMessage) {
+    const raw = await readBody(req);
+    return (raw.trim() ? JSON.parse(raw) : {}) as T;
+  },
+  resolveSrc: (src) => resolveAssetAbsPath(src),
+};
+
+const FEATURE_ROUTES: RouteHandler[] = [handleRecordRoutes, handleSceneRoutes, handleAiRoutes];
+
+const LOCAL_HOSTNAMES = new Set(['127.0.0.1', 'localhost', '[::1]']);
+
+function isLocalUrl(value: string): boolean {
+  try {
+    return LOCAL_HOSTNAMES.has(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * 服务能读本机文件、录屏、写工程，所以只接受本机页面与本机程序的请求：
+ * 挡掉用户浏览器里其他网站发来的跨站请求，以及把域名解析到 127.0.0.1 的 DNS 重绑定。
+ */
+function isTrustedRequest(req: http.IncomingMessage): boolean {
+  if (!isLocalUrl(`http://${req.headers.host ?? ''}`)) return false;
+  if (req.headers.origin && !isLocalUrl(req.headers.origin)) return false;
+  return req.headers['sec-fetch-site'] !== 'cross-site';
+}
+
 function getMimeType(filePath: string): string {
   const ext = path.extname(filePath).toLowerCase();
   const map: Record<string, string> = {
@@ -492,6 +585,11 @@ async function start() {
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url || '/', 'http://127.0.0.1');
 
+    if (!isTrustedRequest(req)) {
+      sendJson(res, 403, { error: '仅允许本机访问' });
+      return;
+    }
+
     if (req.method === 'OPTIONS') {
       res.writeHead(204, {
         'Access-Control-Allow-Origin': '*',
@@ -504,7 +602,14 @@ async function start() {
 
     try {
       if (url.pathname === '/api/health') {
-        sendJson(res, 200, { ok: true, projectPath: activeProjectPath });
+        sendJson(res, 200, {
+          ok: true,
+          app: 'jsoncut',
+          version: VERSION,
+          pid: process.pid,
+          projectPath: activeProjectPath,
+          clients: clients.size,
+        });
         return;
       }
 
@@ -549,24 +654,7 @@ async function start() {
           sendJson(res, 404, { error: `文件不存在: ${resolved}` });
           return;
         }
-        const content = fs.readFileSync(resolved, 'utf-8');
-        const project = JSON.parse(content) as ProjectData;
-        activeProjectPath = resolved;
-        lastWrittenContent = content;
-        hasProjectParseError = false;
-        touchRecentProject(activeProjectPath, project);
-        attachWatcher();
-        attachMediaWatchers(project);
-        const mediaState = inspectProjectMedia(project);
-        broadcast({
-          type: 'project:external-update',
-          project,
-          path: activeProjectPath,
-          mediaVersions: mediaState.mediaVersions,
-          autoScores: mediaState.autoScores,
-          sheetMarkers: mediaState.sheetMarkers,
-          timestamp: Date.now(),
-        });
+        const { project, mediaState } = openProject(resolved);
         sendJson(res, 200, {
           project,
           path: activeProjectPath,
@@ -629,17 +717,7 @@ async function start() {
         };
         const formatted = JSON.stringify(blank, null, 2) + '\n';
         fs.writeFileSync(projPath, formatted, 'utf-8');
-        activeProjectPath = projPath;
-        lastWrittenContent = formatted;
-        hasProjectParseError = false;
-        touchRecentProject(activeProjectPath, blank);
-        attachWatcher();
-        broadcast({
-          type: 'project:external-update',
-          project: blank,
-          path: activeProjectPath,
-          timestamp: Date.now(),
-        });
+        openProject(projPath);
         sendJson(res, 200, { ok: true, project: blank, path: activeProjectPath });
         return;
       }
@@ -1025,6 +1103,10 @@ async function start() {
         return;
       }
 
+      for (const handle of FEATURE_ROUTES) {
+        if (await handle(req, res, url, routeContext)) return;
+      }
+
       if (req.method === 'GET' && !url.pathname.startsWith('/api/')) {
         if (serveStaticFrontend(url.pathname, res)) return;
       }
@@ -1033,23 +1115,47 @@ async function start() {
       res.end('Not found');
     } catch (err) {
       console.error('[JsonCut Server Error]', err);
-      sendJson(res, 500, { error: (err as Error).message });
+      if (res.headersSent) res.destroy();
+      else sendJson(res, 500, { error: (err as Error).message });
     }
   });
 
-  const wss = new WebSocketServer({ server, path: '/ws' });
+  const wss = new WebSocketServer({
+    server,
+    path: '/ws',
+    verifyClient: ({ req }: { req: http.IncomingMessage }) => isTrustedRequest(req),
+  });
+  let lastClientAt = Date.now();
   wss.on('connection', (ws) => {
     clients.add(ws);
-    ws.on('close', () => clients.delete(ws));
+    ws.on('close', () => {
+      clients.delete(ws);
+      lastClientAt = Date.now();
+    });
   });
+
+  if (idleExitMinutes > 0) {
+    setInterval(() => {
+      const busy = clients.size > 0 || getActiveExportJob() !== null || isRecordingActive();
+      if (busy) lastClientAt = Date.now();
+      else if (Date.now() - lastClientAt > idleExitMinutes * 60_000) process.exit(0);
+    }, 15_000).unref();
+  }
 
   server.listen(requestedPort, '127.0.0.1', () => {
     const addr = server.address() as AddressInfo;
     const actualUrl = `http://127.0.0.1:${addr.port}`;
+    listeningPort = addr.port;
+    publishRuntimeInfo();
     console.log(`JSONCUT_READY ${actualUrl}`);
     console.log(`[JsonCut] Bridge server running at ${actualUrl}`);
     console.log(`[JsonCut] Watching project: ${activeProjectPath}`);
   });
+}
+
+process.on('exit', () => clearRuntimeInfo(process.pid));
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP'] as const) {
+  process.on(signal, () => process.exit(0));
 }
 
 start().catch((err) => {

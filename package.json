@@ -1,15 +1,24 @@
 {
   "name": "jsoncut",
-  "version": "0.1.0",
+  "version": "0.2.0",
+  "description": "AI 写 JSON、你在窗口里审片的本地视频剪辑器",
   "private": true,
   "type": "module",
+  "bin": {
+    "jsoncut": "bin/jsoncut.mjs"
+  },
+  "engines": {
+    "node": ">=20"
+  },
   "scripts": {
     "dev": "concurrently -n server,web -c blue,green \"tsx watch server/index.ts\" \"vite\"",
     "server": "tsx server/index.ts",
     "build": "vite build",
-    "build:server": "node -e \"import('esbuild').then(e => e.build({ entryPoints: ['server/index.ts'], bundle: true, platform: 'node', format: 'esm', outfile: 'dist-server/index.mjs', external: ['@ffmpeg-installer/ffmpeg'], banner: { js: 'import { createRequire } from \\'module\\'; const require = createRequire(import.meta.url);' } }))\"",
+    "build:server": "node scripts/build-server.mjs",
     "build:all": "npm run build && npm run build:server",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"tests/*.test.ts\""
   },
   "dependencies": {
     "@ffmpeg-installer/ffmpeg": "^1.1.0",
