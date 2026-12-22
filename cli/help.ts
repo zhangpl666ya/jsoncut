@@ -1,0 +1,100 @@
+export const OVERVIEW = `jsoncut — 写工程、看画面、开窗口给用户审片的本地视频剪辑器
+用法：jsoncut <命令> [参数]   详情：jsoncut <命令> --help
+
+开始
+  open <工程|素材...>          打开窗口；给素材会自动生成工程
+  new <目录|xx.json>           新建空工程
+编辑
+  add <文件...>                加视频/音频/图片到时间线
+  text "<文字>"                加字幕/标题
+  set <clipId> key=value...    改片段属性
+  rm <clipId...>  |  split <clipId> <秒>
+  scene list|add|new|render|frame    代码镜头（HTML 渲成视频）
+  subs import|export           字幕文件
+  silence <clipId>  |  reframe <画幅>    去静音 / 改画幅
+自查
+  status                       时间线概览
+  check                        体检
+  frame <秒[,秒]>  |  sheet    出图自己看
+  notes [done|add]             用户在画面上留的批注
+录屏与交付
+  windows  |  record           按窗口或整屏录制
+  export                       导出 MP4
+系统
+  setup | uninstall            把 JsonCut 写进/移出 AI 的长期记忆
+  doctor | guide | mcp | version
+
+通用：--project <工程.json>  --json
+当前工程：--project > JSONCUT_PROJECT > 当前目录的 project.json / 唯一的 *.jsoncut.json > 窗口里打开的工程`;
+
+export const HELP: Record<string, string> = {
+  open: `jsoncut open <project.json | 目录 | 素材...> [--no-window]
+给素材时在第一个素材旁生成 <名字>.jsoncut.json（已存在则复用，保留编辑），再打开窗口。
+例：jsoncut open out.mp4
+    jsoncut open intro.mp4 main.mp4 bgm.mp3`,
+  new: `jsoncut new <目录|xx.json> [--title 标题] [--size 16:9|9:16|1920x1080] [--fps 30] [--bg #000000] [--open] [--force]
+例：jsoncut new ./promo --size 9:16 --open`,
+  add: `jsoncut add <文件...> [--at 秒|end] [--for 秒] [--trim 秒] [--track 轨道名] [--volume 0~1.5]
+默认接在同类轨道末尾。
+例：jsoncut add demo.mp4 --trim 2 --for 8
+    jsoncut add bgm.mp3 --at 0 --volume 0.3`,
+  text: `jsoncut text "<文字>" [--at 秒] [--for 秒] [--preset clean|dark|bold|title|minimal] [--x 像素] [--y 像素] [--in 动画] [--out 动画] [--track 名]
+坐标以画布中心为 (0,0)；动画：none fade rise drop slide-left slide-right pop；\\n 换行。
+例：jsoncut text "第一步：安装" --at 2 --for 3 --in rise --out fade`,
+  set: `jsoncut set <clipId> key=value...
+键：start duration trimStart speed volume fadeIn fadeOut text name ffmpegFilter
+    transform.{x,y,scale,rotation,opacity} style.{fontSize,color,backgroundColor,...} animation.{in,out,duration}
+    transitionIn.{type,duration} motion.{from,to}.{x,y,scale}
+值按 JSON 解析，失败当字符串；value 写 null 删除该属性。
+例：jsoncut set clip_1 volume=0.5 transform.scale=1.1
+    jsoncut set txt_1 text="新标题" style.color=#ff0`,
+  rm: `jsoncut rm <clipId...> [--ripple]
+--ripple：同轨后面的片段前移补上空隙。`,
+  split: `jsoncut split <clipId> <秒>
+秒是时间线上的绝对时间。例：jsoncut split clip_1 4.5`,
+  status: `jsoncut status
+打印画布、轨道、片段（id、起点、时长、内容）。`,
+  check: `jsoncut check
+检查素材缺失、超时长、重叠、字幕出画、未处理批注等；有错误时退出码 1。`,
+  frame: `jsoncut frame <秒[,秒...]> [-o 文件] [--width 像素]
+按导出效果渲染指定时刻，默认写到 <工程目录>/.jsoncut/preview/，打印路径后用读图工具看。
+例：jsoncut frame 0,2.5,5 --width 640`,
+  sheet: `jsoncut sheet [--count 12] [-o 文件]
+一张图看完整条时间线（每格带时间码）。`,
+  notes: `jsoncut notes                     列出未处理批注
+jsoncut notes done <id...|all>    标记已处理
+jsoncut notes add "<文字>" --at 秒`,
+  scene: `jsoncut scene list                              内置模板与参数
+jsoncut scene add <html|template:名字> [--for 秒] [--at 秒|end] [--props '<json>' | --props-file f] [--name 名]
+jsoncut scene new <名字>.html                   生成可运行的镜头范本
+jsoncut scene render [assetId] [--force]        重渲并等到产物就绪
+jsoncut scene frame <html|assetId> <秒> [-o]    只截一帧自查，比整段渲染快
+例：jsoncut scene add intro.html --for 5 --props '{"title":"发布会"}'`,
+  subs: `jsoncut subs import <srt|vtt> [--preset 样式] [--offset 秒] [--track 名]
+jsoncut subs export [-o 文件.srt]`,
+  silence: `jsoncut silence <clipId> [--threshold -35] [--min 0.6] [--padding 0.12] [--dry-run]
+剪掉片段里的静音并把后续内容前移。先 --dry-run 看能剪多少。`,
+  reframe: `jsoncut reframe <画幅> [--mode fill|fit] [-o 新工程.json]
+例：jsoncut reframe 9:16 -o vertical.json（不带 -o 会改当前工程）`,
+  windows: `jsoncut windows
+列出可录制的窗口。`,
+  record: `jsoncut record --window "<标题片段>" | --screen [--for 秒] [-o 文件] [--fps 30] [--no-import] [--no-cursor]
+带 --for：录完才返回，并加到当前工程末尾。不带：后台开录立即返回。
+jsoncut record stop [--no-import]     停止并导入
+jsoncut record status
+例：jsoncut record --window "记事本" --for 20`,
+  export: `jsoncut export [-o 文件.mp4] [--preset draft|standard|high] [--force]
+默认导出到 <工程目录>/exports/<标题>.mp4。导出前自动体检，有错误则停止（--force 跳过）。`,
+  setup: `jsoncut setup [--agent id,id] [--dry-run] [--mcp] [--project 目录]
+把「视频任务默认用 JsonCut」写进本机 AI 的记忆/技能。撤销：jsoncut uninstall
+--mcp 同时注册 MCP；--project 另写该目录的 AGENTS.md。`,
+  uninstall: `jsoncut uninstall [--agent id,id] [--dry-run] [--project 目录]
+只移除 JsonCut 写入的内容。`,
+  doctor: `jsoncut doctor
+逐项检查运行环境与各 AI 接入状态，并给出修法。`,
+  guide: `jsoncut guide
+打印给 AI 看的完整工作流说明。`,
+  mcp: `jsoncut mcp
+以 stdio 方式提供 MCP 服务（给没有终端的 AI 客户端用）。`,
+  version: `jsoncut version`,
+};
