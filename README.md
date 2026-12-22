@@ -42,7 +42,7 @@ curl -fsSL https://raw.githubusercontent.com/zhangpl666ya/jsoncut/main/install.s
 - **AI 自己看画面**：`jsoncut frame` 出单帧，`jsoncut sheet` 把整条时间线拼成一张图，`jsoncut check` 查缺素材、重叠、字幕出画。交给你之前先自查。
 - **代码镜头**：AI 写一个 HTML 页面（或用内置模板：标题、要点、代码、终端、对比等），JsonCut 逐帧渲成视频放上时间线，改了页面自动重渲。
 
-  ![代码镜头](docs/scenes.png)
+  ![代码镜头](docs/scenes.jpg)
 
 - **录指定窗口**：只录你点名的那个窗口或整个屏幕，录完直接进时间线。Windows 上原生支持；其他系统能不能按窗口录以 `jsoncut doctor` 的结果为准，也可以在界面里用浏览器的屏幕共享来录。
 
