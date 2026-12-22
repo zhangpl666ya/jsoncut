@@ -82,25 +82,8 @@ jobs:
       - name: 编译 JsonCutRec.exe
         run: powershell -NoProfile -ExecutionPolicy Bypass -File recorder/build.ps1
       - run: npm test
-      - name: 录屏冒烟（记事本窗口）
-        run: ./scripts/ci/record-smoke.ps1 -Target notepad -OutDir samples
-      - name: 录屏冒烟（Edge 硬件加速窗口）
-        run: ./scripts/ci/record-smoke.ps1 -Target edge -OutDir samples
-      - name: 录屏冒烟（全局热键停止）
-        run: ./scripts/ci/record-smoke.ps1 -Target notepad -OutDir samples -Hotkey
       - name: 窗口冒烟（弹出、同一窗口里切换工程、打开视频）
         run: ./scripts/ci/window-smoke.ps1 -OutDir samples
-      - name: 录屏焦点（开录后被录窗口能收到点击）
-        if: always()
-        continue-on-error: true
-        run: node scripts/ci/record-focus-smoke.mjs
-      - name: 声音设备
-        if: always()
-        continue-on-error: true
-        run: |
-          Get-Service Audiosrv, AudioEndpointBuilder | Format-Table Name, Status, StartType
-          Get-PnpDevice -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Format-Table Class, FriendlyName, Status
-          (Get-CimInstance Win32_OperatingSystem).Caption
       - run: node scripts/package.mjs
       - name: 用发行包安装、导出、升级、卸载
         run: ./scripts/ci/install-smoke.ps1 -Source release/JsonCut-win32-x64.zip
@@ -113,4 +96,37 @@ jobs:
           path: |
             release/*.zip
             samples/
+          if-no-files-found: warn
+
+  windows-record:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    defaults:
+      run:
+        # 用系统自带的 PowerShell 5.1，和用户的环境一致
+        shell: powershell
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: Invoke-Expression $env:NPM_CI
+      - name: 编译 JsonCut.exe
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File app/build-app.ps1
+      - name: 编译 JsonCutRec.exe
+        run: powershell -NoProfile -ExecutionPolicy Bypass -File recorder/build.ps1
+      - name: 录屏冒烟（记事本窗口）
+        run: ./scripts/ci/record-smoke.ps1 -Target notepad -OutDir samples
+      - name: 录屏冒烟（Edge 硬件加速窗口）
+        run: ./scripts/ci/record-smoke.ps1 -Target edge -OutDir samples
+      - name: 录屏冒烟（全局热键停止）
+        run: ./scripts/ci/record-smoke.ps1 -Target notepad -OutDir samples -Hotkey
+      - name: 录屏焦点（桌面窗口里开录后，被录窗口能立刻收到点击）
+        if: always()
+        run: node scripts/ci/record-win-smoke.mjs focus
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: jsoncut-recordings
+          path: samples/
           if-no-files-found: warn

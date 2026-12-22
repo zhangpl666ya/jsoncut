@@ -3,6 +3,8 @@ using System;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
+using System.Media;
+using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -49,7 +51,9 @@ static class WindowProbe
     {
         readonly string log;
         int hue;
-        public Game(string title, string logFile)
+        long flashUntil;
+        /// beep=true：每 2 秒整屏闪白 0.3 秒，同时响一声，用来量音画是否同步
+        public Game(string title, string logFile, bool beep)
         {
             log = logFile;
             Text = title;
@@ -61,6 +65,25 @@ static class WindowProbe
             t.Interval = 16;
             t.Tick += delegate { hue = (hue + 3) % 256; Invalidate(); };
             t.Start();
+            if (!beep) return;
+            SoundPlayer player = new SoundPlayer(Tone());
+            player.Load();
+            System.Windows.Forms.Timer f = new System.Windows.Forms.Timer();
+            f.Interval = 2000;
+            f.Tick += delegate { flashUntil = Environment.TickCount + 300; Refresh(); player.Play(); };
+            f.Start();
+        }
+        static MemoryStream Tone()
+        {
+            const int rate = 48000, n = rate * 3 / 10;
+            MemoryStream m = new MemoryStream();
+            BinaryWriter w = new BinaryWriter(m);
+            w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + n * 2); w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
+            w.Write(16); w.Write((short)1); w.Write((short)1); w.Write(rate); w.Write(rate * 2); w.Write((short)2); w.Write((short)16);
+            w.Write(Encoding.ASCII.GetBytes("data")); w.Write(n * 2);
+            for (int i = 0; i < n; i++) w.Write((short)(12000 * Math.Sin(2 * Math.PI * 1000 * i / rate)));
+            m.Position = 0;
+            return m;
         }
         void Log(string s) { File.AppendAllText(log, DateTime.Now.ToString("HH:mm:ss.fff") + " " + s + "\n"); }
         protected override void OnActivated(EventArgs e) { base.OnActivated(e); Log("activated"); }
@@ -72,6 +95,7 @@ static class WindowProbe
         }
         protected override void OnPaint(PaintEventArgs e)
         {
+            if (Environment.TickCount < flashUntil) { e.Graphics.Clear(Color.White); return; }
             e.Graphics.Clear(Color.FromArgb(20, 60, 160));
             using (Brush b = new SolidBrush(Color.FromArgb(255, 220, hue))) e.Graphics.FillRectangle(b, hue * 2, 200, 120, 120);
         }
@@ -84,7 +108,7 @@ static class WindowProbe
         Console.OutputEncoding = new UTF8Encoding(false);
         if (a[0] == "window")
         {
-            Application.Run(new Game(a[1], a[2]));
+            Application.Run(new Game(a[1], a[2], a.Length > 3));
         }
         else if (a[0] == "fg")
         {
@@ -109,6 +133,57 @@ static class WindowProbe
             Mouse(2);
             Thread.Sleep(40);
             Mouse(4);
+        }
+        else if (a[0] == "drag")
+        {
+            int x = int.Parse(a[1]), y = int.Parse(a[2]), x2 = int.Parse(a[3]), y2 = int.Parse(a[4]);
+            SetCursorPos(x, y);
+            Thread.Sleep(80);
+            Mouse(2);
+            for (int i = 1; i <= 20; i++) { Thread.Sleep(15); SetCursorPos(x + (x2 - x) * i / 20, y + (y2 - y) * i / 20); }
+            Thread.Sleep(60);
+            Mouse(4);
+        }
+        else if (a[0] == "move")
+        {
+            SetCursorPos(int.Parse(a[1]), int.Parse(a[2]));
+        }
+        else if (a[0] == "find")
+        {
+            // 按标题找可见的顶层窗口，输出 左 上 宽 高
+            EnumWindows(delegate(IntPtr h, IntPtr l)
+            {
+                StringBuilder t = new StringBuilder(256);
+                GetWindowTextW(h, t, 256);
+                RECT r;
+                if (t.ToString() == a[1] && IsWindowVisible(h) && GetWindowRect(h, out r))
+                    Console.WriteLine(r.Left + " " + r.Top + " " + (r.Right - r.Left) + " " + (r.Bottom - r.Top));
+                return true;
+            }, IntPtr.Zero);
+        }
+        else if (a[0] == "ballshot")
+        {
+            // 悬浮球不允许被截屏，要看长什么样只能直接取它画好的位图
+            Assembly rec = Assembly.LoadFrom(a[1]);
+            BindingFlags any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
+            Type ballType = rec.GetType("JsonCutRec+Ball"), clockType = rec.GetType("JsonCutRec+RecClock");
+            object clock = Activator.CreateInstance(clockType, true);
+            object ball = Activator.CreateInstance(ballType, any, null, new object[] { IntPtr.Zero, clock }, null);
+            using (Bitmap sheet = new Bitmap(176 * 2, 72 * 2))
+            {
+                using (Graphics g = Graphics.FromImage(sheet))
+                {
+                    g.Clear(Color.FromArgb(120, 150, 120));
+                    for (int i = 0; i < 4; i++)
+                    {
+                        rec.GetType("JsonCutRec").GetField("pauseFlag", any).SetValue(null, i >= 2);
+                        ballType.GetField("hover", any).SetValue(ball, i % 2 == 1);
+                        ballType.GetMethod("Draw", any).Invoke(ball, null);
+                        g.DrawImage((Image)ballType.GetField("surface", any).GetValue(ball), i % 2 * 176, i / 2 * 72, 176, 72);
+                    }
+                }
+                sheet.Save(a[2], System.Drawing.Imaging.ImageFormat.Png);
+            }
         }
         else if (a[0] == "minimize")
         {
