@@ -18,7 +18,20 @@ static class WindowProbe
     [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IDevices { int Skip(); [PreserveSig] int GetDefault(int flow, int role, out IDevice device); }
     [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-    interface IDevice { [PreserveSig] int Activate(ref Guid iid, int context, IntPtr args, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+    interface IDevice
+    {
+        [PreserveSig] int Activate(ref Guid iid, int context, IntPtr args, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+        int Skip();
+        [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    }
+    // 「声音设置」里停用 / 启用设备用的接口，微软没有公开文档
+    [ComImport, Guid("870AF99C-171D-4F9E-AF0D-E63DF40C2BC9")] class PolicyConfig { }
+    [ComImport, Guid("F8679F50-850A-41CF-9C72-430F290290C8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IPolicyConfig
+    {
+        int P1(); int P2(); int P3(); int P4(); int P5(); int P6(); int P7(); int P8(); int P9(); int P10(); int P11();
+        [PreserveSig] int SetEndpointVisibility([MarshalAs(UnmanagedType.LPWStr)] string id, int visible);
+    }
     [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
     interface IMeter { [PreserveSig] int GetPeak(out float peak); }
     [ComImport, Guid("1CB9AD4C-DBFA-4C32-B178-C2F568A703B2"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
@@ -369,6 +382,16 @@ static class WindowProbe
                 }
                 sheet.Save(a[2], System.Drawing.Imaging.ImageFormat.Png);
             }
+        }
+        else if (a[0] == "mic")
+        {
+            // mic off：停用默认麦克风，输出它的编号；mic on 编号：重新启用
+            IDevice dev;
+            string id = a.Length > 2 ? a[2] : null;
+            if (id == null && ((IDevices)new DeviceEnumerator()).GetDefault(1, 0, out dev) == 0) dev.GetId(out id);
+            int hr = ((IPolicyConfig)new PolicyConfig()).SetEndpointVisibility(id, a[1] == "on" ? 1 : 0);
+            if (hr != 0) throw new Exception("SetEndpointVisibility 0x" + hr.ToString("X8"));
+            Console.WriteLine(id);
         }
         else if (a[0] == "screen")
         {

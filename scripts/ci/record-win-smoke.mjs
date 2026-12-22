@@ -179,10 +179,10 @@ const realBeeps = () =>
   }));
 
 /** 录像里每次闪白到响声的间隔，要和现场量到的一致，暂停前后都是 */
-function checkSync(name, file, crop, expectAudio, pausedAt, zeros, before = Infinity) {
+function checkSync(name, file, crop, expectAudio, pausedAt, zeros, before = Infinity, skip = [-9, -9]) {
   if (!expectAudio) return check(audioInfo(file) === '', `${name}：没有播放设备时成片不带空音轨`);
   // 离开头和暂停点太近的可能被截掉一半，不算
-  const f = flashes(file, crop).filter((t) => t > 0.4 && t < before && Math.abs(t - pausedAt) > 0.5);
+  const f = flashes(file, crop).filter((t) => t > 0.4 && t < before && (t < skip[0] - 0.8 || t > skip[1] + 0.8) && Math.abs(t - pausedAt) > 0.5);
   const b = beeps(file);
   const gaps = f.map((t) => b.map((x) => x - t).sort((p, q) => Math.abs(p) - Math.abs(q))[0] ?? 9).map((v) => Math.round(v * 1000));
   const real = realBeeps();
@@ -280,9 +280,7 @@ async function controls() {
     unplug = async () => {
       if (!process.env.CI) return;
       await toggle(true);
-      const devices = (verb, cls, name) =>
-        console.log(execFileSync('powershell', ['-NoProfile', '-Command', `[Console]::OutputEncoding=[Text.Encoding]::UTF8; $d = Get-PnpDevice -Class ${cls} | ? FriendlyName -like '${name}*'; $d | ${verb}-PnpDevice -Confirm:$false 2>&1 | Out-String; Get-PnpDevice -Class AudioEndpoint | % { "        ${verb} 之后：$($_.FriendlyName) $($_.Status) $($_.Problem)" }`], { encoding: 'utf8', timeout: 60000 }).trimEnd());
-      devices('Disable', 'AudioEndpoint', 'CABLE Output');
+      const micId = run('mic', 'off');
       check(await until('自动停止收音', () => !status().mic, 6000).then(() => true, () => false), '收音时麦克风断开，自动变回关闭');
       run('move', b.x, b.y);
       await sleep(200);
@@ -290,7 +288,7 @@ async function controls() {
       await sleep(1200);
       const st = status();
       check(!st.mic && st.status === 'recording' && !st.paused, '麦克风断开后再点开关：不会假装在收音，录制照常');
-      devices('Enable', 'AudioEndpoint', 'CABLE Output');
+      run('mic', 'on', micId);
       run('move', 420, 300);
     };
   }
@@ -310,20 +308,20 @@ async function controls() {
   run('hotkey', 0x78);
   const done = await until('热键停止', () => (status().status === 'done' ? status() : null), 30000);
   check(done.durationSec > 7 && done.durationSec < 90, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
-  checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec, zeros2, lateFrom - 0.5);
+  checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec, zeros2, lateFrom - 0.5, micSpan ?? undefined);
   if (micSpan) {
-    // 虚拟声卡的麦克风收到的就是系统声音，开着的那段应该明显更响
+    // 虚拟声卡的麦克风收到的就是系统声音，到达时间差几十毫秒：开着时两份错开，一声会变长。
+    // 不能比响度，两份同音调的声音叠起来可能变响、变轻，也可能正好不变
     const pcm = decode(['-i', win, '-vn', '-ac', '1', '-ar', '48000', '-f', 's16le']);
-    const loud = beeps(win).map((t) => {
-      let sum = 0;
-      const from = Math.round((t + 0.12) * 48000), n = 4800;
-      for (let i = 0; i < n; i++) sum += pcm.readInt16LE(Math.min(pcm.length - 2, (from + i) * 2)) ** 2;
-      return [t, Math.round(Math.sqrt(sum / n))];
+    const long = beeps(win).map((t) => {
+      let last = 0;
+      for (let i = 0; i < 0.8 * 48000; i++) if (Math.abs(pcm.readInt16LE(Math.min(pcm.length - 2, (Math.round(t * 48000) + i) * 2))) > 1500) last = i;
+      return [t, Math.round(last / 48)];
     });
-    const inside = loud.filter(([t]) => t > micSpan[0] + 0.2 && t < micSpan[1] - 0.6).map((v) => v[1]);
-    const outside = loud.filter(([t]) => t < micSpan[0] - 0.8 || (t > micSpan[1] + 0.8 && t < lateFrom - 0.5)).map((v) => v[1]);
-    check(inside.length > 0 && outside.length > 0 && Math.max(...outside) - Math.min(...outside) < 600 && inside.every((v) => Math.abs(v - outside[0]) > 600),
-      `麦克风只录进了打开的那段：开着时响度 ${inside.join('、')}，关着时 ${outside.join('、')}`);
+    const inside = long.filter(([t]) => t > micSpan[0] + 0.2 && t < micSpan[1] - 0.8).map((v) => v[1]);
+    const outside = long.filter(([t]) => t < micSpan[0] - 0.8 || (t > micSpan[1] + 0.8 && t < lateFrom - 0.8 && Math.abs(t - held.elapsedSec) > 0.8)).map((v) => v[1]);
+    check(inside.length > 0 && outside.length > 0 && Math.min(...inside) > Math.max(...outside) + 15,
+      `麦克风只录进了打开的那段：开着时一声长 ${inside.join('、')} 毫秒，关着时 ${outside.join('、')} 毫秒`);
   }
 
   console.log(`现场：\n${(fs.readFileSync(log, 'utf8').match(/.* beep .*/g) ?? []).join('\n').replace(/^/gm, '        ')}`);

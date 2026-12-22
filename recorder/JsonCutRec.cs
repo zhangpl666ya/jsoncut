@@ -1063,6 +1063,8 @@ static class JsonCutRec
         /// 多久没收到数据了。麦克风开着就会一直有数据，安静也有；系统声音在没有播放时没有数据
         public double QuietSec { get { return sinceData.Elapsed.TotalSeconds; } }
         public bool Active { get { return capture != null; } }
+        /// 打开之后收到过数据
+        public bool HasData;
 
         public AudioSource(bool loopback) { this.loopback = loopback; }
 
@@ -1100,6 +1102,7 @@ static class JsonCutRec
             }
             if (hr >= 0) { capture = (IAudioCaptureClient)o; hr = client.Start(); }
             sinceData.Restart();
+            HasData = false;
             if (hr >= 0) { Error = ""; return; }
             Close();
             Error = hr == unchecked((int)0x80070005) && !loopback
@@ -1112,7 +1115,7 @@ static class JsonCutRec
         {
             string id;
             DefaultDevice(devices, loopback, out id);
-            // 设备被停用时，已经打开的那路不一定报错，可能只是再也没有数据
+            // 默认设备没了就关掉，等它回来再开
             if (id == null) { if (Active) Close(); }
             else if (id != deviceId || !Active) Open(devices);
         }
@@ -1125,6 +1128,7 @@ static class JsonCutRec
                 if (capture.GetNextPacketSize(out size) < 0) { Close(); return; }
                 if (size == 0) return;
                 sinceData.Restart();
+                HasData = true;
                 IntPtr data;
                 uint frames, flags;
                 long pos, hns;
@@ -1196,7 +1200,7 @@ static class JsonCutRec
         public bool MicOn { get { return micOn; } }
         /// 录到过的声音：system、mic、system+mic，都没有时为空
         public string Recorded { get { return systemUsed ? micUsed ? "system+mic" : "system" : micUsed ? "mic" : ""; } }
-        public void ToggleMic() { micWanted = !micOn; }
+        public void ToggleMic() { micWanted = !micWanted; }
 
         /// 按开关打开或关闭麦克风；关掉就释放设备，系统的「正在使用麦克风」也会消失
         void SyncMic(IMMDeviceEnumerator devices)
@@ -1227,7 +1231,7 @@ static class JsonCutRec
                 voice.Pump(clock, this);
                 voice.Close();
             }
-            micOn = voice.Active;
+            micOn = voice.Active && voice.HasData;     // 真收到声音才算
         }
 
         /// 返回能不能录；一路声音都打不开又不需要待命时为 false，原因在 Note 里
@@ -1256,7 +1260,7 @@ static class JsonCutRec
                     if (!playing.Active) Note = playing.Error;
                 }
                 SyncMic(devices);
-                if (!playing.Active && !micOn && !live) { failed = true; return; }
+                if (!playing.Active && !voice.Active && !live) { failed = true; return; }
                 enc = new Ffmpeg(ffmpeg, true, "-y", "-hide_banner", "-loglevel", "error",
                     "-f", "s16le", "-ar", RATE.ToString(), "-ac", "2", "-i", "-", "-c:a", "aac", "-b:a", "192k", "-f", "adts", path);
                 ready.Set();
