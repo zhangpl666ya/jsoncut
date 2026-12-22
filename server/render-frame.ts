@@ -120,6 +120,13 @@ function timecode(t: number): string {
 }
 
 /** 一张图看完整条时间线：每格左上角标注时间码 */
+/** 自动列数：在好认的宽度范围里挑空格子最少的 */
+function autoColumns(count: number, portrait: boolean): number {
+  const choices = portrait ? (count <= 6 ? [count] : [6, 5, 4]) : count <= 3 ? [count] : count === 4 ? [2] : [4, 3];
+  const empty = (c: number) => (c - (count % c)) % c;
+  return choices.reduce((best, c) => (empty(c) < empty(best) ? c : best));
+}
+
 export async function renderContactSheet(
   project: ProjectData,
   projectDir: string,
@@ -132,27 +139,36 @@ export async function renderContactSheet(
   const portrait = height > width;
   const cellW = evenSize(opts?.cellWidth ?? (portrait ? 270 : 480));
   const cellH = evenSize((cellW * height) / width);
-  const auto = portrait ? 6 : times.length <= 4 ? 2 : times.length <= 9 ? 3 : 4;
-  const columns = Math.max(1, Math.min(times.length, Math.round(opts?.columns ?? auto)));
+  const cells: Buffer[] = [];
+  let next = 0;
+  await Promise.all(
+    Array.from({ length: Math.min(4, times.length) }, async () => {
+      while (next < times.length) {
+        const i = next++;
+        cells[i] = await renderProjectFrame(project, projectDir, times[i], { width: cellW, signal: opts?.signal });
+      }
+    })
+  );
+  return { png: await composeGrid(cells, times, { cellW, cellH, columns: opts?.columns, signal: opts?.signal }), times };
+}
+
+/** 把若干画面拼成一张带时间码的图 */
+export async function composeGrid(
+  cells: Buffer[],
+  times: number[],
+  opts: { cellW: number; cellH: number; columns?: number; signal?: AbortSignal }
+): Promise<Buffer> {
+  const { cellW, cellH } = opts;
+  const columns = Math.max(1, Math.min(times.length, Math.round(opts.columns ?? autoColumns(times.length, cellH > cellW))));
   const rows = Math.ceil(times.length / columns);
   const gap = 8;
   const fontSize = Math.max(12, Math.round(cellW / 26));
 
   const workDir = makeWorkDir();
   try {
-    let next = 0;
-    await Promise.all(
-      Array.from({ length: Math.min(4, times.length) }, async () => {
-        while (next < times.length) {
-          const i = next++;
-          const png = await renderProjectFrame(project, projectDir, times[i], { width: cellW, signal: opts?.signal });
-          fs.writeFileSync(path.join(workDir, `cell${i}.png`), png);
-        }
-      })
-    );
-
+    cells.forEach((png, i) => fs.writeFileSync(path.join(workDir, `cell${i}.png`), png));
     const texts = times.map(timecode);
-    const labels = await renderLabels(texts, fontSize, opts?.signal);
+    const labels = await renderLabels(texts, fontSize, opts.signal);
 
     const compose = (mode: 'png' | 'drawtext' | 'none') => {
       const inputs: string[] = [];
@@ -167,15 +183,16 @@ export async function renderContactSheet(
         filters.push(make(current, out));
         current = out;
       };
-      const add = (file: string, x: number, y: number) => {
+      const add = (file: string, x: number, y: number, size?: string) => {
         inputs.push('-i', file);
         const index = count++;
-        chain((from, to) => `[${from}][${index}:v]overlay=${x}:${y}[${to}]`);
+        if (size) filters.push(`[${index}:v]scale=${size}[s${index}]`);
+        chain((from, to) => `[${from}][${size ? `s${index}` : `${index}:v`}]overlay=${x}:${y}[${to}]`);
       };
       times.forEach((_, i) => {
         const x = gap + (i % columns) * (cellW + gap);
         const y = gap + Math.floor(i / columns) * (cellH + gap);
-        add(path.join(workDir, `cell${i}.png`), x, y);
+        add(path.join(workDir, `cell${i}.png`), x, y, `${cellW}:${cellH}`);
         if (mode === 'png') add(labels![i], x + 8, y + 8);
         if (mode === 'drawtext') {
           chain(
@@ -187,21 +204,16 @@ export async function renderContactSheet(
       return runFfmpeg(
         ['-v', 'error', ...inputs, ...filterArgs(filters, workDir), '-map', `[${current}]`, '-frames:v', '1', '-f', 'image2pipe', '-vcodec', 'png', '-'],
         undefined,
-        opts?.signal
+        opts.signal
       );
     };
 
-    let png: Buffer;
-    if (labels) {
-      png = await compose('png');
-    } else {
-      // 系统没有任何字体时 drawtext 会失败，宁可不标时间码也要出图
-      png = await compose('drawtext').catch((err) => {
-        if (opts?.signal?.aborted) throw err;
-        return compose('none');
-      });
-    }
-    return { png, times };
+    if (labels) return await compose('png');
+    // 系统没有任何字体时 drawtext 会失败，宁可不标时间码也要出图
+    return await compose('drawtext').catch((err) => {
+      if (opts.signal?.aborted) throw err;
+      return compose('none');
+    });
   } finally {
     fs.rmSync(workDir, { recursive: true, force: true });
   }

@@ -787,18 +787,31 @@ export async function renderScene(
 export async function renderSceneFrame(
   opts: Omit<RenderSceneOptions, 'outputPath' | 'onProgress'> & { time: number }
 ): Promise<Buffer> {
+  return (await renderSceneFrames({ ...opts, times: [opts.time] }))[0];
+}
+
+/** 一次截多帧，只开一次页面 */
+export async function renderSceneFrames(
+  opts: Omit<RenderSceneOptions, 'outputPath' | 'onProgress'> & { times: number[] }
+): Promise<Buffer[]> {
   const html = resolveSceneHtml(opts.spec, opts.projectDir);
   const s = settingsOf(opts.spec, opts.meta);
-  const frame = Math.max(0, Math.min(s.frames - 1, Math.round((Number(opts.time) || 0) * s.fps)));
+  const wanted = opts.times.map((t) => Math.max(0, Math.min(s.frames - 1, Math.round((Number(t) || 0) * s.fps))));
+  const shots = new Map<number, Buffer>();
   const host = await openHost(html, opts.projectDir);
   let scene: ScenePage | null = null;
   try {
     s.props = prepareProps(opts.spec, html, opts.projectDir, host).props;
     scene = await openScene(html, host, s, opts.signal);
-    if (!scene.hasSeek) for (let i = 0; i < frame; i++) await scene.step(i, false);
-    await scene.step(frame, true);
-    if (frame === 0 || (await scene.report()).fatal.length) await assertFirstFrame(scene, html);
-    return await capture(scene.page, { format: 'png' }, opts.signal);
+    let next = 0;
+    for (const frame of [...new Set(wanted)].sort((a, b) => a - b)) {
+      if (!scene.hasSeek) for (; next < frame; next++) await scene.step(next, false);
+      await scene.step(frame, true);
+      next = frame + 1;
+      if (frame === 0 || (await scene.report()).fatal.length) await assertFirstFrame(scene, html);
+      shots.set(frame, await capture(scene.page, { format: 'png' }, opts.signal));
+    }
+    return wanted.map((f) => shots.get(f)!);
   } finally {
     await scene?.page.close();
     host.close();

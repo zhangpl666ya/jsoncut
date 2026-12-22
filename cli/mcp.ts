@@ -145,15 +145,15 @@ const TOOLS: Tool[] = [
   {
     name: 'jsoncut_scene',
     description:
-      '代码镜头（HTML 渲成视频）。action: list 模板 | add（src=HTML 绝对路径或 template:名字，duration?, props?, at?）| new（src=要生成的 .html 范本）| render（assetId?, force?）| frame（src 或 assetId, time）。',
+      '代码镜头（HTML 渲成视频）。action: list 模板 | add（src=HTML 绝对路径或 template:名字，duration?, props?, at?）| new（src=要生成的 .html 范本）| render（assetId?, force?）| frame（src 或 assetId, times 秒数组，多个拼成一张图）。',
     inputSchema: schema(
-      { project: PROJECT, action: { type: 'string', enum: ['list', 'add', 'new', 'render', 'frame'] }, src: S, assetId: S, duration: N, props: { type: 'object' }, at: N, name: S, time: N, force: B },
+      { project: PROJECT, action: { type: 'string', enum: ['list', 'add', 'new', 'render', 'frame'] }, src: S, assetId: S, duration: N, props: { type: 'object' }, at: N, name: S, times: { type: 'array', items: N }, force: B },
       ['action']
     ),
     call: (a, ctx) => {
       const flags = { for: a.duration, props: a.props, at: a.at, name: a.name, force: a.force };
       if (a.action === 'render') return run('scene', ['render', a.assetId], { force: a.force }, ctx);
-      if (a.action === 'frame') return run('scene', ['frame', a.assetId ?? a.src, a.time ?? 0], { for: a.duration, props: a.props }, ctx);
+      if (a.action === 'frame') return run('scene', ['frame', a.assetId ?? a.src, (a.times ?? [0]).join(',')], { for: a.duration, props: a.props }, ctx);
       return run('scene', [a.action, a.src], flags, ctx);
     },
   },

@@ -170,6 +170,8 @@ describe('jsoncut 命令行', () => {
     ok(['new', dir, '--size', '320x180'], other);
     ok(['scene', 'new', 'intro'], dir);
     assert.ok(fs.statSync(json(['scene', 'frame', 'intro.html', '0.2'], dir).images[0]).size > 100);
+    const sheet = json(['scene', 'frame', 'intro.html', '0,0.4'], dir);
+    assert.deepEqual([sheet.times, sheet.images.length], [[0, 0.4], 1]);
     const added = json(['scene', 'add', 'intro.html', '--for', '0.4', '--props', '{"title":"嗨"}'], dir);
     assert.equal(added.ok, true, added.error);
     const data = read(path.join(dir, 'project.json'));

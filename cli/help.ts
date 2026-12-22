@@ -68,7 +68,7 @@ jsoncut notes add "<文字>" --at 秒`,
 jsoncut scene add <html|template:名字> [--for 秒] [--at 秒|end] [--props '<json>' | --props-file f] [--name 名]
 jsoncut scene new <名字>.html                   生成可运行的镜头范本
 jsoncut scene render [assetId] [--force]        重渲并等到产物就绪
-jsoncut scene frame <html|assetId> <秒> [-o]    只截一帧自查，比整段渲染快
+jsoncut scene frame <html|assetId> <秒[,秒...]> [-o]    只截几帧自查，比整段渲染快；多个时间点拼成一张图
 例：jsoncut scene add intro.html --for 5 --props '{"title":"发布会"}'`,
   subs: `jsoncut subs import <srt|vtt> [--preset 样式] [--offset 秒] [--track 名]
 jsoncut subs export [-o 文件.srt]`,

@@ -10,7 +10,7 @@ import WebSocket from 'ws';
 import { closeBrowser, findBrowser } from '../server/browser.ts';
 import { getFfmpegPath, probeDurationSeconds } from '../server/ffmpeg.ts';
 import { openSceneHost } from '../server/scene-host.ts';
-import { readSceneErrors, renderScene, renderSceneFrame } from '../server/scenes.ts';
+import { readSceneErrors, renderScene, renderSceneFrame, renderSceneFrames } from '../server/scenes.ts';
 import type { ProjectData, SceneRenderState } from '../src/types.ts';
 
 const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -110,7 +110,11 @@ test('虚拟时钟：各类动画位置正确，单页与多页并行逐帧一�
   assertColor(frame, 20, 320, [0, 0, 255], '视频 1.0s');
 
   const png = path.join(dir, 'frame.png');
-  fs.writeFileSync(png, await renderSceneFrame({ spec, projectDir: dir, meta, time: 1 }));
+  const one = await renderSceneFrame({ spec, projectDir: dir, meta, time: 1 });
+  fs.writeFileSync(png, one);
+  const [at1, at05] = await renderSceneFrames({ spec, projectDir: dir, meta, times: [1, 0.5] });
+  assert.ok(at1.equals(one), '一次截多帧与单独截一致，顺序不影响');
+  assert.ok(!at05.equals(at1));
   assertBlock(rawFrame(png, 0), 100, 0, [255, 0, 0], '单帧截取');
 });
 

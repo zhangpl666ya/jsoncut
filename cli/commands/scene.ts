@@ -1,12 +1,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { ensureTrack, projectDuration } from '../../server/project-ops.ts';
+import { composeGrid } from '../../server/render-frame.ts';
 import {
   assertSceneOutput,
   listSceneTemplates,
   readSceneErrors,
   renderScene,
-  renderSceneFrame,
+  renderSceneFrames,
   resolveSceneHtml,
 } from '../../server/scenes.ts';
 import type { ProjectData, SceneRenderState, SceneSpec } from '../../src/types.ts';
@@ -262,15 +263,20 @@ async function sceneRender(input: Input, assetId: string | undefined): Promise<O
   const rendered = await ensureScenes(loaded, input, { assetId, force: bool(input, 'force') });
   const ids = assetId ? [assetId] : all;
   const warnings = pageWarnings(loaded, ids);
+  const fresh = ids.filter((id) => !rendered.includes(id));
+  const lines = [
+    rendered.length ? `重渲了 ${rendered.length} 个：${rendered.join(', ')}` : '',
+    fresh.length ? `${fresh.length} 个没有改动，不用重渲：${fresh.join(', ')}` : '',
+  ].filter(Boolean);
   return {
     data: { project: loaded.path, rendered, scenes: ids, warnings },
-    text: [ids.length ? `${ids.length} 个代码镜头已是最新：${ids.join(', ')}` : '工程里没有代码镜头', ...warnings].join('\n'),
+    text: [...(ids.length ? lines : ['工程里没有代码镜头']), ...warnings].join('\n'),
   };
 }
 
 async function sceneFrame(input: Input, target: string | undefined, time: string | undefined): Promise<Output> {
-  if (!target || time === undefined) throw new CliError('用法：jsoncut scene frame <html|assetId> <秒>');
-  const t = parseSeconds(time, '时间');
+  const times = (time ?? '').split(',').filter((v) => v.trim()).map((v) => parseSeconds(v.trim(), '时间'));
+  if (!target || !times.length) throw new CliError('用法：jsoncut scene frame <html|assetId> <秒[,秒...]>');
   let loaded: Loaded | null = null;
   try {
     loaded = await loadCurrent(input);
@@ -282,19 +288,22 @@ async function sceneFrame(input: Input, target: string | undefined, time: string
   const projectDir = loaded?.dir ?? input.cwd;
   const src = asset?.scene ? asset.scene.src : sceneSrc(input, target, projectDir);
   const spec: SceneSpec = {
-    ...(asset?.scene ?? { src, duration: num(input, 'for', { min: 0.1, time: true }) ?? templateOf(src)?.duration ?? Math.max(4, t + 1) }),
+    ...(asset?.scene ?? { src, duration: num(input, 'for', { min: 0.1, time: true }) ?? templateOf(src)?.duration ?? Math.max(4, Math.max(...times) + 1) }),
   };
   const props = readProps(input) ?? spec.props ?? templateOf(src)?.props;
   if (props) spec.props = props;
   const meta = loaded?.project.meta ?? { title: 'preview', width: 1920, height: 1080, fps: 30, background: '#000000' };
-  const png = await renderSceneFrame({ spec, projectDir, meta, time: t });
+  const shots = await renderSceneFrames({ spec, projectDir, meta, times });
+  const cellW = meta.height > meta.width ? 360 : 640;
+  const cellH = Math.round((cellW * meta.height) / meta.width / 2) * 2;
+  const png = shots.length > 1 ? await composeGrid(shots, times, { cellW, cellH }) : shots[0];
 
   const output = str(input, 'output');
   const label = path.basename(asset ? target : src.replace(/^template:/, ''), '.html');
-  const file = output ? resolvePath(input, output) : path.join(projectDir, '.jsoncut', 'preview', `scene_${label}_${t.toFixed(2)}s.png`);
+  const file = output ? resolvePath(input, output) : path.join(projectDir, '.jsoncut', 'preview', `scene_${label}_${times.length > 1 ? 'sheet' : `${times[0].toFixed(2)}s`}.png`);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, png);
-  return { data: { images: [file], time: t }, text: `${fmtSec(t)} → ${file}\n用读图工具查看`, images: [file] };
+  return { data: { images: [file], times }, text: `${times.map(fmtSec).join(' ')} → ${file}\n用读图工具查看`, images: [file] };
 }
 
 export const scene: Command = async (input) => {
