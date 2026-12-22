@@ -25,7 +25,7 @@ import { getFfmpegPath } from '../server/ffmpeg.ts';
 import type { Clip, ProjectData } from '../src/types.ts';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jsoncut-ops-'));
-test.after(() => fs.rmSync(tmp, { recursive: true, force: true }));
+test.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 
 const ff = (...args: string[]) => execFileSync(getFfmpegPath(), ['-v', 'error', '-y', ...args]);
 const voice = path.join(tmp, 'voice.wav');

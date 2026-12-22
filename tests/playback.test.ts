@@ -305,6 +305,6 @@ test('Stage 3 release-readiness: resolveJsonSoundExe & getFfmpegPath resolve via
     assert.doesNotMatch(buildPs1, /39173/);
     assert.doesNotMatch(indexHtml, /fonts\.googleapis\.com|fonts\.gstatic\.com/i);
   } finally {
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

@@ -78,7 +78,7 @@ before(() => {
 
 after(async () => {
   await closeBrowser();
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 test('单帧与成片同一时刻像素一致（裁切、倍速、长偏移、运镜、GIF）', async () => {
@@ -188,7 +188,7 @@ test('超长滤镜图写入文件，几百条字幕可导出', async () => {
   const long = Array.from({ length: 400 }, (_, i) => `color=c=black:d=1[x${i}]`);
   assert.equal(filterArgs(long, work)[0], '-filter_complex_script');
   assert.equal(filterArgs(long.slice(0, 2), work)[0], '-filter_complex');
-  fs.rmSync(work, { recursive: true, force: true });
+  fs.rmSync(work, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 
   const subs = Array.from({ length: 300 }, (_, i) =>
     clip(`s${i}`, i * 0.02, 0.02, { text: `第 ${i} 条`, animation: { in: 'rise', duration: 0.01 } })

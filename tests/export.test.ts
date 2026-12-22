@@ -286,7 +286,7 @@ test('M2 async MP4 export returns 202 immediately, rejects concurrent 409, strea
       ws?.close();
     } catch {}
     if (proc) killProcessTree(proc);
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });
 
@@ -379,6 +379,6 @@ test('M2 POST /api/export/cancel terminates FFmpeg cleanly, cleans partial outpu
       ws?.close();
     } catch {}
     if (proc) killProcessTree(proc);
-    fs.rmSync(tmpDir, { recursive: true, force: true });
+    fs.rmSync(tmpDir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
   }
 });

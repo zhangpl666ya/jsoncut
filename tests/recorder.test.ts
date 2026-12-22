@@ -72,7 +72,7 @@ after(() => {
   server.closeAllConnections();
   server.close();
   setMediaAdder(null);
-  fs.rmSync(tmp, { recursive: true, force: true });
+  fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 const post = async (route: string, body?: unknown) => {

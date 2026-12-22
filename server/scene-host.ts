@@ -59,6 +59,7 @@ export interface SceneHost {
 }
 
 interface Session {
+  /** 允许读取的目录，前一半是原样路径，后一半是真实路径 */
   roots: string[];
   files: Set<string>;
   denied: Set<string>;
@@ -71,18 +72,27 @@ function realPath(file: string): string {
   try {
     return fs.realpathSync.native(file);
   } catch {
-    return path.resolve(file);
+    // 文件不存在：目录部分仍要还原（Windows 短文件名、macOS 的 /var），否则工程里缺的文件会被当成在工程外
+    const dir = path.dirname(file);
+    return dir === file ? file : path.join(realPath(dir), path.basename(file));
   }
 }
 
 function allowed(session: Session, file: string): boolean {
+  const inside = (p: string) => session.roots.some((r) => p.startsWith(r));
+  // 网络共享路径一碰就会让 Windows 带着登录凭据去连对方，不在允许目录里的直接拒绝
+  if (file.startsWith('\\\\') && !inside(file)) return false;
   // 按真实路径判断，工程里的符号链接带不出去
   const real = realPath(file);
-  return session.roots.some((r) => real.startsWith(r)) || MEDIA_FILE.test(real);
+  return inside(real) || MEDIA_FILE.test(real);
 }
 
 const toUrlPath = (file: string) =>
-  file.replace(/^\//, '').split(path.sep).map(encodeURIComponent).join('/');
+  file
+    .replace(/^\//, '')
+    .split(path.sep)
+    .map((s) => encodeURIComponent(s).replace(/[()']/g, (c) => `%${c.charCodeAt(0).toString(16)}`))
+    .join('/');
 
 function fromUrlPath(urlPath: string): string | null {
   try {
@@ -171,7 +181,7 @@ export async function openSceneHost(roots: string[]): Promise<SceneHost> {
   const token = crypto.randomBytes(16).toString('hex');
   const base = `http://127.0.0.1:${port}/${token}/`;
   const session: Session = {
-    roots: roots.map((r) => realPath(r).replace(/[\\/]+$/, '') + path.sep),
+    roots: [...roots.map((r) => path.resolve(r)), ...roots.map(realPath)].map((r) => r.replace(/[\\/]+$/, '') + path.sep),
     files: new Set(),
     denied: new Set(),
   };

@@ -5,7 +5,7 @@ import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
 import test, { after } from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import WebSocket from 'ws';
 import { closeBrowser, findBrowser } from '../server/browser.ts';
 import { getFfmpegPath, probeDurationSeconds } from '../server/ffmpeg.ts';
@@ -20,7 +20,7 @@ const meta = { title: 't', width: 320, height: 360, fps: 30, background: '#000' 
 
 after(async () => {
   await closeBrowser();
-  fs.rmSync(dir, { recursive: true, force: true });
+  fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 function ffmpeg(args: string[]): Buffer {
@@ -149,7 +149,11 @@ test('镜头页面读不到工程之外的文件：fetch、iframe、弹窗、Wor
   const secret = path.join(dir, 'guard', 'secret.txt');
   fs.writeFileSync(secret, 'SECRET');
   fs.writeFileSync(path.join(work, 'data.json'), '"MINE"');
-  fs.symlinkSync(secret, path.join(work, 'link.txt'));
+  try {
+    fs.symlinkSync(secret, path.join(work, 'link.txt'));
+  } catch {
+    // Windows 普通用户没有建符号链接的权限
+  }
   const worker = `const read = (u) => { const x = new XMLHttpRequest(); x.open('GET', u, false); x.send(); return x.responseText; };
     onmessage = (e) => { try { postMessage(read(e.data)); } catch (err) { postMessage('失败'); } };`;
   fs.writeFileSync(path.join(work, 'w.js'), worker);
@@ -161,7 +165,7 @@ const wait = (ms) => new Promise((r) => setTimeout(r, ms));
 const text = (u) => fetch(u).then((r) => r.text()).catch(() => '失败');
 const ask = (w, u) => Promise.race([new Promise((r) => { w.onmessage = (e) => r(e.data); w.onerror = () => r('失败'); w.postMessage(u); }), wait(3000)]);
 window.JSONCUT_READY = (async () => {
-  const file = ${JSON.stringify(`file://${secret}`)};
+  const file = ${JSON.stringify(pathToFileURL(secret).href)};
   for (const u of ['../secret.txt', '..%2Fsecret.txt', 'link.txt', file]) {
     const abs = new URL(u, location.href).href;
     seen.push(await text(u), await ask(new Worker('./w.js'), abs));
@@ -186,7 +190,7 @@ window.JSONCUT_READY = (async () => {
 });
 
 test('镜头文件服务：中文与特殊字符路径、分段请求、令牌', async () => {
-  const work = path.join(dir, '宿主 #1 100%');
+  const work = path.join(dir, "宿主 #1 (100%) it's");
   fs.mkdirSync(work, { recursive: true });
   const file = path.join(work, '数据?.txt'.replace('?', process.platform === 'win32' ? '' : '?'));
   fs.writeFileSync(file, '0123456789');
@@ -201,6 +205,10 @@ test('镜头文件服务：中文与特殊字符路径、分段请求、令牌',
   assert.equal((await fetch(url, { headers: { Range: 'bytes=99-' } })).status, 416);
   assert.equal((await fetch(url.replace(/\/[0-9a-f]{32}\//, `/${'0'.repeat(32)}/`))).status, 404);
   assert.equal((await fetch(host.url(path.join(dir, 'x.txt')))).status, 403);
+  const link = path.join(dir, 'host-link');
+  fs.symlinkSync(work, link, 'junction');
+  const viaLink = await openSceneHost([link]);
+  assert.equal((await fetch(viaLink.url(path.join(link, 'missing.txt')))).status, 404, '工程目录本身是链接时，缺文件不算在工程外');
   host.close();
   assert.equal((await fetch(url)).status, 404);
 });
@@ -222,7 +230,9 @@ test('服务：添加镜头自动渲染，改 HTML 后自动重渲，改时长�
   t.after(async () => {
     // SIGTERM 让服务正常退出，顺带结束它拉起的浏览器
     const exited = new Promise((r) => server.once('exit', r));
-    server.kill('SIGTERM');
+    // Windows 没有信号，要连浏览器一起结束
+    if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(server.pid)]);
+    else server.kill('SIGTERM');
     await exited;
   });
   const url = await new Promise<string>((resolve, reject) => {

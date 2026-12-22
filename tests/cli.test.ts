@@ -51,7 +51,8 @@ function ffmpeg(args: string[]) {
 function stopServer() {
   try {
     const info = JSON.parse(fs.readFileSync(path.join(env.JSONCUT_DATA_DIR!, 'server.json'), 'utf-8'));
-    process.kill(info.pid);
+    if (process.platform === 'win32') spawnSync('taskkill', ['/T', '/F', '/PID', String(info.pid)]);
+    else process.kill(info.pid);
   } catch {
     // 没起过服务
   }
@@ -69,7 +70,7 @@ before(() => {
 
 after(() => {
   stopServer();
-  fs.rmSync(root, { recursive: true, force: true });
+  fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 });
 });
 
 describe('jsoncut 命令行', () => {
