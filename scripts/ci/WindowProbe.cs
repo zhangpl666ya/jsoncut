@@ -25,7 +25,7 @@ static class WindowProbe
     interface IClient
     {
         [PreserveSig] int Initialize(int mode, uint flags, long buffer, long period, IntPtr format, IntPtr session);
-        int S1(); int S2(); int S3(); int S4(); int S5(); int S6();
+        int S1(); int S2(); int S3(); int S4(); [PreserveSig] int GetMixFormat(out IntPtr format); int S6();
         [PreserveSig] int Start(); int S7(); int S8(); int S9();
         [PreserveSig] int GetService(ref Guid iid, [MarshalAs(UnmanagedType.IUnknown)] out object o);
     }
@@ -112,51 +112,79 @@ static class WindowProbe
             Guid iid = typeof(IMeter).GUID;
             if (((IDevices)new DeviceEnumerator()).GetDefault(0, 0, out dev) != 0 || dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return;
             IMeter meter = (IMeter)o;
-            // 同时自己接一路回环，看系统给的时间戳和电平差多少
-            iid = typeof(IClient).GUID;
-            dev.Activate(ref iid, 23, IntPtr.Zero, out o);
-            IClient client = (IClient)o;
-            IntPtr fmt = Marshal.AllocHGlobal(18);
-            Marshal.Copy(new byte[] { 1, 0, 2, 0, 0x80, 0xBB, 0, 0, 0, 0xEE, 2, 0, 4, 0, 16, 0, 0, 0 }, 0, fmt, 18);
-            client.Initialize(0, 0x88020000u, 10000000, 0, fmt, IntPtr.Zero);
-            iid = typeof(ICapture).GUID;
-            client.GetService(ref iid, out o);
-            ICapture capture = (ICapture)o;
-            client.Start();
-            short[] buf = new short[96000];
-            double metered = -1, stamped = -1, read = -1;
+            // 同时自己接两路回环（系统转成 48k 整数 / 设备原始格式），看时间戳和电平差多少
+            Tap converted = new Tap(dev, false), native = new Tap(dev, true);
+            double metered = -1;
             long flashAt = 0;
-            string info = "";
+            bool logged = true;
             while (true)
             {
                 float peak;
                 long from = Interlocked.Read(ref armed);
-                if (from != flashAt) { flashAt = from; metered = stamped = -1; }
+                if (from != flashAt) { flashAt = from; metered = converted.Stamped = native.Stamped = -1; logged = false; }
                 if (metered < 0 && meter.GetPeak(out peak) == 0 && peak > 0.05f) metered = Ms(Stopwatch.GetTimestamp() - flashAt);
+                converted.Poll(flashAt);
+                native.Poll(flashAt);
+                if (!logged && metered >= 0 && converted.Stamped >= 0 && native.Stamped >= 0)
+                {
+                    Log("beep " + (int)metered + " 时间戳 " + (int)converted.Stamped + " 读到 " + (int)converted.Read
+                        + " | 原始格式 时间戳 " + (int)native.Stamped + " 读到 " + (int)native.Read + " " + native.Info);
+                    logged = true;
+                }
+                Thread.Sleep(1);
+            }
+        }
+        sealed class Tap
+        {
+            readonly ICapture capture;
+            readonly bool native;
+            readonly int channels = 2, rate = 48000;
+            public double Stamped = -1, Read = -1;
+            public string Info = "";
+            public Tap(IDevice dev, bool native)
+            {
+                this.native = native;
+                object o;
+                Guid iid = typeof(IClient).GUID;
+                dev.Activate(ref iid, 23, IntPtr.Zero, out o);
+                IClient client = (IClient)o;
+                IntPtr fmt;
+                if (native)
+                {
+                    client.GetMixFormat(out fmt);
+                    channels = Marshal.ReadInt16(fmt, 2);
+                    rate = Marshal.ReadInt32(fmt, 4);
+                    Info = rate + "Hz×" + channels + "×" + Marshal.ReadInt16(fmt, 14) + "bit";
+                }
+                else
+                {
+                    fmt = Marshal.AllocHGlobal(18);
+                    Marshal.Copy(new byte[] { 1, 0, 2, 0, 0x80, 0xBB, 0, 0, 0, 0xEE, 2, 0, 4, 0, 16, 0, 0, 0 }, 0, fmt, 18);
+                }
+                int hr = client.Initialize(0, native ? 0x00020000u : 0x88020000u, 10000000, 0, fmt, IntPtr.Zero);
+                if (hr != 0) throw new Exception("Initialize 0x" + hr.ToString("X8"));
+                iid = typeof(ICapture).GUID;
+                client.GetService(ref iid, out o);
+                capture = (ICapture)o;
+                client.Start();
+            }
+            public void Poll(long flashAt)
+            {
                 uint n;
                 while (capture.GetNext(out n) == 0 && n > 0)
                 {
                     IntPtr data; uint frames, flags; long pos, hns;
-                    if (capture.GetBuffer(out data, out frames, out flags, out pos, out hns) != 0) break;
-                    Marshal.Copy(data, buf, 0, (int)frames * 2);
-                    capture.ReleaseBuffer(frames);
-                    if (stamped >= 0 || (flags & 2) != 0) continue;
-                    for (int i = 0; i < frames; i++)
+                    if (capture.GetBuffer(out data, out frames, out flags, out pos, out hns) != 0) return;
+                    for (int i = 0; Stamped < 0 && (flags & 2) == 0 && i < frames; i++)
                     {
-                        if (Math.Abs((int)buf[i * 2]) < 1500) continue;
-                        double flashHns = flashAt * 1e7 / Stopwatch.Frequency;
-                        stamped = (hns - flashHns) / 1e4 + i / 48.0;
-                        read = Ms(Stopwatch.GetTimestamp() - flashAt);
-                        info = " flags=" + flags + " frames=" + frames;
-                        break;
+                        double v = native ? BitConverter.ToSingle(BitConverter.GetBytes(Marshal.ReadInt32(data, i * channels * 4)), 0)
+                            : Marshal.ReadInt16(data, i * 4) / 32768.0;
+                        if (Math.Abs(v) < 0.045) continue;
+                        Stamped = (hns - flashAt * 1e7 / Stopwatch.Frequency) / 1e4 + i * 1000.0 / rate;
+                        Read = Ms(Stopwatch.GetTimestamp() - flashAt);
                     }
+                    capture.ReleaseBuffer(frames);
                 }
-                if (flashAt != 0 && metered >= 0 && stamped >= 0 && read >= 0)
-                {
-                    Log("beep " + (int)metered + " 回环时间戳 " + (int)stamped + " 读到时 " + (int)read + info);
-                    read = -1;
-                }
-                Thread.Sleep(1);
             }
         }
         static double Ms(long ticks) { return ticks * 1000.0 / Stopwatch.Frequency; }

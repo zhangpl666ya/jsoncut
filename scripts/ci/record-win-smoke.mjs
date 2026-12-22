@@ -170,11 +170,11 @@ const zeroTime = () => {
   const st = status();
   return Date.now() - st.elapsedSec * 1000;
 };
-/** 测试窗口量到的：每次闪白的本机时刻，和之后多少毫秒真正出声 */
+/** 测试窗口量到的：每次闪白的本机时刻，和之后多少毫秒系统给出了声音（按声卡时间戳） */
 const realBeeps = () =>
-  [...fs.readFileSync(log, 'utf8').matchAll(/^(\d+):(\d+):(\d+)\.(\d+) beep (\d+)/gm)].map(([, h, m, s, ms, delay]) => ({
-    at: new Date().setHours(+h, +m, +s, +ms) - delay,
-    delay: Number(delay),
+  [...fs.readFileSync(log, 'utf8').matchAll(/^(\d+):(\d+):(\d+)\.(\d+) beep (\d+) 时间戳 (\d+) 读到 (\d+)/gm)].map(([, h, m, s, ms, , stamp, read]) => ({
+    at: new Date().setHours(+h, +m, +s, +ms) - read,
+    delay: Number(stamp),
   }));
 
 /** 录像里每次闪白到响声的间隔，要和现场量到的一致，暂停前后都是 */
