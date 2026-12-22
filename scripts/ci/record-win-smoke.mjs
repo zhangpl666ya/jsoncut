@@ -1,6 +1,7 @@
 // 真 Windows 上的录屏检验，需先编译 app/*.exe。
 //   node scripts/ci/record-win-smoke.mjs focus      在桌面窗口里用真实鼠标开录，被录窗口要能立刻收到点击
-//   node scripts/ci/record-win-smoke.mjs controls   悬浮球、暂停、声音与音画同步
+//   node scripts/ci/record-win-smoke.mjs controls   悬浮球（含麦克风开关）、暂停、声音与音画同步
+//   node scripts/ci/record-win-smoke.mjs rate       录 60 fps 的运动画面，数一数成片里真正不同的画面有多少
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
@@ -211,7 +212,7 @@ async function controls() {
   const ball = async () => {
     const [x, y, w] = (await until('悬浮球', () => run('find', BALL))).split(' ').map(Number);
     const scale = w / 420;
-    return { x: Math.round(x + w / 2), y: Math.round(y + 36 * scale), stop: Math.round(50 * scale) };
+    return { x: Math.round(x + w / 2), y: Math.round(y + 36 * scale), mic: Math.round(50 * scale), stop: Math.round(94 * scale) };
   };
   let b = await ball();
   run('click', 420, 520);
@@ -249,12 +250,47 @@ async function controls() {
   check(px[0] > 200 || (near(px[0], 20, 16) && near(px[1], 60, 16) && near(px[2], 160, 16)), `悬浮球没有录进画面（球的位置录到的颜色是 ${[...px]}）`);
   checkSync('整屏', screen, '60:60:100:540', hasAudio, p1.elapsedSec, zeros);
 
-  // ---- 窗口 + 麦克风：全程用热键操作
+  // ---- 窗口：用热键暂停和停止，中途在悬浮球上开关麦克风
   const win = path.join(samples, 'record-window.mp4');
-  const second = cli('record', '--window', TITLE, '--mic', '--no-import', '-o', win).state;
+  const second = cli('record', '--window', TITLE, '--no-import', '-o', win).state;
   console.log(`声音：${second.audio ?? '无'}；提示：${second.note ?? '无'}；焦点：${second.focus}`);
-  if (hasAudio) check(second.audio === 'system+mic', '系统声音和麦克风同时录');
-  await sleep(4200);
+  check(second.audio === first.audio && !second.mic, '开录时没选麦克风，就没有在收音');
+  await sleep(1500);
+  let micSpan = null;
+  if (hasAudio) {
+    b = await ball();
+    // 离屏幕右边不够远时，按键从左边出来
+    const side = b.x + b.stop + 24 > Number(run('screen').split(' ')[0]) ? -1 : 1;
+    const toggle = async (on) => {
+      run('move', b.x, b.y);
+      await sleep(200);
+      run('click', b.x + side * b.mic, b.y);
+      const st = await until(on ? '麦克风打开' : '麦克风关闭', () => (Boolean(status().mic) === on ? status() : null), 6000);
+      run('move', 420, 300);
+      return st;
+    };
+    const on = await toggle(true);
+    check(on.audio === 'system+mic' && !on.paused && run('fg').includes(TITLE), `录制中打开麦克风：${on.audio}，录制没停，前台仍是被录窗口`);
+    await sleep(2600);
+    micSpan = [on.elapsedSec];
+    const off = await toggle(false);
+    micSpan.push(off.elapsedSec);
+    check(!off.mic && !off.paused, `再点一下停止收音（第 ${micSpan.join('–')} 秒收过）`);
+    // 收回权限再点：要保持关闭，不能显示成正在收音
+    const consent = (v) => ['HKLM', 'HKCU'].forEach((r) => execFileSync('reg', ['add', `${r}\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\CapabilityAccessManager\\ConsentStore\\microphone\\NonPackaged`, '/v', 'Value', '/t', 'REG_SZ', '/d', v, '/f'], { stdio: 'ignore' }));
+    if (process.env.CI) {
+      consent('Deny');
+      run('move', b.x, b.y);
+      await sleep(200);
+      run('click', b.x + side * b.mic, b.y);
+      await sleep(1500);
+      const denied = status();
+      check(!denied.mic && denied.status === 'recording', '没有麦克风权限时点开关：保持关闭，录制照常');
+      consent('Allow');
+      run('move', 420, 300);
+    }
+  }
+  await sleep(1500);
   const zeros2 = [zeroTime()];
   run('hotkey', 0x79);
   const held = await until('热键暂停', () => (status().paused ? status() : null), 5000);
@@ -265,13 +301,80 @@ async function controls() {
   zeros2.push(zeroTime());
   run('hotkey', 0x78);
   const done = await until('热键停止', () => (status().status === 'done' ? status() : null), 30000);
-  check(done.durationSec > 7 && done.durationSec < 12, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
+  check(done.durationSec > 7 && done.durationSec < 25, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
   checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec, zeros2);
+  if (micSpan) {
+    // 虚拟声卡的麦克风收到的就是系统声音，开着的那段应该明显更响
+    const pcm = decode(['-i', win, '-vn', '-ac', '1', '-ar', '48000', '-f', 's16le']);
+    const loud = beeps(win).map((t) => {
+      let sum = 0;
+      const from = Math.round((t + 0.12) * 48000), n = 4800;
+      for (let i = 0; i < n; i++) sum += pcm.readInt16LE(Math.min(pcm.length - 2, (from + i) * 2)) ** 2;
+      return [t, Math.round(Math.sqrt(sum / n))];
+    });
+    const inside = loud.filter(([t]) => t > micSpan[0] + 0.2 && t < micSpan[1] - 0.6).map((v) => v[1]);
+    const outside = loud.filter(([t]) => t < micSpan[0] - 0.8 || (t > micSpan[1] + 0.8 && t < done.durationSec - 0.5)).map((v) => v[1]);
+    check(inside.length > 0 && outside.length > 0 && Math.max(...outside) - Math.min(...outside) < 600 && inside.every((v) => Math.abs(v - outside[0]) > 600),
+      `麦克风只录进了打开的那段：开着时响度 ${inside.join('、')}，关着时 ${outside.join('、')}`);
+  }
 
   console.log(`现场：\n${(fs.readFileSync(log, 'utf8').match(/.* beep .*/g) ?? []).join('\n').replace(/^/gm, '        ')}`);
   for (const [name, file] of [['SCREEN', screen], ['WINDOW', win]]) {
     const jpg = decode(['-ss', '1.2', '-i', file, '-frames:v', '1', '-vf', 'scale=480:-2', '-f', 'mjpeg', '-q:v', '8']);
     console.log(`${name}JPG ${jpg.toString('base64')}`);
+  }
+}
+
+// ---------------- 实际帧率 ----------------
+/** 读出每一帧左上角的编号，返回画面变化的情况 */
+function countFrames(file) {
+  const raw = decode(['-i', file, '-vf', 'crop=480:20:40:50,scale=12:1:flags=area', '-f', 'rawvideo', '-pix_fmt', 'gray']);
+  const ids = [];
+  for (let i = 0; i + 12 <= raw.length; i += 12) {
+    let n = 0;
+    for (let k = 0; k < 12; k++) if (raw[i + k] > 128) n |= 1 << k;
+    for (let s = n >> 1; s; s >>= 1) n ^= s;
+    ids.push(n);
+  }
+  let run = 1, longest = 1, fresh = 0;
+  for (let i = 1; i < ids.length; i++) {
+    run = ids[i] === ids[i - 1] ? run + 1 : 1;
+    if (run === 1) fresh++;
+    longest = Math.max(longest, run);
+  }
+  return { frames: ids.length, fresh, longest };
+}
+
+async function rate() {
+  const now = path.join(root, 'app', 'JsonCutRec.exe');
+  const old = process.env.OLD_RECORDER;
+  console.log(`屏幕 ${run('screen')}`);
+  for (const [w, h] of [[1920, 1080], [2560, 1600]]) {
+    fs.writeFileSync(log, '');
+    const title = `jsoncutmotion${w}`;
+    const game = start(probe, ['motion', title, log, w, h]);
+    await sleep(1500);
+    const cases = [[now, 'wgc', 30], [now, 'printwindow', 30], [now, 'wgc', 60]];
+    if (old) cases.push([old, '', 30]);
+    for (const [exe, engine, fps] of cases) {
+      const name = `rate-${w}-${engine || 'old'}-${fps}`;
+      const out = path.join(tmp, `${name}.mp4`), st = path.join(tmp, `${name}.json`);
+      const r = spawnSync(exe, ['record', '--title', title, '--out', out, '--ffmpeg', ffmpeg, '--status-file', st, '--stop-file', path.join(tmp, 'never'),
+        '--fps', String(fps), '--duration', '5', ...(engine ? ['--engine', engine] : [])], { encoding: 'utf8' });
+      const s = JSON.parse(fs.readFileSync(st, 'utf8'));
+      const label = `${w}×${h} ${engine || '旧版 printwindow'} ${fps} fps`;
+      if (r.status !== 0) {
+        check(false, `${label}：${s.error}`);
+        continue;
+      }
+      const c = countFrames(out);
+      const text = `${label}：录到 ${s.width}×${s.height} ${s.engine}${s.engineNote ? `（${s.engineNote}）` : ''}，${c.frames} 帧里画面变化 ${c.fresh} 次（每秒 ${(c.fresh / 5).toFixed(1)}），最长连续 ${c.longest} 帧相同；补 ${s.repeatedFrames ?? '?'} 帧，抓图 ${s.grabMs ?? '?'} 毫秒，写入 ${s.writeMs ?? '?'} 毫秒`;
+      if (engine === 'wgc' && fps === 30) check(s.engine === 'wgc' && s.width === w && c.fresh >= c.frames * 0.9, text);
+      else console.log(`参考  ${text}`);
+    }
+    console.log(`        测试画面自己每秒更新：${(fs.readFileSync(log, 'utf8').match(/\d+/g) ?? []).join(' ')}`);
+    game.kill();
+    await sleep(500);
   }
 }
 
@@ -283,7 +386,8 @@ try {
   ], { stdio: 'inherit' });
   if (mode === 'focus') await focus();
   else if (mode === 'controls') await controls();
-  else throw new Error('用法：record-win-smoke.mjs focus|controls');
+  else if (mode === 'rate') await rate();
+  else throw new Error('用法：record-win-smoke.mjs focus|controls|rate');
 } catch (err) {
   failed++;
   console.error(err);

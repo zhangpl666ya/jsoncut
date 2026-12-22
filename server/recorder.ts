@@ -324,7 +324,7 @@ export async function getRecorderSupport(): Promise<RecorderSupport> {
   const no = (reason: string): RecorderSupport => ({ native: false, engine: 'none', reason: `${reason}请改用界面里的「浏览器录制」。` });
   if (process.platform === 'win32') {
     const ready = fs.existsSync(path.join(ROOT_DIR, 'app', 'JsonCutRec.exe')) || fs.existsSync(path.join(CSC_DIR(), 'csc.exe'));
-    return ready ? { native: true, engine: 'PrintWindow + FFmpeg', extras: true } : no('缺少 app/JsonCutRec.exe，且系统没有 .NET Framework 4 编译器。');
+    return ready ? { native: true, engine: 'Graphics Capture + FFmpeg', extras: true } : no('缺少 app/JsonCutRec.exe，且系统没有 .NET Framework 4 编译器。');
   }
   if (process.platform !== 'linux') return no('这个系统还没有原生窗口录制。');
   if (process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === 'wayland') {
@@ -600,10 +600,42 @@ function nativeState(s: RecordingSession): RecordingState {
   return { ...baseState(s, 'done'), elapsedSec: st!.data.elapsedSec, durationSec: st!.data.durationSec, ...extraInfo(s, st!.data) };
 }
 
-function extraInfo(s: RecordingSession, data?: { audio?: string; note?: string; focus?: string }): Pick<RecordingState, 'audio' | 'note' | 'focus'> {
+const CAPTURE: Record<string, string> = {
+  wgc: 'Graphics Capture',
+  printwindow: 'PrintWindow',
+  screen: '屏幕拷贝',
+  'screen-region': '屏幕拷贝（窗口区域）',
+};
+
+interface NativeExtra {
+  audio?: string;
+  mic?: boolean;
+  note?: string;
+  focus?: string;
+  engine?: string;
+  engineNote?: string;
+  width?: number;
+  height?: number;
+  fps?: number;
+  frames?: number;
+  repeatedFrames?: number;
+  grabMs?: number;
+  writeMs?: number;
+}
+
+function captureInfo(d: NativeExtra): string {
+  const how = CAPTURE[d.engine ?? ''];
+  if (!how || !d.frames) return '';
+  return `${how}${d.engineNote ? `（Graphics Capture 不可用：${d.engineNote}）` : ''}，${d.width}×${d.height}，${d.fps} fps，${d.frames} 帧里有 ${d.repeatedFrames ?? 0} 帧没赶上（用上一帧补）；平均每帧抓图 ${d.grabMs} 毫秒、写入 ${d.writeMs} 毫秒`;
+}
+
+function extraInfo(s: RecordingSession, data?: NativeExtra): Pick<RecordingState, 'audio' | 'mic' | 'capture' | 'note' | 'focus'> {
+  const capture = data ? captureInfo(data) : '';
   const note = [s.note, data?.note].filter(Boolean).join('；');
   return {
     ...(data?.audio ? { audio: data.audio as RecordingState['audio'] } : {}),
+    ...(data?.mic ? { mic: true } : {}),
+    ...(capture ? { capture } : {}),
     ...(data?.focus ? { focus: data.focus } : {}),
     ...(note ? { note } : {}),
   };

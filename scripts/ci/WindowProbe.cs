@@ -52,6 +52,8 @@ static class WindowProbe
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern bool SetWindowPos(IntPtr h, IntPtr after, int x, int y, int w, int ht, uint flags);
+    [DllImport("gdi32.dll")] static extern bool GdiFlush();
     [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, int flags, IntPtr extra);
 
     static string Describe(IntPtr h)
@@ -216,6 +218,58 @@ static class WindowProbe
         }
     }
 
+    /// 每秒更新 60 次的运动画面。左上角 12 个色块是帧编号（格雷码，每次只变一块，抓到一半也不会读错）
+    sealed class Motion : Form
+    {
+        readonly int width, height;
+        readonly string log;
+        public Motion(string title, string logFile, int w, int h)
+        {
+            Text = title; log = logFile; width = w; height = h;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            BackColor = Color.FromArgb(20, 60, 160);
+        }
+        protected override void WndProc(ref Message m)
+        {
+            base.WndProc(ref m);
+            // WM_GETMINMAXINFO：允许窗口比屏幕大，测试机的屏幕没有 2560 宽
+            if (m.Msg == 0x24) { Marshal.WriteInt32(m.LParam, 32, 8000); Marshal.WriteInt32(m.LParam, 36, 8000); }
+        }
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, width, height, 0x4);
+            Thread t = new Thread(Loop);
+            t.IsBackground = true;
+            t.Priority = ThreadPriority.Highest;
+            t.Start(Handle);
+        }
+        void Loop(object handle)
+        {
+            timeBeginPeriod(1);
+            Stopwatch sw = Stopwatch.StartNew();
+            int last = -1, drawn = 0, second = 0, oldX = 0;
+            using (Graphics g = Graphics.FromHwnd((IntPtr)handle))
+            using (Brush back = new SolidBrush(BackColor)) using (Brush bar = new SolidBrush(Color.FromArgb(255, 220, 90)))
+            while (true)
+            {
+                int n = (int)(sw.Elapsed.TotalSeconds * 60);
+                if (n == last) { Thread.Sleep(1); continue; }
+                last = n;
+                int code = n ^ (n >> 1), x = n * 12 % width;
+                g.FillRectangle(back, oldX, 100, 160, height - 100);
+                g.FillRectangle(bar, x, 100, 160, height - 100);
+                oldX = x;
+                for (int i = 0; i < 12; i++) g.FillRectangle((code >> i & 1) != 0 ? Brushes.White : Brushes.Black, 40 + i * 40, 40, 40, 40);
+                g.Flush(System.Drawing.Drawing2D.FlushIntention.Sync);
+                GdiFlush();
+                drawn++;
+                if ((int)sw.Elapsed.TotalSeconds != second) { File.AppendAllText(log, "draws " + drawn + "\n"); second = (int)sw.Elapsed.TotalSeconds; drawn = 0; }
+            }
+        }
+    }
+
     [STAThread]
     static int Main(string[] a)
     {
@@ -224,6 +278,10 @@ static class WindowProbe
         if (a[0] == "window")
         {
             Application.Run(new Game(a[1], a[2], a.Length > 3));
+        }
+        else if (a[0] == "motion")
+        {
+            Application.Run(new Motion(a[1], a[2], int.Parse(a[3]), int.Parse(a[4])));
         }
         else if (a[0] == "fg")
         {
@@ -289,25 +347,32 @@ static class WindowProbe
             // 悬浮球不允许被截屏，要看长什么样只能直接取它画好的位图
             Assembly rec = Assembly.LoadFrom(a[1]);
             BindingFlags any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
-            Type ballType = rec.GetType("JsonCutRec+Ball"), clockType = rec.GetType("JsonCutRec+RecClock");
+            Type ballType = rec.GetType("JsonCutRec+Ball"), clockType = rec.GetType("JsonCutRec+RecClock"), audioType = rec.GetType("JsonCutRec+AudioRecorder");
             object clock = Activator.CreateInstance(clockType, true);
-            object ball = Activator.CreateInstance(ballType, any, null, new object[] { IntPtr.Zero, clock, "麦克风没有权限（Windows 设置 › 隐私 › 麦克风 › 允许桌面应用访问）" }, null);
-            using (Bitmap sheet = new Bitmap(320 * 2, 128 * 2))
+            object audio = Activator.CreateInstance(audioType, any, null, new object[] { clock, "", "", true, false, true }, null);
+            object ball = Activator.CreateInstance(ballType, any, null, new object[] { IntPtr.Zero, clock, audio, "麦克风没有权限（Windows 设置 › 隐私 › 麦克风 › 允许桌面应用访问）" }, null);
+            // 上排录制中：带提示 / 没收音 / 收音 / 收音且移上去；下排暂停中同样四种
+            using (Bitmap sheet = new Bitmap(320 * 4, 128 * 2))
             {
                 using (Graphics g = Graphics.FromImage(sheet))
                 {
                     g.Clear(Color.FromArgb(120, 150, 120));
-                    for (int i = 0; i < 4; i++)
+                    for (int i = 0; i < 8; i++)
                     {
-                        rec.GetType("JsonCutRec").GetField("pauseFlag", any).SetValue(null, i >= 2);
+                        rec.GetType("JsonCutRec").GetField("pauseFlag", any).SetValue(null, i >= 4);
                         ballType.GetField("hover", any).SetValue(ball, i % 2 == 1);
+                        audioType.GetField("micOn", any).SetValue(audio, i % 4 >= 2);
                         ballType.GetMethod("Draw", any).Invoke(ball, null);
-                        g.DrawImage((Image)ballType.GetField("surface", any).GetValue(ball), i % 2 * 320 - 20, i / 2 * 128);
-                        if (i == 1) ballType.GetField("beat", any).SetValue(ball, 100);
+                        g.DrawImage((Image)ballType.GetField("surface", any).GetValue(ball), i % 4 * 320 - 40, i / 4 * 128);
+                        if (i == 0) ballType.GetField("beat", any).SetValue(ball, 100);
                     }
                 }
                 sheet.Save(a[2], System.Drawing.Imaging.ImageFormat.Png);
             }
+        }
+        else if (a[0] == "screen")
+        {
+            Console.WriteLine(Screen.PrimaryScreen.Bounds.Width + " " + Screen.PrimaryScreen.Bounds.Height);
         }
         else if (a[0] == "minimize")
         {

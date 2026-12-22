@@ -232,8 +232,12 @@ export interface RecordingState {
   elapsedSec?: number;
   /** status=recording 时有意义：已暂停，画面和声音都不写入 */
   paused?: boolean;
-  /** 正在录的声音；没有则成片无声 */
+  /** 录到的声音；没有则成片无声 */
   audio?: 'system' | 'mic' | 'system+mic';
+  /** 此刻是否在收麦克风（录制中可以在悬浮球上开关） */
+  mic?: boolean;
+  /** 抓图方式、补帧数和耗时，排查「录出来卡」用 */
+  capture?: string;
   /** 开录时焦点切换的经过，排查「录制时点不动」用 */
   focus?: string;
   /** 不影响录制、但要让用户知道的事，例如麦克风打不开 */

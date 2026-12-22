@@ -400,7 +400,8 @@ export function RecorderModal({
                 <>
                   {isWindows() && (
                     <span>
-                      {RECORD_HOTKEY} 停止，{PAUSE_HOTKEY} 暂停 / 继续 ·{' '}
+                      {RECORD_HOTKEY} 停止，{PAUSE_HOTKEY} 暂停 / 继续
+                      {support.extras && options.ball && '，录制中可在悬浮球上开关麦克风'} ·{' '}
                     </span>
                   )}
                   <button

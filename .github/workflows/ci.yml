@@ -121,6 +121,17 @@ jobs:
         run: ./scripts/ci/record-smoke.ps1 -Target edge -OutDir samples
       - name: 录屏冒烟（全局热键停止）
         run: ./scripts/ci/record-smoke.ps1 -Target notepad -OutDir samples -Hotkey
+      - name: 预览切入片段后不回跳
+        run: node scripts/ci/preview-smoke.mjs
+      - name: 旧版录屏器（只用来对照帧率）
+        run: |
+          git fetch -q --depth 1 origin 19360ba68e151afcd6b8e07ccab6ad4149e66773
+          git worktree add -q "$env:RUNNER_TEMP\old" FETCH_HEAD
+          powershell -NoProfile -ExecutionPolicy Bypass -File "$env:RUNNER_TEMP\old\recorder\build.ps1"
+          "OLD_RECORDER=$env:RUNNER_TEMP\old\app\JsonCutRec.exe" | Out-File -Append -Encoding ascii $env:GITHUB_ENV
+      - name: 录屏实际帧率（1080p 与 2560×1600 的 60 fps 运动画面）
+        if: always()
+        run: node scripts/ci/record-win-smoke.mjs rate
       - name: 装虚拟声卡（CI 机器没有声音设备；装不上时改为检验无声卡的情况）
         continue-on-error: true
         run: |

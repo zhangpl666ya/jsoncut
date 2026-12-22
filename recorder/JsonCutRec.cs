@@ -12,6 +12,7 @@ using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
 using System.Windows.Forms;
+using Microsoft.Win32.SafeHandles;
 
 static class JsonCutRec
 {
@@ -89,6 +90,14 @@ static class JsonCutRec
     [DllImport("gdi32.dll")] static extern bool GdiFlush();
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] static extern bool MoveFileExW(string from, string to, uint flags);
     [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+    [DllImport("kernel32.dll")] static extern void RtlMoveMemory(IntPtr dst, IntPtr src, IntPtr bytes);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool WriteFile(SafeFileHandle file, IntPtr data, int bytes, out int written, IntPtr overlapped);
+    [DllImport("combase.dll")] static extern int RoInitialize(int type);
+    [DllImport("combase.dll", CharSet = CharSet.Unicode)] static extern int WindowsCreateString(string s, int length, out IntPtr hstring);
+    [DllImport("combase.dll")] static extern int WindowsDeleteString(IntPtr hstring);
+    [DllImport("combase.dll")] static extern int RoGetActivationFactory(IntPtr className, ref Guid iid, out IntPtr factory);
+    [DllImport("d3d11.dll")] static extern int D3D11CreateDevice(IntPtr adapter, int driver, IntPtr software, uint flags, IntPtr levels, uint levelCount, uint sdk, out IntPtr device, out int level, out IntPtr context);
+    [DllImport("d3d11.dll")] static extern int CreateDirect3D11DeviceFromDXGIDevice(IntPtr dxgi, out IntPtr device);
 
     const int SRCCOPY = 0x00CC0020, CAPTUREBLT = 0x40000000, BLACKNESS = 0x00000042;
     // CAPTUREBLT 会让真实鼠标指针不停闪烁；Win8 起桌面必经 DWM 合成，不加它也能抓到分层窗口
@@ -296,12 +305,264 @@ static class JsonCutRec
         if (ii.hbmColor != IntPtr.Zero) DeleteObject(ii.hbmColor);
     }
 
+    // ---------------- Windows.Graphics.Capture ----------------
+    /// 由显卡把窗口画面送过来，大窗口、游戏也能跟上帧率（Win10 1903 起）。
+    /// C# 5 没有 WinRT 投影，这里按接口的函数表序号直接调用。
+    sealed class GpuCapture : IDisposable
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        struct TEXTURE { public int Width, Height, Mips, Array, Format, Samples, Quality, Usage, Bind, Cpu, Misc; }
+        [StructLayout(LayoutKind.Sequential)]
+        struct MAPPED { public IntPtr Data; public int Pitch, Depth; }
+
+        delegate int Call(IntPtr self);
+        delegate int Query(IntPtr self, ref Guid iid, out IntPtr result);
+        delegate int GetObject(IntPtr self, out IntPtr result);
+        delegate int GetSize(IntPtr self, out SIZE size);
+        delegate int SetBool(IntPtr self, byte value);
+        delegate int CreateItem(IntPtr self, IntPtr target, ref Guid iid, out IntPtr item);
+        delegate int CreatePool(IntPtr self, IntPtr device, int format, int buffers, SIZE size, out IntPtr pool);
+        delegate int RecreatePool(IntPtr self, IntPtr device, int format, int buffers, SIZE size);
+        delegate int CreateSession(IntPtr self, IntPtr item, out IntPtr session);
+        delegate int CreateTexture(IntPtr self, ref TEXTURE desc, IntPtr data, out IntPtr texture);
+        delegate int MapTexture(IntPtr self, IntPtr texture, int sub, int mode, int flags, out MAPPED mapped);
+        delegate void UnmapTexture(IntPtr self, IntPtr texture, int sub);
+        delegate void CopyTexture(IntPtr self, IntPtr dst, IntPtr src);
+
+        const int BGRA = 87, BUFFERS = 3;
+
+        IntPtr device, context, winrtDevice, item, pool, session, staging, latest;
+        SIZE poolSize;
+        public SIZE Content;            // 最近一帧里有效画面的大小
+        public bool DrawsCursor;        // 老系统关不掉系统自己画的指针
+
+        static T Method<T>(IntPtr o, int slot) where T : class
+        {
+            return (T)(object)Marshal.GetDelegateForFunctionPointer(Marshal.ReadIntPtr(Marshal.ReadIntPtr(o), slot * IntPtr.Size), typeof(T));
+        }
+        static void Check(int hr, string step) { if (hr < 0) throw new Exception(step + " 0x" + hr.ToString("X8")); }
+        static IntPtr As(IntPtr o, string iid)
+        {
+            Guid id = new Guid(iid);
+            IntPtr r;
+            return Method<Query>(o, 0)(o, ref id, out r) < 0 ? IntPtr.Zero : r;
+        }
+        static void Free(ref IntPtr o) { if (o != IntPtr.Zero) Marshal.Release(o); o = IntPtr.Zero; }
+        static void CloseAndFree(ref IntPtr o)
+        {
+            if (o == IntPtr.Zero) return;
+            IntPtr closable = As(o, "30D5A829-7FA4-4026-83BB-D75BAE4EA99E");
+            if (closable != IntPtr.Zero) { Method<Call>(closable, 6)(closable); Free(ref closable); }
+            Free(ref o);
+        }
+        static IntPtr Factory(string name, string iid)
+        {
+            IntPtr text, factory;
+            Guid id = new Guid(iid);
+            Check(WindowsCreateString(name, name.Length, out text), name);
+            int hr = RoGetActivationFactory(text, ref id, out factory);
+            WindowsDeleteString(text);
+            Check(hr, name);
+            return factory;
+        }
+
+        /// target 为 Zero 时抓主显示器
+        public GpuCapture(IntPtr target)
+        {
+            try
+            {
+                RoInitialize(1);
+                int level;
+                // 先用显卡；没有显卡的机器（虚拟机）用软件设备
+                if (D3D11CreateDevice(IntPtr.Zero, 1, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out device, out level, out context) < 0)
+                    Check(D3D11CreateDevice(IntPtr.Zero, 5, IntPtr.Zero, 0x20, IntPtr.Zero, 0, 7, out device, out level, out context), "D3D11");
+                IntPtr dxgi = As(device, "54EC77FA-1377-44E6-8C32-88FD5F44C84C"), inspectable;
+                int hr = CreateDirect3D11DeviceFromDXGIDevice(dxgi, out inspectable);
+                Free(ref dxgi);
+                Check(hr, "Direct3DDevice");
+                winrtDevice = As(inspectable, "A37624AB-8D5F-4650-9D3E-9EAE3D9BC670");
+                Free(ref inspectable);
+
+                IntPtr factory = Factory("Windows.Graphics.Capture.GraphicsCaptureItem", "3628E81B-3CAC-4C60-B7F4-23CE0E0C3356");
+                Guid itemId = new Guid("79C3F95B-31F7-4EC2-A464-632EF5D30760");
+                hr = Method<CreateItem>(factory, target == IntPtr.Zero ? 4 : 3)(factory, target == IntPtr.Zero ? MonitorFromWindow(IntPtr.Zero, 1) : target, ref itemId, out item);
+                Free(ref factory);
+                Check(hr, "CaptureItem");
+                Check(Method<GetSize>(item, 7)(item, out poolSize), "Size");
+                poolSize.W = Math.Max(1, poolSize.W); poolSize.H = Math.Max(1, poolSize.H);
+
+                factory = Factory("Windows.Graphics.Capture.Direct3D11CaptureFramePool", "589B103F-6BBC-5DF5-A991-02E28B3B66D5");
+                hr = Method<CreatePool>(factory, 6)(factory, winrtDevice, BGRA, BUFFERS, poolSize, out pool);
+                Free(ref factory);
+                Check(hr, "FramePool");
+                Check(Method<CreateSession>(pool, 10)(pool, item, out session), "Session");
+
+                IntPtr s2 = As(session, "2C39AE40-7D2E-5044-804E-8B6799D4CF9E");       // 指针由我们自己画
+                DrawsCursor = s2 == IntPtr.Zero || Method<SetBool>(s2, 7)(s2, 0) < 0;
+                Free(ref s2);
+                IntPtr s3 = As(session, "F2CDD966-22AE-5EA1-9596-3A289344C3BE");       // Win11 起可以去掉窗口四周的提示边框
+                if (s3 != IntPtr.Zero) Method<SetBool>(s3, 7)(s3, 0);
+                Free(ref s3);
+                Check(Method<Call>(session, 6)(session), "StartCapture");
+            }
+            catch (Exception) { Dispose(); throw; }
+        }
+
+        /// 只留最新的一帧，旧的还给系统；要经常调用，否则缓冲区占满后拿到的是旧画面
+        public void Poll()
+        {
+            while (true)
+            {
+                IntPtr frame;
+                Check(Method<GetObject>(pool, 7)(pool, out frame), "NextFrame");
+                if (frame == IntPtr.Zero) return;
+                CloseAndFree(ref latest);
+                latest = frame;
+            }
+        }
+
+        /// 把最新一帧拷到内存可读的纹理；没有新画面返回 false
+        public bool Take()
+        {
+            Poll();
+            if (latest == IntPtr.Zero) return false;
+            IntPtr surface = IntPtr.Zero, access = IntPtr.Zero, texture = IntPtr.Zero;
+            try
+            {
+                SIZE size;
+                Check(Method<GetSize>(latest, 8)(latest, out size), "ContentSize");
+                Check(Method<GetObject>(latest, 6)(latest, out surface), "Surface");
+                access = As(surface, "A9B3D012-3DF2-4EE3-B8D1-8695F457D3C1");
+                Guid id = new Guid("6F15AAF2-D208-4E89-9AB4-489535D34F9C");
+                Check(Method<Query>(access, 3)(access, ref id, out texture), "Texture");
+                if (staging == IntPtr.Zero)
+                {
+                    TEXTURE d = new TEXTURE();
+                    d.Width = poolSize.W; d.Height = poolSize.H; d.Mips = 1; d.Array = 1; d.Format = BGRA; d.Samples = 1;
+                    d.Usage = 3; d.Cpu = 0x20000;   // STAGING，CPU 可读
+                    Check(Method<CreateTexture>(device, 5)(device, ref d, IntPtr.Zero, out staging), "Staging");
+                }
+                Method<CopyTexture>(context, 47)(context, staging, texture);
+                Content.W = Math.Min(size.W, poolSize.W); Content.H = Math.Min(size.H, poolSize.H);
+                Free(ref texture);
+                Free(ref access);
+                Free(ref surface);
+                CloseAndFree(ref latest);
+                if ((size.W != poolSize.W || size.H != poolSize.H) && size.W > 0 && size.H > 0)
+                {
+                    // 窗口改了大小：这一帧先用，之后按新尺寸收
+                    resized = true;
+                    nextSize = size;
+                }
+                return true;
+            }
+            finally { Free(ref texture); Free(ref access); Free(ref surface); }
+        }
+        bool resized;
+        SIZE nextSize;
+
+        /// 把 Take 到的画面左上角 dst 大小的部分拷出来
+        public void CopyTo(Canvas dst)
+        {
+            MAPPED m;
+            Check(Method<MapTexture>(context, 14)(context, staging, 0, 1, 0, out m), "Map");
+            try
+            {
+                int row = Math.Min(dst.Width, poolSize.W) * 4, rows = Math.Min(dst.Height, poolSize.H);
+                if (m.Pitch == row && dst.Width * 4 == row) RtlMoveMemory(dst.Bits, m.Data, new IntPtr((long)row * rows));
+                else for (int y = 0; y < rows; y++)
+                    RtlMoveMemory(new IntPtr(dst.Bits.ToInt64() + (long)y * dst.Width * 4), new IntPtr(m.Data.ToInt64() + (long)y * m.Pitch), new IntPtr(row));
+            }
+            finally { Method<UnmapTexture>(context, 15)(context, staging, 0); }
+            if (!resized) return;
+            resized = false;
+            poolSize = nextSize;
+            Free(ref staging);
+            Check(Method<RecreatePool>(pool, 6)(pool, winrtDevice, BGRA, BUFFERS, poolSize), "Recreate");
+        }
+        public bool Readable { get { return staging != IntPtr.Zero; } }
+
+        public void Dispose()
+        {
+            CloseAndFree(ref latest);
+            CloseAndFree(ref session);
+            CloseAndFree(ref pool);
+            Free(ref item); Free(ref staging); Free(ref winrtDevice); Free(ref context); Free(ref device);
+        }
+    }
+
     sealed class Grabber : IDisposable
     {
         public IntPtr Target;          // Zero = 整屏
         public bool FromScreen;        // PrintWindow 不可用时改从屏幕拷贝
         public bool Cursor = true;
+        public string Force = "";      // 指定抓图方式：wgc / printwindow，检验用
+        public string GpuError = "";
+        GpuCapture gpu;
+        CURSORINFO drawn;              // 上一帧画的指针
         Canvas temp;
+
+        public string Engine
+        {
+            get { return gpu != null ? "wgc" : Target == IntPtr.Zero ? "screen" : FromScreen ? "screen-region" : "printwindow"; }
+        }
+        public bool ReadsScreen { get { return Target == IntPtr.Zero || (gpu == null && FromScreen); } }
+
+        void DropGpu(string why)
+        {
+            if (GpuError.Length == 0) GpuError = why;
+            if (gpu != null) gpu.Dispose();
+            gpu = null;
+        }
+
+        /// 等下一帧的空档里调用
+        public void Idle()
+        {
+            if (gpu == null) return;
+            try { gpu.Poll(); } catch (Exception e) { DropGpu(e.Message); }
+        }
+
+        /// 抓一帧放进 dst。返回 1 画好了，0 和上一帧一样（dst 没动），-1 抓不到
+        public int Fill(Canvas dst)
+        {
+            if (gpu != null)
+            {
+                try { return FillFromGpu(dst); }
+                catch (Exception e) { DropGpu(e.Message); }    // 显卡重置、驱动更新：改用老办法继续录
+            }
+            Rectangle area;
+            Canvas c = Grab(out area);
+            if (c == null) return -1;
+            Compose(c, area, dst);
+            return 1;
+        }
+
+        int FillFromGpu(Canvas dst)
+        {
+            RECT wr = new RECT(), vr;
+            if (Target == IntPtr.Zero) { wr.Right = GetSystemMetrics(0); wr.Bottom = GetSystemMetrics(1); vr = wr; }
+            else
+            {
+                if (IsIconic(Target) || !GetWindowRect(Target, out wr)) return -1;
+                vr = VisibleRect(Target, wr);
+            }
+            bool fresh = gpu.Take();
+            CURSORINFO ci = new CURSORINFO();
+            ci.cbSize = Marshal.SizeOf(typeof(CURSORINFO));
+            bool cursor = Cursor && !gpu.DrawsCursor;
+            if (cursor) GetCursorInfo(ref ci);
+            if (!fresh && (!gpu.Readable || (drawn.cbSize != 0 && ci.hCursor == drawn.hCursor && ci.flags == drawn.flags && ci.pt.X == drawn.pt.X && ci.pt.Y == drawn.pt.Y))) return 0;
+            drawn = ci;
+
+            int w = gpu.Content.W, h = gpu.Content.H;
+            bool direct = w - dst.Width >= 0 && w - dst.Width <= 1 && h - dst.Height >= 0 && h - dst.Height <= 1;
+            Canvas c = direct ? dst : Temp(w, h);
+            gpu.CopyTo(c);
+            if (cursor) DrawCursor(c.Dc, vr.Left, vr.Top, vr, Target);
+            if (direct) GdiFlush();
+            else Compose(c, new Rectangle(0, 0, w, h), dst);
+            return 1;
+        }
 
         Canvas Temp(int w, int h)
         {
@@ -352,7 +613,44 @@ static class JsonCutRec
         }
 
         /// 开录前判断 PrintWindow 能否拿到画面
-        public void ChooseEngine()
+        /// 返回画面尺寸，拿不到时为空
+        public Size ChooseEngine()
+        {
+            if (Force != "printwindow")
+            {
+                try
+                {
+                    gpu = new GpuCapture(Target);
+                    Stopwatch wait = Stopwatch.StartNew();
+                    while (!gpu.Take() && wait.ElapsedMilliseconds < 1500) Thread.Sleep(5);
+                    if (!gpu.Readable) throw new Exception("没有等到画面");
+                    Size size = new Size(gpu.Content.W, gpu.Content.H);
+                    Canvas c = Temp(size.Width, size.Height);
+                    gpu.CopyTo(c);
+                    if (Force == "wgc" || !IsUniform(c, 0, 0, c.Width, c.Height)) return size;
+                    // 一片纯色：可能本来就是，也可能是没抓到，看看老办法有没有内容
+                    GpuCapture kept = gpu;
+                    gpu = null;
+                    ChooseOldEngine();
+                    Rectangle a;
+                    Canvas old = Grab(out a);
+                    if (old == null || IsUniform(old, a.X, a.Y, a.Width, a.Height)) { gpu = kept; FromScreen = false; return size; }
+                    kept.Dispose();
+                    GpuError = "画面是空的";
+                    return a.Size;
+                }
+                catch (Exception e)
+                {
+                    DropGpu(e.Message);
+                    if (Force == "wgc") throw;
+                }
+            }
+            ChooseOldEngine();
+            Rectangle area;
+            return Grab(out area) == null ? Size.Empty : area.Size;
+        }
+
+        void ChooseOldEngine()
         {
             if (Target == IntPtr.Zero) return;
             for (int i = 0; i < 5; i++)
@@ -368,7 +666,98 @@ static class JsonCutRec
             if (s == null || IsUniform(s, area.X, area.Y, area.Width, area.Height)) FromScreen = false;
         }
 
-        public void Dispose() { if (temp != null) temp.Dispose(); temp = null; }
+        public void Dispose()
+        {
+            if (temp != null) temp.Dispose();
+            temp = null;
+            if (gpu != null) gpu.Dispose();
+            gpu = null;
+        }
+    }
+
+    // ---------------- 写画面 ----------------
+    /// 单独一个线程把画面送进 FFmpeg，编码再慢也不耽误抓下一帧
+    sealed class FrameWriter
+    {
+        readonly SafeFileHandle pipe;
+        readonly Queue<Canvas> free = new Queue<Canvas>();
+        readonly Queue<KeyValuePair<Canvas, int>> ready = new Queue<KeyValuePair<Canvas, int>>();
+        readonly List<Canvas> all = new List<Canvas>();
+        readonly object gate = new object();
+        readonly Thread thread;
+        bool done;
+        long ticks, written;
+        public volatile bool Broken;
+
+        public FrameWriter(SafeFileHandle pipe, int width, int height)
+        {
+            this.pipe = pipe;
+            for (int i = 0; i < 4; i++) { Canvas c = new Canvas(width, height); all.Add(c); free.Enqueue(c); }
+            thread = new Thread(Run);
+            thread.IsBackground = true;
+            thread.Priority = ThreadPriority.Highest;
+            thread.Start();
+        }
+
+        public double AverageMs { get { lock (gate) return written == 0 ? 0 : ticks * 1000.0 / Stopwatch.Frequency / written; } }
+
+        /// 要一块空画布，编码跟不上时最多等 ms 毫秒
+        public Canvas Take(int ms)
+        {
+            lock (gate)
+            {
+                if (free.Count == 0) Monitor.Wait(gate, ms);
+                return free.Count > 0 ? free.Dequeue() : null;
+            }
+        }
+
+        /// 写 times 次；canvas 为 null 表示重复上一帧
+        public void Put(Canvas canvas, int times)
+        {
+            lock (gate)
+            {
+                while (ready.Count >= 8 && !Broken) Monitor.Wait(gate, 200);
+                ready.Enqueue(new KeyValuePair<Canvas, int>(canvas, times));
+                Monitor.PulseAll(gate);
+            }
+        }
+
+        void Run()
+        {
+            Canvas last = null;
+            while (true)
+            {
+                KeyValuePair<Canvas, int> job;
+                lock (gate)
+                {
+                    while (ready.Count == 0 && !done) Monitor.Wait(gate);
+                    if (ready.Count == 0) return;
+                    job = ready.Dequeue();
+                    if (job.Key != null && last != null) free.Enqueue(last);
+                    Monitor.PulseAll(gate);
+                }
+                if (job.Key != null) last = job.Key;
+                for (int i = 0; i < job.Value && !Broken && last != null; i++)
+                {
+                    long from = Stopwatch.GetTimestamp();
+                    int size = last.Width * last.Height * 4, sent = 0, n;
+                    while (sent < size)
+                    {
+                        if (!WriteFile(pipe, new IntPtr(last.Bits.ToInt64() + sent), size - sent, out n, IntPtr.Zero)) { Broken = true; break; }
+                        sent += n;
+                    }
+                    lock (gate) { ticks += Stopwatch.GetTimestamp() - from; written++; }
+                }
+            }
+        }
+
+        /// 等排队的画面写完
+        public void Finish()
+        {
+            lock (gate) { done = true; Monitor.PulseAll(gate); }
+            thread.Join();
+            foreach (Canvas c in all) c.Dispose();
+        }
     }
 
     /// 等比缩放居中放进固定尺寸的画布
@@ -393,8 +782,10 @@ static class JsonCutRec
     // ---------------- 状态文件 ----------------
     class Status
     {
-        public string Path, State = "starting", Title = "", Engine = "", Error, Output = "", Note = "", Audio = "", Focus = "";
-        public bool Paused;
+        public string Path, State = "starting", Title = "", Engine = "", EngineNote = "", Error, Output = "", Note = "", Audio = "", Focus = "";
+        public bool Paused, Mic;
+        public long Fresh, Repeated;    // 抓到的新画面数；没赶上、用上一帧补的帧数
+        public double GrabMs, WriteMs;
         public int Width, Height, Fps = 30;
         public long Frames;
         public double Elapsed;
@@ -419,8 +810,13 @@ static class JsonCutRec
                 sb.Append(",\"outputPath\":").Append(Json(Output));
                 sb.Append(",\"width\":").Append(Width).Append(",\"height\":").Append(Height);
                 sb.Append(",\"engine\":").Append(Json(Engine));
+                if (EngineNote.Length > 0) sb.Append(",\"engineNote\":").Append(Json(EngineNote));
                 sb.Append(",\"paused\":").Append(Paused ? "true" : "false");
                 sb.Append(",\"audio\":").Append(Json(Audio));
+                sb.Append(",\"mic\":").Append(Mic ? "true" : "false");
+                sb.Append(",\"fps\":").Append(Fps).Append(",\"frames\":").Append(Frames);
+                sb.Append(",\"freshFrames\":").Append(Fresh).Append(",\"repeatedFrames\":").Append(Repeated);
+                sb.Append(",\"grabMs\":").Append(GrabMs.ToString("0.0", inv)).Append(",\"writeMs\":").Append(WriteMs.ToString("0.0", inv));
                 if (Focus.Length > 0) sb.Append(",\"focus\":").Append(Json(Focus));
                 if (Note.Length > 0) sb.Append(",\"note\":").Append(Json(Note));
                 if (Error != null) sb.Append(",\"error\":").Append(Json(Error));
@@ -706,35 +1102,69 @@ static class JsonCutRec
 
         readonly RecClock clock;
         readonly string ffmpeg, path;
-        readonly List<AudioSource> sources = new List<AudioSource>();
         readonly float[] ring = new float[RING * 2];
         readonly ManualResetEvent ready = new ManualResetEvent(false), stop = new ManualResetEvent(false);
-        readonly bool system, mic;
+        readonly bool system, live;
+        AudioSource voice;
+        volatile bool micWanted, micOn, systemUsed, micUsed;
         // AAC 编码器会在开头垫 1024 个采样，少送这么多，声音才不会整体晚 21 毫秒
         long flushed = 1024;
         double total;
         volatile bool failed;
-        string opened = "";
         Ffmpeg enc;
         Thread thread;
 
         public string Note = "";
+        /// 录制中麦克风打不开或断开时调用
+        public Action<string> MicFailed;
 
-        public AudioRecorder(RecClock clock, string ffmpeg, string path, bool system, bool mic)
+        /// live：录制中可能随时打开麦克风，一开始没有任何声音来源也要保持待命
+        public AudioRecorder(RecClock clock, string ffmpeg, string path, bool system, bool mic, bool live)
         {
-            this.clock = clock; this.ffmpeg = ffmpeg; this.path = path; this.system = system; this.mic = mic;
+            this.clock = clock; this.ffmpeg = ffmpeg; this.path = path; this.system = system; this.micWanted = mic; this.live = live;
         }
 
-        /// 返回真正在录的声音（system、mic、system+mic），一路都打不开时为空
-        public string Open()
+        /// 此刻是否真的在收麦克风
+        public bool MicOn { get { return micOn; } }
+        /// 录到过的声音：system、mic、system+mic，都没有时为空
+        public string Recorded { get { return systemUsed ? micUsed ? "system+mic" : "system" : micUsed ? "mic" : ""; } }
+        public void ToggleMic() { micWanted = !micOn; }
+
+        /// 按开关打开或关闭麦克风；关掉就释放设备，系统的「正在使用麦克风」也会消失
+        void SyncMic(IMMDeviceEnumerator devices)
+        {
+            if (micWanted && !voice.Active)
+            {
+                bool lost = micOn;
+                voice.Open(devices);
+                if (!voice.Active)
+                {
+                    micWanted = micOn = false;
+                    string why = lost ? "麦克风断开了，已停止收音" : voice.Error;
+                    if (!ready.WaitOne(0)) Note += (Note.Length > 0 ? "；" : "") + why;
+                    else if (MicFailed != null) MicFailed(why);
+                    return;
+                }
+                micUsed = true;
+            }
+            else if (!micWanted && voice.Active)
+            {
+                voice.Pump(clock, this);
+                voice.Close();
+            }
+            micOn = voice.Active;
+        }
+
+        /// 返回能不能录；一路声音都打不开又不需要待命时为 false，原因在 Note 里
+        public bool Open()
         {
             thread = new Thread(Run);
             thread.IsBackground = true;
             thread.Priority = ThreadPriority.Highest;
             thread.SetApartmentState(ApartmentState.MTA);
             thread.Start();
-            if (!ready.WaitOne(8000)) { failed = true; Note = "声音设备没有响应，这次录不到声音"; return ""; }
-            return opened;
+            if (!ready.WaitOne(8000)) { failed = true; Note = "声音设备没有响应，这次录不到声音"; }
+            return !failed;
         }
 
         void Run()
@@ -742,41 +1172,49 @@ static class JsonCutRec
             try
             {
                 IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
-                if (system) sources.Add(new AudioSource(true));
-                if (mic) sources.Add(new AudioSource(false));
-                foreach (AudioSource s in sources)
+                AudioSource playing = new AudioSource(true);
+                voice = new AudioSource(false);
+                if (system)
                 {
-                    s.Open(devices);
-                    if (!s.Active) Note += (Note.Length > 0 ? "；" : "") + s.Error;
+                    playing.Open(devices);
+                    systemUsed = playing.Active;
+                    if (!playing.Active) Note = playing.Error;
                 }
-                bool sys = system && sources[0].Active, voice = mic && sources[sources.Count - 1].Active;
-                if (!sys && !voice) { failed = true; return; }
+                SyncMic(devices);
+                if (!playing.Active && !micOn && !live) { failed = true; return; }
                 enc = new Ffmpeg(ffmpeg, true, "-y", "-hide_banner", "-loglevel", "error",
                     "-f", "s16le", "-ar", RATE.ToString(), "-ac", "2", "-i", "-", "-c:a", "aac", "-b:a", "192k", "-f", "adts", path);
-                opened = sys && voice ? "system+mic" : sys ? "system" : "mic";
                 ready.Set();
 
                 Stream pipe = enc.Process.StandardInput.BaseStream;
                 Stopwatch sinceCheck = Stopwatch.StartNew();
                 while (!stop.WaitOne(10))
                 {
-                    foreach (AudioSource s in sources) s.Pump(clock, this);
+                    playing.Pump(clock, this);
+                    voice.Pump(clock, this);
+                    SyncMic(devices);
                     if (sinceCheck.ElapsedMilliseconds > 1000)
                     {
-                        foreach (AudioSource s in sources) s.FollowDefault(devices);
+                        if (system) playing.FollowDefault(devices);
+                        systemUsed |= playing.Active;
+                        if (voice.Active) voice.FollowDefault(devices);
                         sinceCheck = Stopwatch.StartNew();
                     }
                     // 留半秒等迟到的数据
                     Flush(pipe, (long)((clock.Elapsed - 0.5) * RATE));
                 }
-                foreach (AudioSource s in sources) { s.Pump(clock, this); s.Close(); }
+                playing.Pump(clock, this);
+                voice.Pump(clock, this);
+                playing.Close();
+                voice.Close();
+                micOn = false;
                 Flush(pipe, (long)Math.Round(total * RATE));
                 pipe.Close();
             }
             catch (Exception e)
             {
                 failed = true;
-                if (opened.Length == 0) Note = "录不到声音：" + e.Message;
+                if (!ready.WaitOne(0)) Note = "录不到声音：" + e.Message;
             }
             finally { ready.Set(); }
         }
@@ -822,27 +1260,29 @@ static class JsonCutRec
             total = seconds;
             stop.Set();
             if (!thread.Join(20000) || failed) { try { enc.Process.Kill(); } catch (Exception) { } return false; }
-            return enc.Wait() && File.Exists(path) && new FileInfo(path).Length > 0;
+            return enc.Wait() && Recorded.Length > 0 && File.Exists(path) && new FileInfo(path).Length > 0;
         }
     }
 
     // ---------------- 悬浮球 ----------------
-    /// 录制时的置顶小球：点一下暂停 / 继续，移上去露出停止键，可拖动。不抢焦点，也不进录像
+    /// 录制时的置顶小球：点一下暂停 / 继续，移上去露出麦克风开关和停止键，可拖动。不抢焦点，也不进录像
     sealed class Ball : Form
     {
-        const int W = 420, H = 128, R = 27, CY = 36, STOP = 50, TIP = 220;   // 96 DPI 下的尺寸：球心在 (W/2, CY)，停止键离它 STOP
+        const int W = 420, H = 128, R = 27, CY = 36, MIC = 50, STOP = 94, TIP = 220;   // 96 DPI 下的尺寸：球心在 (W/2, CY)，麦克风、停止键离它 MIC、STOP
         static readonly IntPtr TOPMOST = new IntPtr(-1);
 
         readonly RecClock clock;
         readonly float scale;
         readonly Canvas canvas;
         readonly Bitmap surface;
-        readonly string tip;            // 开录时要让用户知道的事，在球下面显示一会儿
+        readonly AudioRecorder audio;
+        string tip;                     // 要让用户知道的事，在球下面显示一会儿
+        int tipUntil = 48;
         bool hover, dragging, pressed, leftSide, hidden;
         Point grabAt;
         int beat;
 
-        public static Ball Launch(IntPtr target, RecClock clock, string tip, bool screenCapture)
+        public static Ball Launch(IntPtr target, RecClock clock, AudioRecorder audio, string tip, bool screenCapture)
         {
             Ball ball = null;
             using (ManualResetEvent ready = new ManualResetEvent(false))
@@ -851,7 +1291,7 @@ static class JsonCutRec
                 {
                     try
                     {
-                        Ball b = new Ball(target, clock, tip);
+                        Ball b = new Ball(target, clock, audio, tip);
                         b.CreateControl();
                         IntPtr h = b.Handle;
                         // WDA_EXCLUDEFROMCAPTURE（Win10 2004+）：屏幕上看得到，任何录屏都录不到
@@ -872,9 +1312,11 @@ static class JsonCutRec
             return ball != null && !ball.hidden ? ball : null;
         }
 
-        Ball(IntPtr target, RecClock clock, string tip)
+        Ball(IntPtr target, RecClock clock, AudioRecorder audio, string tip)
         {
             this.clock = clock;
+            this.audio = audio;
+            if (audio != null) audio.MicFailed = delegate(string why) { Post(delegate { this.tip = why; tipUntil = beat + 32; Draw(); }); };
             this.tip = tip;
             uint dpi = 96, dpiY;
             try { if (GetDpiForMonitor(MonitorFromWindow(target, 1), 0, out dpi, out dpiY) != 0) dpi = 96; }
@@ -945,7 +1387,7 @@ static class JsonCutRec
         protected override void OnMouseEnter(EventArgs e)
         {
             // 贴着屏幕右边时，停止键从左边出来
-            leftSide = Left + S(W / 2f + STOP + 20) > Screen.FromHandle(Handle).Bounds.Right;
+            leftSide = Left + S(W / 2f + STOP + 24) > Screen.FromHandle(Handle).Bounds.Right;
             hover = true;
             Draw();
         }
@@ -974,6 +1416,7 @@ static class JsonCutRec
             {
                 if (Within(grabAt, W / 2f, R)) TogglePause();
                 else if (hover && Within(grabAt, W / 2f + (leftSide ? -STOP : STOP), 22)) stopRequested = true;
+                else if (hover && audio != null && Within(grabAt, W / 2f + (leftSide ? -MIC : MIC), 21)) audio.ToggleMic();
             }
             hover = ClientRectangle.Contains(e.Location);
             Draw();
@@ -982,7 +1425,7 @@ static class JsonCutRec
         void Draw()
         {
             if (IsDisposed) return;
-            bool paused = PauseWanted();
+            bool paused = PauseWanted(), micOn = audio != null && audio.MicOn;
             using (Graphics g = Graphics.FromImage(surface))
             {
                 g.Clear(Color.Transparent);
@@ -999,6 +1442,12 @@ static class JsonCutRec
                     using (Brush b = new SolidBrush(Color.FromArgb(235, 17, 24, 39))) g.FillEllipse(b, sx - 22, cy - 22, 44, 44);
                     using (Brush b = new SolidBrush(Color.FromArgb(239, 68, 68))) g.FillEllipse(b, sx - 16, cy - 16, 32, 32);
                     g.FillRectangle(Brushes.White, sx - 5, cy - 5, 10, 10);
+                    if (audio != null)
+                    {
+                        float mx = cx + (leftSide ? -MIC : MIC);
+                        using (Brush b = new SolidBrush(micOn ? Green : Color.FromArgb(75, 85, 99))) g.FillEllipse(b, mx - 16, cy - 16, 32, 32);
+                        DrawMic(g, mx, cy, 1, !micOn);
+                    }
                 }
                 using (Brush b = new SolidBrush(Color.FromArgb(240, 17, 24, 39))) g.FillEllipse(b, cx - R, cy - R, R * 2, R * 2);
                 using (Pen p = new Pen(ring, 3)) g.DrawEllipse(p, cx - R + 1.5f, cy - R + 1.5f, R * 2 - 3, R * 2 - 3);
@@ -1025,9 +1474,31 @@ static class JsonCutRec
                     center.Alignment = StringAlignment.Center;
                     g.DrawString(text, f, Brushes.White, new RectangleF(cx - R, cy + 3, R * 2, 16), center);
                 }
-                if (tip.Length > 0 && beat < 48) DrawTip(g, cx, cy + R + 7);
+                if (micOn && !hover)
+                {
+                    using (Brush b = new SolidBrush(Color.FromArgb(17, 24, 39))) g.FillEllipse(b, cx + 9, cy - R - 3, 22, 22);
+                    using (Brush b = new SolidBrush(Green)) g.FillEllipse(b, cx + 11, cy - R - 1, 18, 18);
+                    DrawMic(g, cx + 20, cy - R + 8, 0.62f, false);
+                }
+                if (tip.Length > 0 && beat < tipUntil) DrawTip(g, cx, cy + R + 7);
             }
             Present();
+        }
+
+        static readonly Color Green = Color.FromArgb(22, 163, 74);
+
+        /// 白色话筒，关着时加一道斜杠
+        static void DrawMic(Graphics g, float x, float y, float k, bool off)
+        {
+            using (Pen p = new Pen(Color.White, 2 * k))
+            using (Pen body = new Pen(Color.White, 7 * k))
+            {
+                body.StartCap = body.EndCap = p.StartCap = p.EndCap = LineCap.Round;
+                g.DrawLine(body, x, y - 5 * k, x, y - 1 * k);
+                g.DrawArc(p, x - 6.5f * k, y - 7.5f * k, 13 * k, 13 * k, 10, 160);
+                g.DrawLine(p, x, y + 5.5f * k, x, y + 9 * k);
+                if (off) g.DrawLine(p, x - 9 * k, y - 9 * k, x + 9 * k, y + 9 * k);
+            }
         }
 
         void DrawTip(Graphics g, float cx, float y)
@@ -1252,174 +1723,179 @@ static class JsonCutRec
         {
             grab.Target = target;
             grab.Cursor = !o.ContainsKey("no-cursor");
-            grab.ChooseEngine();
-            Rectangle area;
-            Canvas first = grab.Grab(out area);
-            if (first == null) throw new Exception("拿不到窗口画面（窗口已最小化、被关闭，或屏幕处于锁定状态）");
+            grab.Force = Get(o, "engine") ?? "";
+            Size area = grab.ChooseEngine();
+            if (area.IsEmpty) throw new Exception("拿不到窗口画面（窗口已最小化、被关闭，或屏幕处于锁定状态）");
 
             st.Width = Math.Max(2, area.Width & ~1);
             st.Height = Math.Max(2, area.Height & ~1);
-            st.Engine = target == IntPtr.Zero ? "screen" : grab.FromScreen ? "screen-region" : "printwindow";
+            st.Engine = grab.Engine;
+            st.EngineNote = grab.GpuError;
 
-            using (Canvas canvas = new Canvas(st.Width, st.Height))
+            // 边录边写分片 MP4：进程被强杀时已录部分仍能抢救出来，正常收尾再转 faststart
+            string part = output + ".part.mp4";
+            Directory.CreateDirectory(Path.GetDirectoryName(output));
+            Ffmpeg enc = new Ffmpeg(ffmpeg, true,
+                "-y", "-hide_banner", "-loglevel", "error",
+                "-f", "rawvideo", "-pix_fmt", "bgra", "-s", st.Width + "x" + st.Height, "-r", fps.ToString(inv), "-i", "-",
+                "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
+                "-g", (fps * 2).ToString(inv), "-movflags", "+frag_keyframe+empty_moov", "-f", "mp4", part);
+            FrameWriter writer = new FrameWriter(((FileStream)enc.Process.StandardInput.BaseStream).SafeFileHandle, st.Width, st.Height);
+            Canvas canvas = writer.Take(1000);
+            if (grab.Fill(canvas) != 1) throw new Exception("拿不到窗口画面（窗口已最小化、被关闭，或屏幕处于锁定状态）");
+
+            RecClock clock = new RecClock();
+            AudioRecorder audio = null;
+            string audioPart = output + ".part.aac";
+            if (o.ContainsKey("audio") || o.ContainsKey("mic") || o.ContainsKey("ball"))
             {
-                Compose(first, area, canvas);
-                byte[] frame = new byte[st.Width * st.Height * 4];
-                Marshal.Copy(canvas.Bits, frame, 0, frame.Length);
-
-                // 边录边写分片 MP4：进程被强杀时已录部分仍能抢救出来，正常收尾再转 faststart
-                string part = output + ".part.mp4";
-                Directory.CreateDirectory(Path.GetDirectoryName(output));
-                Ffmpeg enc = new Ffmpeg(ffmpeg, true,
-                    "-y", "-hide_banner", "-loglevel", "error",
-                    "-f", "rawvideo", "-pix_fmt", "bgra", "-s", st.Width + "x" + st.Height, "-r", fps.ToString(inv), "-i", "-",
-                    "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p",
-                    "-g", (fps * 2).ToString(inv), "-movflags", "+frag_keyframe+empty_moov", "-f", "mp4", part);
-
-                RecClock clock = new RecClock();
-                AudioRecorder audio = null;
-                string audioPart = output + ".part.aac";
-                if (o.ContainsKey("audio") || o.ContainsKey("mic"))
-                {
-                    audio = new AudioRecorder(clock, ffmpeg, audioPart, o.ContainsKey("audio"), o.ContainsKey("mic"));
-                    st.Audio = audio.Open();
-                    st.AddNote(audio.Note);
-                    if (st.Audio.Length == 0) audio = null;
-                }
-
-                StartHotkey();
-                timeBeginPeriod(1);
-                Ball ball = o.ContainsKey("ball") ? Ball.Launch(target, clock, st.Note, target == IntPtr.Zero || grab.FromScreen) : null;
-                clock.Resume();
-                st.State = "recording";
-                st.Write();
-
-                Thread heartbeat = new Thread(delegate()
-                {
-                    while (st.State == "recording" || st.State == "finishing")
-                    {
-                        if (st.State == "recording") st.Elapsed = clock.Elapsed;
-                        st.Write();
-                        Thread.Sleep(400);
-                    }
-                });
-                heartbeat.IsBackground = true;
-                heartbeat.Start();
-
-                bool watchFocus = target != IntPtr.Zero && IsForeground(target);
-                long maxFrames = duration > 0 ? Math.Max(1, (long)Math.Round(duration * fps)) : long.MaxValue;
-                bool broken = false;
-                int failures = 0;
-                Stream pipe = enc.Process.StandardInput.BaseStream;
-                try
-                {
-                    pipe.Write(frame, 0, frame.Length);
-                    st.Frames = 1;
-                    while (st.Frames < maxFrames)
-                    {
-                        if (stopRequested || (stopFile != null && File.Exists(stopFile))) break;
-                        if (target != IntPtr.Zero && !IsWindow(target)) break;
-                        if (enc.Process.HasExited) { broken = true; break; }
-
-                        // 记下开录后第一次失去焦点是被谁拿走的，「点不动」时用 jsoncut record status 查
-                        if (watchFocus && !IsForeground(target))
-                        {
-                            watchFocus = false;
-                            st.Focus += "；第 " + clock.Elapsed.ToString("0.0", inv) + " 秒前台换成「" + TitleOf(GetForegroundWindow()) + "」";
-                        }
-
-                        if (PauseWanted() != clock.Paused)
-                        {
-                            if (clock.Paused) clock.Resume(); else clock.Pause();
-                            st.Paused = clock.Paused;
-                            st.Elapsed = clock.Elapsed;
-                            st.Write();
-                        }
-                        if (clock.Paused) { Thread.Sleep(20); continue; }
-
-                        double now = clock.Elapsed;
-                        long due = Math.Min(maxFrames, (long)(now * fps) + 1);
-                        if (st.Frames >= due)
-                        {
-                            Thread.Sleep(Math.Max(1, Math.Min(50, (int)((st.Frames / (double)fps - now) * 1000))));
-                            continue;
-                        }
-
-                        Canvas c = grab.Grab(out area);
-                        if (c != null)
-                        {
-                            Compose(c, area, canvas);
-                            Marshal.Copy(canvas.Bits, frame, 0, frame.Length);
-                            failures = 0;
-                        }
-                        else if (target != IntPtr.Zero && !IsIconic(target) && !grab.FromScreen && ++failures > fps)
-                        {
-                            grab.FromScreen = true;
-                            st.Engine = "screen-region";
-                            if (ball != null) ball.OnScreenCapture();
-                        }
-
-                        // 抓得慢就用同一帧补齐时间槽，保证成片时长等于实际时长
-                        due = Math.Min(maxFrames, (long)(clock.Elapsed * fps) + 1);
-                        for (int burst = 0; st.Frames < due && burst < fps; burst++)
-                        {
-                            pipe.Write(frame, 0, frame.Length);
-                            st.Frames++;
-                        }
-                    }
-                    clock.Pause();
-                    if (ball != null) ball.Dismiss();
-                    long end = duration > 0 && st.Frames >= maxFrames ? maxFrames
-                        : Math.Min(maxFrames, (long)Math.Round(clock.Elapsed * fps));
-                    st.Elapsed = clock.Elapsed;
-                    st.Paused = false;
-                    st.State = "finishing";
-                    st.Write();
-                    while (!broken && st.Frames < end)
-                    {
-                        pipe.Write(frame, 0, frame.Length);
-                        st.Frames++;
-                    }
-                }
-                catch (IOException) { broken = true; }
-                st.Paused = false;
-                st.State = "finishing";
-                clock.Pause();
-                if (ball != null) ball.Dismiss();
-
-                try { enc.Process.StandardInput.Close(); }
-                catch (IOException) { broken = true; }
-                bool ok = enc.Wait() && !broken;
-                bool sound = audio != null && audio.Finish((double)st.Frames / fps);
-                if (audio != null && !sound) { st.AddNote("声音录制中断，成片没有声音"); st.Audio = ""; File.Delete(audioPart); }
-
-                if (File.Exists(part) && new FileInfo(part).Length > 0)
-                {
-                    bool muxed = sound && new Ffmpeg(ffmpeg, false, "-y", "-hide_banner", "-loglevel", "error",
-                        "-i", part, "-i", audioPart, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-bsf:a", "aac_adtstoasc",
-                        "-movflags", "+faststart", output).Wait();
-                    if (sound && !muxed) { st.AddNote("声音没能合进视频，单独存在 " + audioPart); st.Audio = ""; }
-                    if (muxed) File.Delete(audioPart);
-                    if (!muxed) muxed = new Ffmpeg(ffmpeg, false, "-y", "-hide_banner", "-loglevel", "error",
-                        "-i", part, "-c", "copy", "-movflags", "+faststart", output).Wait();
-                    if (muxed) File.Delete(part);
-                    else if (ok) { File.Delete(output); File.Move(part, output); }
-                }
-
-                st.Elapsed = (double)st.Frames / fps;
-                if (ok && File.Exists(output))
-                {
-                    st.State = "done";
-                }
-                else
-                {
-                    st.Error = "FFmpeg 编码失败：" + enc.Tail();
-                    st.State = "error";
-                }
-                heartbeat.Join(2000);
-                st.Write();
-                return st.State == "done" ? 0 : 1;
+                audio = new AudioRecorder(clock, ffmpeg, audioPart, o.ContainsKey("audio"), o.ContainsKey("mic"), o.ContainsKey("ball"));
+                if (!audio.Open()) audio = null;
+                else { st.Audio = audio.Recorded; st.Mic = audio.MicOn; }
+                if (audio != null) st.AddNote(audio.Note);
             }
+
+            StartHotkey();
+            timeBeginPeriod(1);
+            Ball ball = o.ContainsKey("ball") ? Ball.Launch(target, clock, audio, st.Note, grab.ReadsScreen) : null;
+            clock.Resume();
+            st.State = "recording";
+            st.Write();
+
+            Thread heartbeat = new Thread(delegate()
+            {
+                while (st.State == "recording" || st.State == "finishing")
+                {
+                    if (st.State == "recording")
+                    {
+                        st.Elapsed = clock.Elapsed;
+                        st.WriteMs = writer.AverageMs;
+                        if (audio != null) { st.Audio = audio.Recorded; st.Mic = audio.MicOn; }
+                    }
+                    st.Write();
+                    Thread.Sleep(400);
+                }
+            });
+            heartbeat.IsBackground = true;
+            heartbeat.Start();
+
+            bool watchFocus = target != IntPtr.Zero && IsForeground(target);
+            bool readsScreen = grab.ReadsScreen;
+            long maxFrames = duration > 0 ? Math.Max(1, (long)Math.Round(duration * fps)) : long.MaxValue;
+            bool broken = false;
+            int failures = 0;
+            long grabTicks = 0, grabs = 0;
+            Thread.CurrentThread.Priority = ThreadPriority.Highest;   // 游戏占满 CPU 时也要按时抓
+            writer.Put(canvas, 1);
+            canvas = null;
+            st.Frames = st.Fresh = 1;
+            while (st.Frames < maxFrames)
+            {
+                if (stopRequested || (stopFile != null && File.Exists(stopFile))) break;
+                if (target != IntPtr.Zero && !IsWindow(target)) break;
+                if (writer.Broken || enc.Process.HasExited) { broken = true; break; }
+
+                // 记下开录后第一次失去焦点是被谁拿走的，「点不动」时用 jsoncut record status 查
+                if (watchFocus && !IsForeground(target))
+                {
+                    watchFocus = false;
+                    st.Focus += "；第 " + clock.Elapsed.ToString("0.0", inv) + " 秒前台换成「" + TitleOf(GetForegroundWindow()) + "」";
+                }
+
+                if (PauseWanted() != clock.Paused)
+                {
+                    if (clock.Paused) clock.Resume(); else clock.Pause();
+                    st.Paused = clock.Paused;
+                    st.Elapsed = clock.Elapsed;
+                    st.Write();
+                }
+                grab.Idle();
+                if (clock.Paused) { Thread.Sleep(20); continue; }
+
+                double now = clock.Elapsed;
+                long due = Math.Min(maxFrames, (long)(now * fps) + 1);
+                if (st.Frames >= due)
+                {
+                    Thread.Sleep(Math.Max(1, Math.Min(8, (int)((st.Frames / (double)fps - now) * 1000))));
+                    continue;
+                }
+
+                if (canvas == null) canvas = writer.Take(50);
+                if (canvas == null) continue;   // 编码跟不上，等它腾出画布；欠下的帧由下一张补齐
+                long from = Stopwatch.GetTimestamp();
+                int got = grab.Fill(canvas);
+                grabTicks += Stopwatch.GetTimestamp() - from;
+                st.GrabMs = grabTicks * 1000.0 / Stopwatch.Frequency / ++grabs;
+                if (got == 1) { st.Fresh++; failures = 0; }
+                else if (got < 0 && target != IntPtr.Zero && !IsIconic(target) && !grab.FromScreen && ++failures > fps) grab.FromScreen = true;
+                st.Engine = grab.Engine;
+                st.EngineNote = grab.GpuError;
+                if (grab.ReadsScreen && !readsScreen)
+                {
+                    readsScreen = true;
+                    if (ball != null) ball.OnScreenCapture();
+                }
+
+                // 抓得慢就用同一帧补齐时间槽，保证成片时长等于实际时长
+                due = Math.Min(maxFrames, (long)(clock.Elapsed * fps) + 1);
+                int times = (int)Math.Min(due - st.Frames, fps);
+                writer.Put(got == 1 ? canvas : null, times);
+                if (got == 1) canvas = null;
+                st.Frames += times;
+                st.Repeated += times - 1;
+            }
+            clock.Pause();
+            if (ball != null) ball.Dismiss();
+            long end = duration > 0 && st.Frames >= maxFrames ? maxFrames
+                : Math.Min(maxFrames, (long)Math.Round(clock.Elapsed * fps));
+            st.Elapsed = clock.Elapsed;
+            st.Paused = false;
+            st.Mic = false;
+            st.State = "finishing";
+            st.Write();
+            if (st.Frames < end) { writer.Put(null, (int)(end - st.Frames)); st.Frames = end; }
+            writer.Finish();
+            broken |= writer.Broken;
+            st.WriteMs = writer.AverageMs;
+
+            try { enc.Process.StandardInput.Close(); }
+            catch (IOException) { broken = true; }
+            bool ok = enc.Wait() && !broken;
+            bool sound = audio != null && audio.Finish((double)st.Frames / fps);
+            st.Audio = audio != null ? audio.Recorded : "";
+            if (audio != null && !sound)
+            {
+                if (st.Audio.Length > 0) st.AddNote("声音录制中断，成片没有声音");
+                st.Audio = "";
+                File.Delete(audioPart);
+            }
+
+            if (File.Exists(part) && new FileInfo(part).Length > 0)
+            {
+                bool muxed = sound && new Ffmpeg(ffmpeg, false, "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", part, "-i", audioPart, "-map", "0:v:0", "-map", "1:a:0", "-c", "copy", "-bsf:a", "aac_adtstoasc",
+                    "-movflags", "+faststart", output).Wait();
+                if (sound && !muxed) { st.AddNote("声音没能合进视频，单独存在 " + audioPart); st.Audio = ""; }
+                if (muxed) File.Delete(audioPart);
+                if (!muxed) muxed = new Ffmpeg(ffmpeg, false, "-y", "-hide_banner", "-loglevel", "error",
+                    "-i", part, "-c", "copy", "-movflags", "+faststart", output).Wait();
+                if (muxed) File.Delete(part);
+                else if (ok) { File.Delete(output); File.Move(part, output); }
+            }
+
+            st.Elapsed = (double)st.Frames / fps;
+            if (ok && File.Exists(output))
+            {
+                st.State = "done";
+            }
+            else
+            {
+                st.Error = "FFmpeg 编码失败：" + enc.Tail();
+                st.State = "error";
+            }
+            heartbeat.Join(2000);
+            st.Write();
+            return st.State == "done" ? 0 : 1;
         }
     }
 
@@ -1442,7 +1918,7 @@ static class JsonCutRec
             if (cmd == "list") return RunList();
             if (cmd == "thumb") return RunThumb(ParseArgs(args));
             if (cmd == "record") return RunRecord(ParseArgs(args));
-            PrintErr("用法: JsonCutRec list | thumb --hwnd N --out x.jpg [--max 360] | record (--hwnd N|--title 子串|--screen) --out x.mp4 --ffmpeg 路径 --stop-file 路径 --status-file 路径 [--pause-file 路径] [--fps 30] [--duration 秒] [--audio] [--mic] [--ball] [--no-cursor] [--no-focus]");
+            PrintErr("用法: JsonCutRec list | thumb --hwnd N --out x.jpg [--max 360] | record (--hwnd N|--title 子串|--screen) --out x.mp4 --ffmpeg 路径 --stop-file 路径 --status-file 路径 [--pause-file 路径] [--fps 30] [--duration 秒] [--audio] [--mic] [--ball] [--no-cursor] [--no-focus] [--engine wgc|printwindow]");
             return 64;
         }
         catch (Exception e)

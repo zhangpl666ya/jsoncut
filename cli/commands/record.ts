@@ -100,9 +100,10 @@ export const record: Command = async (input: Input) => {
         state.paused ? '已暂停（jsoncut record resume 继续）' : label,
         state.targetTitle ? `目标：${state.targetTitle}` : '',
         state.status === 'recording' && state.elapsedSec !== undefined ? `已录 ${fmtSec(state.elapsedSec)}` : '',
-        SOUND[state.audio ?? ''] ? `声音：${SOUND[state.audio ?? '']}` : '',
+        SOUND[state.audio ?? ''] ? `声音：${SOUND[state.audio ?? '']}${state.status === 'recording' && state.mic ? '（正在收麦克风）' : ''}` : '',
         state.outputPath ? `文件：${state.outputPath}` : '',
         state.focus ? `焦点：${state.focus}` : '',
+        state.capture ? `画面：${state.capture}` : '',
         state.note ?? '',
         state.error ? `错误：${state.error}` : '',
       ]
