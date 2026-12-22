@@ -829,32 +829,3 @@ export function assertSceneOutput(outputPath: string): void {
     throw new Error(`代码镜头的 src 指向了已有文件 ${outputPath}，为避免覆盖素材未渲染。请改为 ./.jsoncut/scenes/<素材名>.mp4。`);
   }
 }
-
-/** 渲染工程里所有过期的代码镜头，返回重渲过的 assetId */
-export async function renderStaleScenes(
-  project: ProjectData,
-  projectDir: string,
-  onProgress?: (assetId: string, percent: number) => void
-): Promise<string[]> {
-  const rendered: string[] = [];
-  const failed: string[] = [];
-  for (const [assetId, asset] of Object.entries(project.assets ?? {})) {
-    if (!asset.scene) continue;
-    try {
-      const outputPath = path.resolve(projectDir, asset.src);
-      assertSceneOutput(outputPath);
-      const { cached } = await renderScene({
-        spec: asset.scene,
-        projectDir,
-        meta: project.meta,
-        outputPath,
-        onProgress: (p) => onProgress?.(assetId, p),
-      });
-      if (!cached) rendered.push(assetId);
-    } catch (err) {
-      failed.push(`${assetId}：${(err as Error).message}`);
-    }
-  }
-  if (failed.length) throw new Error(`代码镜头渲染失败\n${failed.join('\n')}`);
-  return rendered;
-}

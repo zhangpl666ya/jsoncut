@@ -237,7 +237,7 @@ async function inspect(project: unknown, projectDir: string, add: Add): Promise<
       if (!isObj(note)) continue;
       claim(note.id, '批注');
       if (!note.resolved) {
-        add('info', 'open-annotation', `未处理批注：${String(note.text ?? '')}`, '按批注修改后把它的 resolved 设为 true', {
+        add('info', 'open-annotation', `未处理批注：${String(note.text ?? '')}`, `改完后运行 jsoncut notes done ${note.id}（或把它的 resolved 设为 true）`, {
           time: isNum(note.time) ? note.time : 0,
           ...(typeof note.clipId === 'string' ? { clipId: note.clipId } : {}),
         });

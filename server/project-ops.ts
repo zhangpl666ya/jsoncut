@@ -206,12 +206,45 @@ async function probeVisualSize(filePath: string): Promise<{ width: number; heigh
   return rotated ? { width: height, height: width } : { width, height };
 }
 
+/** 把 at 秒及之后的片段和批注整体挪动，所有轨道保持同步 */
+function shiftFrom(project: ProjectData, at: number, delta: number, except?: string): number {
+  let moved = 0;
+  for (const track of project.tracks) {
+    for (const clip of track.clips) {
+      if (clip.id === except || clip.start < at - 0.01) continue;
+      assertUnlocked(track);
+      clip.start = r2(Math.max(0, clip.start + delta));
+      moved++;
+    }
+    sortClips(track);
+  }
+  for (const note of project.annotations ?? []) {
+    if (note.time < at - 0.01) continue;
+    note.time = r2(Math.max(0, note.time + delta));
+    if (note.endTime !== undefined) note.endTime = r2(Math.max(0, note.endTime + delta));
+  }
+  return moved;
+}
+
+/** 在 at 处空出一段时间，之后的内容整体后移；配乐、字幕跨过这一点时保持不动 */
+export function openGap(project: ProjectData, at: number, duration: number): { project: ProjectData; moved: number } {
+  const next = structuredClone(project);
+  for (const track of next.tracks) {
+    if (track.type !== 'video') continue;
+    const crossing = track.clips.find((c) => c.start < at - 0.01 && clipEnd(c) > at + 0.01);
+    if (crossing) throw new Error(`片段「${crossing.id}」跨过 ${r2(at)} 秒，先在这里切开再插入。`);
+  }
+  return { moved: shiftFrom(next, at, duration), project: next };
+}
+
 export interface AddMediaOptions {
   /** 绝对路径；写入工程时若位于工程目录内则转成 ./ 相对路径 */
   filePath: string;
   projectDir: string;
   /** 秒；省略或 'end' = 接在同类轨道末尾 */
   at?: number | 'end';
+  /** 与数字 at 连用：先把 at 之后的内容整体后移，再放进去 */
+  insert?: boolean;
   duration?: number;
   trimStart?: number;
   track?: string;
@@ -229,7 +262,7 @@ export async function addMedia(project: ProjectData, opts: AddMediaOptions): Pro
     throw new Error(`不支持 ${ext || '无扩展名'} 文件，可用格式：${Object.keys(MEDIA_EXT).map((e) => e.slice(1)).join(' / ')}。`);
   }
 
-  const next = structuredClone(project);
+  let next = structuredClone(project);
   const fileName = path.basename(abs, path.extname(abs));
   const slug = slugify(fileName, kind);
 
@@ -264,12 +297,18 @@ export async function addMedia(project: ProjectData, opts: AddMediaOptions): Pro
   duration = r2(duration);
   if (!(duration > 0)) throw new Error('时长必须大于 0 秒。');
 
+  let note = '';
+  if (opts.insert && typeof opts.at === 'number') {
+    const gap = openGap(next, opts.at, duration);
+    next = gap.project;
+    if (gap.moved) note = `（后面 ${gap.moved} 个片段后移 ${duration} 秒）`;
+  }
+
   const trackType: Track['type'] = asset.type === 'audio' ? 'audio' : 'video';
   let track = pickTrack(next, trackType, opts.track);
   assertUnlocked(track);
 
   let start: number;
-  let note = '';
   if (opts.at === undefined || opts.at === 'end') {
     start = r2(track.clips.reduce((m, c) => Math.max(m, c.start + c.duration), 0));
   } else {
@@ -497,12 +536,14 @@ export function exportSrt(project: ProjectData): string {
 
 // ---------- 片段编辑 ----------
 
-export function updateClip(project: ProjectData, clipId: string, patch: Partial<Clip>): OpResult {
+/** ripple：片段结尾变动多少，后面所有轨道的内容就跟着挪多少 */
+export function updateClip(project: ProjectData, clipId: string, patch: Partial<Clip>, opts: { ripple?: boolean } = {}): OpResult {
   const next = structuredClone(project);
   const { track, clip } = findClip(next, clipId);
   assertUnlocked(track);
   if (patch.id !== undefined && patch.id !== clipId) throw new Error('片段 id 不能修改。');
 
+  const before = { end: clipEnd(clip), source: clip.duration * (clip.speed ?? 1) };
   const target = clip as unknown as Record<string, unknown>;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
@@ -528,6 +569,17 @@ export function updateClip(project: ProjectData, clipId: string, patch: Partial<
   const notes: string[] = [];
   const asset = clip.assetId ? next.assets[clip.assetId] : undefined;
   if (clip.assetId && !asset) throw new Error(`素材「${clip.assetId}」不存在。`);
+  if (asset?.scene && patch.duration !== undefined) {
+    // 镜头本来就是按时长渲的：改片段时长等于改镜头时长，动画会按新时长重新安排
+    const trim = clip.trimStart ?? 0;
+    const wanted = r2(trim + clip.duration * (clip.speed ?? 1));
+    const alone = allClips(next).filter((c) => c.assetId === clip.assetId).length === 1;
+    const whole = alone && trim === 0 && Math.abs(before.source - asset.scene.duration) < 0.05;
+    if (wanted > asset.scene.duration + 0.01 || (whole && wanted < asset.scene.duration - 0.01)) {
+      asset.scene.duration = asset.duration = wanted;
+      notes.push(`代码镜头同步改为 ${wanted} 秒，会重新渲染`);
+    }
+  }
   if (asset && asset.type !== 'image' && asset.duration) {
     const max = r2((asset.duration - (clip.trimStart ?? 0)) / (clip.speed ?? 1));
     if (max < 0.05) throw new Error(`trimStart 已超过素材时长 ${asset.duration} 秒。`);
@@ -535,6 +587,11 @@ export function updateClip(project: ProjectData, clipId: string, patch: Partial<
       clip.duration = max;
       notes.push(`素材长度不够，时长已收到 ${max} 秒`);
     }
+  }
+  const delta = r2(clipEnd(clip) - before.end);
+  if (opts.ripple && delta) {
+    const moved = shiftFrom(next, before.end, delta, clipId);
+    if (moved) notes.push(`后面 ${moved} 个片段${delta > 0 ? '后移' : '前移'} ${Math.abs(delta)} 秒`);
   }
   const clash = track.clips.find((c) => c !== clip && overlapsAny([c], clip.start, clip.duration));
   if (clash && (patch.start !== undefined || patch.duration !== undefined || patch.speed !== undefined)) {
@@ -825,6 +882,10 @@ export function reframe(project: ProjectData, size: { width: number; height: num
   }
   next.meta.width = W;
   next.meta.height = H;
+  for (const asset of Object.values(next.assets)) {
+    // 横竖两个工程常放在同一目录，产物分开放，否则会互相覆盖
+    if (asset.scene) asset.src = asset.src.replace(/(\.jsoncut\/scenes\/.+?)(_\d+x\d+)?\.mp4$/, `$1_${W}x${H}.mp4`);
+  }
   const kx = W / oldW;
   const ky = H / oldH;
   const textScale = Math.min(W, H) / Math.min(oldW, oldH);
@@ -942,7 +1003,7 @@ export function describeProject(project: ProjectData, projectPath: string): stri
   }
   const notes = (project.annotations ?? []).filter((n) => !n.resolved);
   if (notes.length) {
-    lines.push(`未处理批注 ${notes.length} 条（处理后把 resolved 设为 true）：`);
+    lines.push(`未处理批注 ${notes.length} 条（改完后 jsoncut notes done <id|all>）：`);
     for (const n of notes) {
       const where = [n.clipId && `片段=${n.clipId}`, n.x !== undefined && `位置=${n.x},${n.y}`].filter(Boolean).join(' ');
       lines.push(`  ${n.id}  ${n.time}${n.endTime !== undefined ? `-${n.endTime}` : ''}s  ${n.text.replace(/\s*\n\s*/g, ' ')}  ${where}`.trimEnd());

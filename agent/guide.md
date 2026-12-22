@@ -44,6 +44,8 @@ id 从 `jsoncut status` 里抄，下面的 `<id>` 换成真实值：
 
 ```sh
 jsoncut set <id> start=2 duration=3 volume=0.5
+jsoncut set <id> duration=4.5 --ripple # 改时长，后面所有轨道跟着挪；代码镜头会按新时长重渲
+jsoncut add intro.mp4 --at 0 --insert  # 插到 0 秒处，后面整体后移；scene add 也支持
 jsoncut set <id> transform.scale=1.2 transform.x=-200
 jsoncut set <id> transitionIn.type=dissolve transitionIn.duration=0.4
 jsoncut set <id> motion.from.scale=1 motion.to.scale=1.12
@@ -52,8 +54,10 @@ jsoncut split <id> 6.5                 # 时间线上的绝对秒数
 jsoncut rm <id> --ripple               # 删掉并让后面的前移
 jsoncut silence <id> --dry-run         # 口播去静音：先看能剪多少，再去掉 --dry-run
 jsoncut subs import captions.srt       # 支持 srt / vtt；subs export -o out.srt
-jsoncut reframe 9:16 -o vertical.json  # 另存竖版；不带 -o 会改当前工程
+jsoncut reframe 9:16 -o vertical.json  # 另存竖版；不带 -o 会改当前工程。改完看 sheet
 ```
+
+`reframe` 默认把视频和图片裁切铺满，图表、代码、录屏的两侧会被裁掉：这类内容用 `--mode fit` 完整保留，或按新画幅重新生成。代码镜头会按新画幅重渲，不用管。
 
 `jsoncut text` 的样式 `--preset`：`clean` 白底深字（默认）、`dark` 深底白字、`bold` 短视频粗描边、`title` 居中大标题、`minimal` 细字无底。
 位置用 `--x/--y`。同一时间点已有字幕时会自动放到另一条轨。
@@ -93,7 +97,7 @@ jsoncut scene render                      # 改完 HTML 后重渲（窗口开着
 ```
 
 参数写进文件，避免命令行引号问题：新建 `props.json`，内容如 `{"title":"发布日","subtitle":"v2 上线"}`，然后
-`jsoncut scene add template:title --props-file props.json`。
+`jsoncut scene add template:title --props-file props.json`。加入前想先看：`jsoncut scene frame template:title 0,2 --props-file props.json`。
 改已有镜头的参数：改工程里 `assets.<id>.scene.props` 再 `jsoncut scene render`。
 
 内置模板的 `accent` 参数控制强调色（十六进制）。同一支片子里所有镜头保持同一个 `accent`。

@@ -20,7 +20,7 @@ import { samePath } from '../client.ts';
 import { loadCurrent, saveProject } from '../project-file.ts';
 import { CliError } from '../types.ts';
 import type { Command, Input, Output } from '../types.ts';
-import { bool, didYouMean, fmtSec, num, parseSeconds, requireFile, resolvePath, str } from '../util.ts';
+import { bool, didYouMean, fmtSec, insertFlag, num, parseSeconds, requireFile, resolvePath, str } from '../util.ts';
 
 function written(projectPath: string, result: OpResult, extra: Record<string, unknown> = {}): Output {
   return {
@@ -50,6 +50,7 @@ export const add: Command = async (input) => {
   const atRaw = str(input, 'at');
   let at = atRaw === undefined || atRaw === 'end' ? undefined : parseSeconds(atRaw, '--at');
   const duration = num(input, 'for', { min: 0.05, time: true });
+  const insert = insertFlag(input, at);
   const trimStart = num(input, 'trim', { min: 0, time: true });
   const volume = num(input, 'volume', { min: 0, max: 1.5 });
 
@@ -61,6 +62,7 @@ export const add: Command = async (input) => {
       filePath,
       projectDir: loaded.dir,
       at: at ?? 'end',
+      insert,
       duration,
       trimStart,
       volume,
@@ -179,7 +181,7 @@ export const set: Command = async (input) => {
     // updateClip 按层合并对象，删键要显式写 undefined 才能盖掉原值
     node[last] = value === null ? undefined : value;
   }
-  const result = updateClip(loaded.project, clipId, patch as Partial<Clip>);
+  const result = updateClip(loaded.project, clipId, patch as Partial<Clip>, { ripple: bool(input, 'ripple') });
   saveProject(loaded.path, result.project);
   return written(loaded.path, result);
 };
@@ -341,5 +343,12 @@ export const reframe: Command = async (input) => {
   const output = str(input, 'output');
   const target = output ? resolvePath(input, output) : loaded.path;
   saveProject(target, rebase(result.project, loaded.dir, path.dirname(target)));
-  return written(target, result, output ? { source: loaded.path } : {});
+  const out = written(target, result, output ? { source: loaded.path } : {});
+  // 图表、代码、录屏裁掉两侧就看不懂了，提醒一句比事后返工便宜
+  const { tracks, assets } = result.project;
+  const cropped = tracks.some(
+    (t) => t.type === 'video' && t.clips.some((c) => !assets[c.assetId ?? '']?.scene && (c.transform?.scale ?? 1) > 1.3)
+  );
+  if (mode !== 'fit' && cropped) out.text += '\n注意：视频和图片被裁掉了边缘，先 jsoncut sheet 看看；内容不能裁时改用 --mode fit';
+  return out;
 };

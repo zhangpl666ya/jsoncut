@@ -37,6 +37,13 @@ export function num(input: Input, name: string, opts: { min?: number; max?: numb
   return n;
 }
 
+/** --insert 要知道插在哪；返回是否插入 */
+export function insertFlag(input: Input, at: number | undefined): boolean {
+  const insert = bool(input, 'insert');
+  if (insert && at === undefined) throw new CliError('--insert 需要 --at 秒', '例如 --at 0 --insert 插到最前面');
+  return insert;
+}
+
 export function resolvePath(input: Input, p: string): string {
   return path.resolve(input.cwd, p);
 }

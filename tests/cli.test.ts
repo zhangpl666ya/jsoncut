@@ -61,6 +61,8 @@ function stopServer() {
 
 before(() => {
   for (const dir of [work, other, env.HOME!]) fs.mkdirSync(dir, { recursive: true });
+  // Windows 按 USERPROFILE 找这两个目录，不存在时 Edge 会卡在启动
+  for (const sub of ['Local', 'Roaming']) fs.mkdirSync(path.join(env.HOME!, 'AppData', sub), { recursive: true });
   ffmpeg([
     '-f', 'lavfi', '-i', 'testsrc=s=320x180:r=25:d=2',
     '-f', 'lavfi', '-i', 'anullsrc', '-shortest', '-pix_fmt', 'yuv420p', path.join(work, 'clip.mp4'),
@@ -169,7 +171,9 @@ describe('jsoncut 命令行', () => {
     const dir = path.join(other, 'scenes');
     ok(['new', dir, '--size', '320x180'], other);
     ok(['scene', 'new', 'intro'], dir);
-    assert.ok(fs.statSync(json(['scene', 'frame', 'intro.html', '0.2'], dir).images[0]).size > 100);
+    const single = json(['scene', 'frame', 'intro.html', '0.2'], dir);
+    assert.equal(single.ok, true, single.error);
+    assert.ok(fs.statSync(single.images[0]).size > 100);
     const sheet = json(['scene', 'frame', 'intro.html', '0,0.4'], dir);
     assert.deepEqual([sheet.times, sheet.images.length], [[0, 0.4], 1]);
     const added = json(['scene', 'add', 'intro.html', '--for', '0.4', '--props', '{"title":"嗨"}'], dir);
@@ -178,6 +182,22 @@ describe('jsoncut 命令行', () => {
     assert.equal(data.assets[added.assetId].scene.src, './intro.html');
     assert.ok(fs.existsSync(path.join(dir, data.assets[added.assetId].src)));
     assert.match(cli(['scene', 'add', 'template:nope'], dir).err, /可用模板/);
+
+    // 插到最前面，原来的镜头后移；删掉的镜头不再渲染
+    const first = json(['scene', 'add', 'intro.html', '--for', '0.2', '--name', '片头', '--at', '0', '--insert'], dir);
+    assert.equal(first.ok, true, first.error);
+    const starts = () => Object.fromEntries(read(path.join(dir, 'project.json')).tracks[0].clips.map((c: any) => [c.id, c.start]));
+    assert.deepEqual(starts(), { [first.clipId]: 0, [added.clipId]: 0.2 });
+    ok(['set', first.clipId, 'duration=0.3', '--ripple'], dir);
+    assert.deepEqual(starts(), { [first.clipId]: 0, [added.clipId]: 0.3 });
+    ok(['rm', added.clipId], dir);
+    assert.deepEqual(json(['scene', 'render'], dir).rendered, [first.assetId]);
+    assert.match(cli(['scene', 'add', 'intro.html', '--insert'], dir).err, /--at/);
+
+    // 横竖两个工程在同一目录，各渲各的
+    ok(['reframe', '180x320', '-o', 'v.json'], dir);
+    assert.deepEqual(json(['scene', 'render', '--project', 'v.json'], dir).rendered, [first.assetId]);
+    assert.deepEqual(json(['scene', 'render'], dir).rendered, []);
   });
 
   test('setup 预演不落盘', () => {

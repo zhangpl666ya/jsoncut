@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { ensureTrack, projectDuration } from '../../server/project-ops.ts';
+import { ensureTrack, openGap, projectDuration } from '../../server/project-ops.ts';
 import { composeGrid } from '../../server/render-frame.ts';
 import {
   assertSceneOutput,
@@ -17,9 +17,15 @@ import { loadCurrent, parseJson, saveProject } from '../project-file.ts';
 import type { Loaded } from '../project-file.ts';
 import { CliError } from '../types.ts';
 import type { Command, Input, Output } from '../types.ts';
-import { bool, didYouMean, fmtSec, num, parseSeconds, requireFile, resolvePath, str } from '../util.ts';
+import { bool, didYouMean, fmtSec, insertFlag, num, parseSeconds, requireFile, resolvePath, str } from '../util.ts';
 
 const sceneIds = (project: ProjectData) => Object.keys(project.assets).filter((id) => project.assets[id].scene);
+
+/** 时间线上用到的镜头；删掉片段后留在素材库里的不必再渲 */
+function usedSceneIds(project: ProjectData): string[] {
+  const used = new Set(project.tracks.flatMap((t) => t.clips.map((c) => c.assetId)));
+  return sceneIds(project).filter((id) => used.has(id));
+}
 
 /** 服务开着这个工程时由它渲染，两边同时渲同一个产物会互相覆盖 */
 async function renderViaServer(server: RunningServer, loaded: Loaded, ids: string[], input: Input, force: boolean): Promise<void> {
@@ -89,7 +95,7 @@ export async function ensureScenes(
   input: Input,
   opts: { assetId?: string; force?: boolean } = {}
 ): Promise<string[]> {
-  const ids = opts.assetId ? [opts.assetId] : sceneIds(loaded.project);
+  const ids = opts.assetId ? [opts.assetId] : usedSceneIds(loaded.project);
   if (!ids.length) return [];
   const server = await getServerFor(loaded.path);
   if (!server) return renderLocally(loaded, ids, input, Boolean(opts.force));
@@ -155,6 +161,7 @@ async function sceneAdd(input: Input, raw: string | undefined): Promise<Output> 
   const duration = num(input, 'for', { min: 0.1, max: 600, time: true }) ?? templateOf(src)?.duration ?? 4;
   const atRaw = str(input, 'at');
   const at = atRaw === undefined || atRaw === 'end' ? undefined : parseSeconds(atRaw, '--at');
+  const insert = insertFlag(input, at);
   const props = readProps(input) ?? templateOf(src)?.props;
   const name = str(input, 'name') || path.basename(src.replace(/^template:/, ''), '.html');
 
@@ -163,18 +170,19 @@ async function sceneAdd(input: Input, raw: string | undefined): Promise<Output> 
   let clipId: string;
   let current: Loaded;
   if (server) {
-    ({ assetId, clipId } = await request(`${server.url}/api/scenes/add`, 'POST', { src, duration, props, at, name }));
+    ({ assetId, clipId } = await request(`${server.url}/api/scenes/add`, 'POST', { src, duration, props, at, insert, name }));
     current = await loadCurrent({ ...input, flags: { ...input.flags, project: loaded.path } });
   } else {
     const slug = name.replace(/[^\w\u4e00-\u9fa5-]+/g, '_').slice(0, 40) || 'scene';
     assetId = `scene_${slug}`;
     for (let i = 2; loaded.project.assets[assetId]; i++) assetId = `scene_${slug}_${i}`;
-    const videos = loaded.project.tracks.filter((t) => t.type === 'video');
+    const base = insert ? openGap(loaded.project, at!, duration).project : loaded.project;
+    const videos = base.tracks.filter((t) => t.type === 'video');
     // 与窗口开着时服务端的放法一致：指定的时间被占了就叠到新轨道
     const free = (at === undefined ? videos.slice(0, 1) : videos).find(
       (t) => at === undefined || t.clips.every((c) => at + duration <= c.start + 0.001 || at >= c.start + c.duration - 0.001)
     );
-    const ensured = ensureTrack(loaded.project, 'video', free?.id ?? (videos.length ? `视频 ${videos.length + 1}` : undefined));
+    const ensured = ensureTrack(base, 'video', free?.id ?? (videos.length ? `视频 ${videos.length + 1}` : undefined));
     const project = ensured.project;
     const track = project.tracks.find((t) => t.id === ensured.trackId)!;
     const ids = new Set(project.tracks.flatMap((t) => t.clips.map((c) => c.id)));
@@ -261,7 +269,7 @@ async function sceneRender(input: Input, assetId: string | undefined): Promise<O
     throw new CliError(`没有代码镜头 ${assetId}`, all.length ? didYouMean(assetId, all) : '工程里还没有代码镜头');
   }
   const rendered = await ensureScenes(loaded, input, { assetId, force: bool(input, 'force') });
-  const ids = assetId ? [assetId] : all;
+  const ids = assetId ? [assetId] : usedSceneIds(loaded.project);
   const warnings = pageWarnings(loaded, ids);
   const fresh = ids.filter((id) => !rendered.includes(id));
   const lines = [

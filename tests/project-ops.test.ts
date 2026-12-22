@@ -130,6 +130,36 @@ function sample(): ProjectData {
   return p;
 }
 
+test('插入与改时长：所有轨道和批注一起挪', async () => {
+  const p = sample();
+  p.annotations = [{ id: 'n', time: 4.5, text: '慢一点' }];
+  const r = await addMedia(p, { filePath: video, projectDir: tmp, at: 0, insert: true });
+  assert.deepEqual(['a', 'b', 's'].map((id) => byId(r.project, id).start), [3, 7, 4]);
+  assert.deepEqual([byId(r.project, r.clipIds[0]).start, r.project.annotations[0].time], [0, 7.5]);
+  assert.equal(r.project.tracks.length, p.tracks.length, '腾出空间后不必另开轨道');
+  await assert.rejects(addMedia(p, { filePath: video, projectDir: tmp, at: 2, insert: true }), /「a」跨过 2 秒/);
+
+  const u = updateClip(sample(), 'a', { duration: 5.5 }, { ripple: true });
+  assert.deepEqual([byId(u.project, 'b').start, byId(u.project, 's').start], [5.5, 1]);
+  assert.equal(byId(updateClip(sample(), 'a', { duration: 3 }, { ripple: true }).project, 'b').start, 3);
+});
+
+test('代码镜头：改片段时长即改镜头时长；改画幅后产物不与原工程共用', () => {
+  const p = sample();
+  p.assets.sc = { type: 'video', src: './.jsoncut/scenes/sc.mp4', duration: 4, scene: { src: 'a.html', duration: 4 } };
+  p.tracks[0].clips[0] = { id: 'a', assetId: 'sc', start: 0, duration: 4 };
+  const longer = updateClip(p, 'a', { duration: 5 }).project;
+  assert.deepEqual([byId(longer, 'a').duration, longer.assets.sc.scene!.duration, longer.assets.sc.duration], [5, 5, 5]);
+  assert.equal(updateClip(p, 'a', { duration: 3 }).project.assets.sc.scene!.duration, 3);
+  const shared = structuredClone(p);
+  shared.tracks[0].clips.push({ id: 'c', assetId: 'sc', start: 10, duration: 4 });
+  assert.equal(updateClip(shared, 'a', { duration: 3 }).project.assets.sc.scene!.duration, 4, '别处还在用整段，不能缩短');
+
+  const vertical = reframe(p, parseSize('9:16')).project;
+  assert.equal(vertical.assets.sc.src, './.jsoncut/scenes/sc_1080x1920.mp4');
+  assert.equal(reframe(vertical, parseSize('1:1')).project.assets.sc.src, './.jsoncut/scenes/sc_1080x1080.mp4');
+});
+
 test('splitClip / updateClip / removeClips', () => {
   const s = splitClip(sample(), 'a', 1.5);
   const [head, tail] = s.clipIds.map((id) => byId(s.project, id));

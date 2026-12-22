@@ -1,10 +1,12 @@
 import { describe, test, after } from 'node:test';
 import assert from 'node:assert/strict';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { findBrowser, openPage, closeBrowser } from '../server/browser.ts';
 import type { BrowserPage } from '../server/browser.ts';
+import { getFfmpegPath } from '../server/ffmpeg.ts';
 import type { SceneTemplate } from '../server/scenes.ts';
 
 const DIR = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', 'templates', 'scenes');
@@ -102,6 +104,19 @@ async function withPage(
 }
 const shot = (page: BrowserPage) => page.screenshot({ format: 'png' });
 
+/** 两张截图最大的通道差。文字边缘的抗锯齿舍入会有十几的浮动，看不出来；状态错了会差很多 */
+function maxDiff(a: Buffer, b: Buffer): number {
+  if (a.equals(b)) return 0;
+  const [x, y] = [a, b].map(
+    (input) =>
+      spawnSync(getFfmpegPath(), ['-v', 'error', '-i', '-', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], { input, maxBuffer: 1 << 28 }).stdout
+  );
+  assert.ok(x.length > 0 && x.length === y.length, '截图解码失败');
+  let max = 0;
+  for (let i = 0; i < x.length; i++) max = Math.max(max, Math.abs(x[i] - y[i]));
+  return max;
+}
+
 test('模板清单完整，参数都有说明', () => {
   assert.deepEqual(INDEX.map((t) => t.name), NAMES);
   for (const t of INDEX) {
@@ -145,7 +160,8 @@ describe('浏览器渲染', { skip: findBrowser() ? false : '找不到浏览器�
         first = await shot(page);
         for (const at of [t.duration, 0, t.duration * 0.8]) await page.evaluate(`window.seek(${at})`);
         await page.evaluate(`window.seek(${mid})`);
-        assert.ok(first.equals(await shot(page)), '来回跳转后画面变了');
+        const diff = maxDiff(first, await shot(page));
+        assert.ok(diff <= 24, `来回跳转后画面变了，最大差 ${diff}`);
       });
       await withPage(t.name, SIZES[0], t.props, t.duration, async (page) => {
         await page.evaluate(`window.seek(${mid})`);

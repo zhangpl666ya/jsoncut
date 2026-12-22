@@ -12,7 +12,8 @@ $app = Join-Path $tmp 'app'
 $env:USERPROFILE = Join-Path $tmp 'home'
 $env:JSONCUT_DATA_DIR = Join-Path $tmp 'data'
 $memory = Join-Path $env:USERPROFILE '.claude\CLAUDE.md'
-New-Item -ItemType Directory -Force -Path (Split-Path $memory) | Out-Null
+# Edge 按 USERPROFILE 找 AppData，不存在时会卡在启动
+New-Item -ItemType Directory -Force -Path (Split-Path $memory), "$env:USERPROFILE\AppData\Local", "$env:USERPROFILE\AppData\Roaming" | Out-Null
 Set-Content -LiteralPath $memory -Value 'keep-this-line' -Encoding UTF8
 
 function Assert($ok, $what) { if (-not $ok) { throw "检查失败：$what" } }

@@ -8,6 +8,7 @@ import {
   renderScene,
   resolveSceneHtml,
 } from '../scenes.ts';
+import { openGap } from '../project-ops.ts';
 import type { ProjectData, SceneRenderState, SceneSpec, Track } from '../types.ts';
 import type { RouteContext, RouteHandler } from './context.ts';
 
@@ -40,6 +41,12 @@ function setState(ctx: RouteContext, state: SceneRenderState): void {
 
 function sceneAssets(project: ProjectData) {
   return Object.entries(project.assets ?? {}).filter(([, a]) => a?.scene);
+}
+
+/** 时间线上用到的镜头；删掉片段后留在素材库里的不必再渲 */
+function usedScenes(project: ProjectData): string[] {
+  const used = new Set((project.tracks ?? []).flatMap((t) => t.clips.map((c) => c.assetId)));
+  return sceneAssets(project).map(([id]) => id).filter((id) => used.has(id));
 }
 
 function cancel(assetId: string): void {
@@ -219,7 +226,7 @@ function scheduleCheck(ctx: RouteContext, delay: number): void {
     checkTimer = null;
     try {
       const project = ctx.readProject();
-      for (const [assetId] of sceneAssets(project)) requestRender(ctx, project, assetId);
+      for (const assetId of usedScenes(project)) requestRender(ctx, project, assetId);
       refreshWatchers(ctx, project);
     } catch {
       // project.json 正在写入或暂时不合法，下次变更再检查
@@ -310,7 +317,7 @@ function checkDuration(value: unknown): number {
 
 function addScene(
   ctx: RouteContext,
-  body: { src?: string; duration?: number; props?: Record<string, unknown>; at?: number; name?: string }
+  body: { src?: string; duration?: number; props?: Record<string, unknown>; at?: number; insert?: boolean; name?: string }
 ): { assetId: string; clipId: string } {
   const projectDir = path.dirname(ctx.getProjectPath());
   let src = String(body.src ?? '').trim();
@@ -325,7 +332,8 @@ function addScene(
     if (!rel.startsWith('..') && !path.isAbsolute(rel)) src = `./${rel.split(path.sep).join('/')}`;
   }
 
-  const project = ctx.readProject();
+  let project = ctx.readProject();
+  if (body.insert && Number.isFinite(body.at)) project = openGap(project, Number(body.at), duration).project;
   const baseName = src.startsWith('template:') ? src.slice('template:'.length) : path.basename(html, path.extname(html));
   const slug = baseName.replace(/[^\w\u4e00-\u9fa5-]/g, '_').slice(0, 24);
   const assetId = `scene_${slug}_${Date.now().toString(36).slice(-5)}`;
@@ -360,7 +368,7 @@ function rerender(ctx: RouteContext, body: { assetId?: string; force?: boolean }
   if (body.assetId && !project.assets[body.assetId]?.scene) {
     throw new Error(`素材「${body.assetId}」不是代码镜头或不存在。`);
   }
-  const ids = body.assetId ? [body.assetId] : sceneAssets(project).map(([id]) => id);
+  const ids = body.assetId ? [body.assetId] : usedScenes(project);
   for (const id of ids) {
     // 手动重渲时清掉失败记录，让装好浏览器等外部修复生效
     failed.delete(id);

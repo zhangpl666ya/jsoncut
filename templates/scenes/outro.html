@@ -131,6 +131,8 @@ const lerp = (a, b, p) => a + (b - a) * p;
 const $ = (sel) => document.querySelector(sel);
 /** 主体入场时长：短镜头按比例压缩 */
 const IN = Math.min(0.6, D * 0.25);
+/** 入场从半途开始：第一帧就有内容，镜头硬切时不闪黑，截成封面也能看 */
+const HEAD = IN * 0.4;
 
 function el(tag, cls, text, parent) {
   const node = document.createElement(tag);
@@ -179,6 +181,7 @@ let portrait = false;
 /** build() 按当前尺寸搭 DOM，frame(t) 只根据 t 摆放，因此可任意跳转 */
 function run(build, frame) {
   let last = 0;
+  const show = () => frame(HEAD + last * (1 - HEAD / D));
   const relayout = () => {
     W = innerWidth;
     H = innerHeight;
@@ -187,11 +190,11 @@ function run(build, frame) {
     root.dataset.shape = portrait ? 'portrait' : W > H * 1.2 ? 'landscape' : 'square';
     $('.stage').textContent = '';
     build($('.stage'));
-    frame(last);
+    show();
   };
   window.seek = (t) => {
     last = clamp(Number(t) || 0, 0, D);
-    frame(last);
+    show();
   };
   grain();
   relayout();

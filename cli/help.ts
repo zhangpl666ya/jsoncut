@@ -34,14 +34,15 @@ export const HELP: Record<string, string> = {
     jsoncut open intro.mp4 main.mp4 bgm.mp3`,
   new: `jsoncut new <目录|xx.json> [--title 标题] [--size 16:9|9:16|1920x1080] [--fps 30] [--bg #000000] [--open] [--force]
 例：jsoncut new ./promo --size 9:16 --open`,
-  add: `jsoncut add <文件...> [--at 秒|end] [--for 秒] [--trim 秒] [--track 轨道名] [--volume 0~1.5]
-默认接在同类轨道末尾。
+  add: `jsoncut add <文件...> [--at 秒|end] [--insert] [--for 秒] [--trim 秒] [--track 轨道名] [--volume 0~1.5]
+默认接在同类轨道末尾。--at 加 --insert：插进去，后面所有内容后移。
 例：jsoncut add demo.mp4 --trim 2 --for 8
     jsoncut add bgm.mp3 --at 0 --volume 0.3`,
   text: `jsoncut text "<文字>" [--at 秒] [--for 秒] [--preset clean|dark|bold|title|minimal] [--x 像素] [--y 像素] [--in 动画] [--out 动画] [--track 名]
 坐标以画布中心为 (0,0)；动画：none fade rise drop slide-left slide-right pop；\\n 换行。
 例：jsoncut text "第一步：安装" --at 2 --for 3 --in rise --out fade`,
-  set: `jsoncut set <clipId> key=value...
+  set: `jsoncut set <clipId> key=value... [--ripple]
+--ripple：时长变了，后面所有轨道的内容跟着挪。代码镜头改 duration 会按新时长重渲。
 键：start duration trimStart speed volume fadeIn fadeOut text name ffmpegFilter
     transform.{x,y,scale,rotation,opacity} style.{fontSize,color,backgroundColor,...} animation.{in,out,duration}
     transitionIn.{type,duration} motion.{from,to}.{x,y,scale}
@@ -65,16 +66,17 @@ export const HELP: Record<string, string> = {
 jsoncut notes done <id...|all>    标记已处理
 jsoncut notes add "<文字>" --at 秒`,
   scene: `jsoncut scene list                              内置模板与参数
-jsoncut scene add <html|template:名字> [--for 秒] [--at 秒|end] [--props '<json>' | --props-file f] [--name 名]
+jsoncut scene add <html|template:名字> [--for 秒] [--at 秒|end] [--insert] [--props '<json>' | --props-file f] [--name 名]
 jsoncut scene new <名字>.html                   生成可运行的镜头范本
 jsoncut scene render [assetId] [--force]        重渲并等到产物就绪
-jsoncut scene frame <html|assetId> <秒[,秒...]> [-o]    只截几帧自查，比整段渲染快；多个时间点拼成一张图
+jsoncut scene frame <html|template:名字|assetId> <秒[,秒...]> [--props-file f] [-o]    不进时间线先看几帧，多个时间点拼成一张图
 例：jsoncut scene add intro.html --for 5 --props '{"title":"发布会"}'`,
   subs: `jsoncut subs import <srt|vtt> [--preset 样式] [--offset 秒] [--track 名]
 jsoncut subs export [-o 文件.srt]`,
   silence: `jsoncut silence <clipId> [--threshold -35] [--min 0.6] [--padding 0.12] [--dry-run]
 剪掉片段里的静音并把后续内容前移。先 --dry-run 看能剪多少。`,
   reframe: `jsoncut reframe <画幅> [--mode fill|fit] [-o 新工程.json]
+fill（默认）裁切铺满；fit 完整保留、留边。代码镜头不受影响，会按新画幅重渲。
 例：jsoncut reframe 9:16 -o vertical.json（不带 -o 会改当前工程）`,
   windows: `jsoncut windows
 列出可录制的窗口。`,
