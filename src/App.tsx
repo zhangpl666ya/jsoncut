@@ -1069,6 +1069,7 @@ export default function App() {
         onRevealPath={(p) => void revealInExplorer(p)}
         recording={activeRecording}
         onOpenRecorder={() => setRecorderOpen(true)}
+        onPauseRecording={() => void recorder.togglePause()}
         onStopRecording={() => void stopRecording()}
         agentsPending={agentsState.pending}
         onOpenAgents={() => setAgentsOpen(true)}

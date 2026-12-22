@@ -82,7 +82,10 @@ fill（默认）裁切铺满；fit 完整保留、留边。代码镜头不受影
 列出可录制的窗口。`,
   record: `jsoncut record --window "<标题片段>" | --screen [--for 秒] [-o 文件] [--fps 30] [--no-import] [--no-cursor]
 带 --for：录完才返回，并加到当前工程末尾。不带：后台开录立即返回。
+Windows 上默认连同系统正在播放的声音一起录，并显示可暂停、停止的悬浮球：
+  --no-audio 不录声音  |  --mic 同时录麦克风  |  --no-ball 不显示悬浮球
 jsoncut record stop [--no-import]     停止并导入
+jsoncut record pause | resume         暂停 / 继续（仅 Windows），暂停的部分不进成片
 jsoncut record status
 例：jsoncut record --window "记事本" --for 20`,
   export: `jsoncut export [-o 文件.mp4] [--preset draft|standard|high] [--force]

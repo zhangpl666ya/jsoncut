@@ -55,6 +55,7 @@ interface TopBarProps {
   onRevealPath: (path: string) => void;
   recording: ActiveRecording | null;
   onOpenRecorder: () => void;
+  onPauseRecording: () => void;
   onStopRecording: () => void;
   agentsPending: boolean;
   onOpenAgents: () => void;
@@ -95,6 +96,7 @@ export function TopBar({
   onRevealPath,
   recording,
   onOpenRecorder,
+  onPauseRecording,
   onStopRecording,
   agentsPending,
   onOpenAgents,
@@ -254,7 +256,7 @@ export function TopBar({
 
       {/* Center: Clean Draggable Whitespace（录制中显示状态条） */}
       <div className="flex-1 flex justify-center min-w-0">
-        {recording && <RecordingPill recording={recording} onStop={onStopRecording} />}
+        {recording && <RecordingPill recording={recording} onPause={onPauseRecording} onStop={onStopRecording} />}
       </div>
 
       {/* Right: Undo/Redo + Export Popover + Frameless Window Controls */}

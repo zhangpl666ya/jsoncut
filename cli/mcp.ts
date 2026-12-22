@@ -159,14 +159,14 @@ const TOOLS: Tool[] = [
   },
   {
     name: 'jsoncut_record',
-    description: '录屏。action: windows 列窗口 | start（window=标题片段 或 screen=true；seconds 给了就录完返回）| stop | status。',
+    description: '录屏。action: windows 列窗口 | start（window=标题片段 或 screen=true；seconds 给了就录完返回；Windows 默认录系统声音，audio=false 关，mic=true 加麦克风）| pause | resume | stop | status。',
     inputSchema: schema(
-      { project: PROJECT, action: { type: 'string', enum: ['windows', 'start', 'stop', 'status'] }, window: S, screen: B, seconds: N, output: S },
+      { project: PROJECT, action: { type: 'string', enum: ['windows', 'start', 'pause', 'resume', 'stop', 'status'] }, window: S, screen: B, seconds: N, output: S, audio: B, mic: B },
       ['action']
     ),
     call: (a, ctx) => {
       if (a.action === 'windows') return run('windows', [], {}, ctx);
-      if (a.action === 'start') return run('record', [], { window: a.window, screen: a.screen, for: a.seconds, output: a.output }, ctx);
+      if (a.action === 'start') return run('record', [], { window: a.window, screen: a.screen, for: a.seconds, output: a.output, 'no-audio': a.audio === false, mic: a.mic }, ctx);
       return run('record', [a.action], {}, ctx);
     },
   },

@@ -629,7 +629,11 @@ class JsonCutWindow : Form {
                             SendMessage(Handle, WM_NCLBUTTONDOWN, (IntPtr)HTCAPTION, IntPtr.Zero);
                         }));
                     } else if (kind == "window-minimize") {
-                        BeginInvoke((Action)(() => WindowState = FormWindowState.Minimized));
+                        BeginInvoke((Action)(() => {
+                            // 趁自己还在前台，允许录屏器把被录窗口切到前台
+                            AllowSetForegroundWindow(ASFW_ANY);
+                            WindowState = FormWindowState.Minimized;
+                        }));
                     } else if (kind == "window-maximize") {
                         BeginInvoke((Action)(() => {
                             WindowState = WindowState == FormWindowState.Maximized

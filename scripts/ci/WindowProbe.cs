@@ -28,6 +28,7 @@ static class WindowProbe
     [DllImport("user32.dll")] static extern bool SetCursorPos(int x, int y);
     [DllImport("user32.dll")] static extern uint SendInput(uint n, INPUT[] inputs, int size);
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern void keybd_event(byte vk, byte scan, int flags, IntPtr extra);
 
     static string Describe(IntPtr h)
     {
@@ -144,6 +145,14 @@ static class WindowProbe
             Thread.Sleep(60);
             Mouse(4);
         }
+        else if (a[0] == "hotkey")
+        {
+            // Ctrl+Shift+指定键
+            byte vk = byte.Parse(a[1]);
+            keybd_event(0x11, 0, 0, IntPtr.Zero); keybd_event(0x10, 0, 0, IntPtr.Zero); keybd_event(vk, 0, 0, IntPtr.Zero);
+            Thread.Sleep(50);
+            keybd_event(vk, 0, 2, IntPtr.Zero); keybd_event(0x10, 0, 2, IntPtr.Zero); keybd_event(0x11, 0, 2, IntPtr.Zero);
+        }
         else if (a[0] == "move")
         {
             SetCursorPos(int.Parse(a[1]), int.Parse(a[2]));
@@ -168,8 +177,8 @@ static class WindowProbe
             BindingFlags any = BindingFlags.Instance | BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public;
             Type ballType = rec.GetType("JsonCutRec+Ball"), clockType = rec.GetType("JsonCutRec+RecClock");
             object clock = Activator.CreateInstance(clockType, true);
-            object ball = Activator.CreateInstance(ballType, any, null, new object[] { IntPtr.Zero, clock }, null);
-            using (Bitmap sheet = new Bitmap(176 * 2, 72 * 2))
+            object ball = Activator.CreateInstance(ballType, any, null, new object[] { IntPtr.Zero, clock, "麦克风没有权限（Windows 设置 › 隐私 › 麦克风 › 允许桌面应用访问）" }, null);
+            using (Bitmap sheet = new Bitmap(320 * 2, 128 * 2))
             {
                 using (Graphics g = Graphics.FromImage(sheet))
                 {
@@ -179,7 +188,8 @@ static class WindowProbe
                         rec.GetType("JsonCutRec").GetField("pauseFlag", any).SetValue(null, i >= 2);
                         ballType.GetField("hover", any).SetValue(ball, i % 2 == 1);
                         ballType.GetMethod("Draw", any).Invoke(ball, null);
-                        g.DrawImage((Image)ballType.GetField("surface", any).GetValue(ball), i % 2 * 176, i / 2 * 72, 176, 72);
+                        g.DrawImage((Image)ballType.GetField("surface", any).GetValue(ball), i % 2 * 320 - 20, i / 2 * 128);
+                        if (i == 1) ballType.GetField("beat", any).SetValue(ball, 100);
                     }
                 }
                 sheet.Save(a[2], System.Drawing.Imaging.ImageFormat.Png);

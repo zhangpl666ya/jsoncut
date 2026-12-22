@@ -20,6 +20,12 @@ export interface StartRecordingOptions {
   cursor?: boolean;
   /** 录制前把目标窗口切到前台，默认 true */
   focus?: boolean;
+  /** 录系统正在播放的声音，默认 true；仅 Windows */
+  audio?: boolean;
+  /** 同时录麦克风，默认 false；仅 Windows */
+  mic?: boolean;
+  /** 录制时显示可暂停、停止的悬浮球，默认 true；仅 Windows */
+  ball?: boolean;
   /** true=录完由 JsonCut 服务导入时间线（热键、到时、关窗结束也算）；false=明确不导入 */
   autoImport?: boolean;
   /** 导入到时间线的秒数；不传则接在末尾 */
@@ -62,10 +68,11 @@ function recDir(): string {
 function sessionFile(): string {
   return path.join(getDataDir(), 'recording.json');
 }
-function sidecar(id: string, ext: 'status' | 'stop' | 'log' | 'exit' | 'ffpid' | 'imported'): string {
+function sidecar(id: string, ext: 'status' | 'stop' | 'pause' | 'log' | 'exit' | 'ffpid' | 'imported'): string {
   return path.join(recDir(), `${id}.${ext}`);
 }
 const partFile = (outputPath: string) => `${outputPath}.part.mp4`;
+const audioPartFile = (outputPath: string) => `${outputPath}.part.aac`;
 
 function readText(file: string): string | null {
   try {
@@ -178,7 +185,7 @@ async function getNativeRecorder(): Promise<string> {
   const tmp = `${exe}.${process.pid}.exe`;
   const res = await run(
     path.join(CSC_DIR(), 'csc.exe'),
-    ['/nologo', '/codepage:65001', '/target:winexe', '/platform:x64', '/optimize+', `/out:${tmp}`, '/r:System.Drawing.dll', source],
+    ['/nologo', '/codepage:65001', '/target:winexe', '/platform:x64', '/optimize+', `/out:${tmp}`, '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', source],
     120000
   );
   if (!res.ok) throw new Error(`编译录屏器失败：${(res.stdout || res.stderr).slice(-600)}`);
@@ -317,7 +324,7 @@ export async function getRecorderSupport(): Promise<RecorderSupport> {
   const no = (reason: string): RecorderSupport => ({ native: false, engine: 'none', reason: `${reason}请改用界面里的「浏览器录制」。` });
   if (process.platform === 'win32') {
     const ready = fs.existsSync(path.join(ROOT_DIR, 'app', 'JsonCutRec.exe')) || fs.existsSync(path.join(CSC_DIR(), 'csc.exe'));
-    return ready ? { native: true, engine: 'PrintWindow + FFmpeg' } : no('缺少 app/JsonCutRec.exe，且系统没有 .NET Framework 4 编译器。');
+    return ready ? { native: true, engine: 'PrintWindow + FFmpeg', extras: true } : no('缺少 app/JsonCutRec.exe，且系统没有 .NET Framework 4 编译器。');
   }
   if (process.platform !== 'linux') return no('这个系统还没有原生窗口录制。');
   if (process.env.WAYLAND_DISPLAY || process.env.XDG_SESSION_TYPE === 'wayland') {
@@ -476,13 +483,17 @@ export async function startRecording(opts: StartRecordingOptions): Promise<Recor
       const args = [
         'record', ...(windowId ? ['--hwnd', windowId] : ['--screen']),
         '--out', outputPath, '--ffmpeg', getFfmpegPath(), '--fps', String(fps),
-        '--stop-file', sidecar(id, 'stop'), '--status-file', sidecar(id, 'status'),
+        '--stop-file', sidecar(id, 'stop'), '--pause-file', sidecar(id, 'pause'), '--status-file', sidecar(id, 'status'),
         ...(duration ? ['--duration', String(duration)] : []),
         ...(opts.cursor === false ? ['--no-cursor'] : []),
         ...(opts.focus === false ? ['--no-focus'] : []),
+        ...(opts.audio === false ? [] : ['--audio']),
+        ...(opts.mic ? ['--mic'] : []),
+        ...(opts.ball === false ? [] : ['--ball']),
       ];
       child = spawn(await getNativeRecorder(), args, { detached: true, stdio: 'ignore', windowsHide: true });
     } else {
+      if (opts.mic) note = [note, '这个系统上的窗口录制还不能录声音，成片是无声的'].filter(Boolean).join('；');
       if (windowId && opts.focus !== false) {
         if (which('xdotool')) await run('xdotool', ['windowactivate', '--sync', windowId], 2000);
         else await run('wmctrl', ['-i', '-a', windowId], 2000);
@@ -541,7 +552,7 @@ export async function startRecording(opts: StartRecordingOptions): Promise<Recor
       await sleep(80);
     }
     current = getRecordingState();
-    return note ? ({ ...current, note } as RecordingState) : current;
+    return current;
   } finally {
     unlock();
   }
@@ -555,6 +566,7 @@ function baseState(s: RecordingSession, status: RecordingState['status']): Recor
     outputPath: s.outputPath,
     startedAt: s.startedAt,
     elapsedSec: Math.max(0, Number(((Date.now() - s.startedAt) / 1000).toFixed(1))),
+    ...(s.note ? { note: s.note } : {}),
   };
 }
 
@@ -578,13 +590,23 @@ function nativeState(s: RecordingSession): RecordingState {
       const stopping = fs.existsSync(sidecar(s.recordingId, 'stop')) || st?.data.status === 'finishing';
       const state = baseState(s, stopping ? 'finishing' : 'recording');
       if (typeof st?.data.elapsedSec === 'number') state.elapsedSec = st.data.elapsedSec;
-      return state;
+      if (state.status === 'recording') state.paused = st?.data.paused === true;
+      return { ...state, ...extraInfo(s, st?.data) };
     }
     st = read();
     if (!ended()) return errorState(s, '录制进程意外退出');
   }
   if (st!.data.status === 'error') return errorState(s, st!.data.error || '录制失败');
-  return { ...baseState(s, 'done'), elapsedSec: st!.data.elapsedSec, durationSec: st!.data.durationSec };
+  return { ...baseState(s, 'done'), elapsedSec: st!.data.elapsedSec, durationSec: st!.data.durationSec, ...extraInfo(s, st!.data) };
+}
+
+function extraInfo(s: RecordingSession, data?: { audio?: string; note?: string; focus?: string }): Pick<RecordingState, 'audio' | 'note' | 'focus'> {
+  const note = [s.note, data?.note].filter(Boolean).join('；');
+  return {
+    ...(data?.audio ? { audio: data.audio as RecordingState['audio'] } : {}),
+    ...(data?.focus ? { focus: data.focus } : {}),
+    ...(note ? { note } : {}),
+  };
 }
 
 function x11State(s: RecordingSession): RecordingState {
@@ -632,14 +654,18 @@ export async function salvageRecording(): Promise<RecordingState> {
   if (!s || state.status !== 'error') return state;
   const part = partFile(s.outputPath);
   if (!fs.existsSync(part) || fs.statSync(part).size < 1024) return state;
-  const res = await run(
-    getFfmpegPath(),
-    ['-nostdin', '-y', '-loglevel', 'error', '-i', part, '-c', 'copy', '-movflags', '+faststart', s.outputPath],
-    120000
-  );
+  const audio = audioPartFile(s.outputPath);
+  const remux = (sound: string[]) =>
+    run(getFfmpegPath(), ['-nostdin', '-y', '-loglevel', 'error', '-i', part, ...sound, '-c', 'copy', '-movflags', '+faststart', s.outputPath], 120000);
+  let res = { ok: false };
+  if (fs.existsSync(audio) && fs.statSync(audio).size > 0) {
+    res = await remux(['-i', audio, '-map', '0:v:0', '-map', '1:a:0', '-bsf:a', 'aac_adtstoasc']);
+  }
+  if (!res.ok) res = await remux([]);
   const durationSec = res.ok ? await probeDurationSeconds(s.outputPath) : 0;
   if (!durationSec) return state;
   fs.rmSync(part, { force: true });
+  fs.rmSync(audio, { force: true });
   const done: RecordingState = { ...baseState(s, 'done'), elapsedSec: durationSec, durationSec };
   saveSession({ ...s, final: done });
   return done;
@@ -658,6 +684,23 @@ async function waitUntilEnded(timeoutMs: number, onTick?: (state: RecordingState
     if (Date.now() > deadline) return state;
     await sleep(100);
   }
+}
+
+/** 暂停或继续；不传则切换。等录制器真正生效后返回 */
+export async function pauseRecording(paused?: boolean): Promise<RecordingState> {
+  const s = getRecordingSession();
+  const state = getRecordingState();
+  if (!s || state.status !== 'recording') throw new Error('没有在录制');
+  if (s.engine !== 'native') throw new Error('这个系统上的录制还不支持暂停');
+  const want = paused ?? !state.paused;
+  if (want) fs.writeFileSync(sidecar(s.recordingId, 'pause'), '');
+  else fs.rmSync(sidecar(s.recordingId, 'pause'), { force: true, maxRetries: 5 });
+  for (let i = 0; i < 40; i++) {
+    const now = getRecordingState();
+    if (now.status !== 'recording' || now.paused === want) return now;
+    await sleep(50);
+  }
+  throw new Error(want ? '录制器没有响应暂停' : '录制器没有响应继续');
 }
 
 /** 停止并等待成片封装完成；import:false 表示这场录制不要进时间线 */

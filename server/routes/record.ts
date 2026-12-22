@@ -17,6 +17,7 @@ import {
   getRecordingState,
   isExternallyStopped,
   listWindows,
+  pauseRecording,
   releaseRecordingImport,
   salvageRecording,
   setRecordingImportResult,
@@ -109,7 +110,7 @@ let ticking = false;
 let externalStopSeenAt = 0;
 
 function publish(ctx: RouteContext, state: ClientState): void {
-  const key = `${state.recordingId}:${state.status}:${Math.floor(state.elapsedSec ?? 0)}:${state.clipId ?? ''}`;
+  const key = `${state.recordingId}:${state.status}:${state.paused}:${Math.floor(state.elapsedSec ?? 0)}:${state.clipId ?? ''}`;
   if (key === lastSent) return;
   lastSent = key;
   ctx.broadcast({ type: 'record:state', state });
@@ -297,6 +298,9 @@ export const handleRecordRoutes: RouteHandler = async (req, res, url, ctx) => {
         durationSec: seconds(body.durationSec),
         cursor: body.cursor !== false,
         focus: body.focus !== false,
+        audio: body.audio !== false,
+        mic: body.mic === true,
+        ball: body.ball !== false,
         autoImport: body.import !== false,
         at: seconds(body.at),
         projectPath,
@@ -306,10 +310,20 @@ export const handleRecordRoutes: RouteHandler = async (req, res, url, ctx) => {
       else ctx.sendJson(res, 400, { error: err instanceof Error ? err.message : String(err) });
       return true;
     }
-    const state = { ...clientState(), note: getRecordingSession()?.note };
+    const state = clientState();
     publish(ctx, state);
     ensureMonitor(ctx);
     ctx.sendJson(res, 200, state);
+  } else if (route === 'POST pause') {
+    const body = await ctx.readJson<{ paused?: boolean }>(req);
+    try {
+      await pauseRecording(typeof body.paused === 'boolean' ? body.paused : undefined);
+      const state = clientState();
+      publish(ctx, state);
+      ctx.sendJson(res, 200, state);
+    } catch (err) {
+      ctx.sendJson(res, 409, { error: err instanceof Error ? err.message : String(err), state: clientState() });
+    }
   } else if (route === 'POST stop') {
     const body = await ctx.readJson<{ import?: boolean; at?: number }>(req);
     const before = getRecordingState();

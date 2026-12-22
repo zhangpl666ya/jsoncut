@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { ProjectData, RecorderSupport, RecordingState } from '../types.ts';
 
 export interface RecordOptions {
@@ -7,6 +7,8 @@ export interface RecordOptions {
   insertAt: 'playhead' | 'end';
   systemAudio: boolean;
   mic: boolean;
+  /** 录制时显示悬浮球（仅 Windows 窗口录制） */
+  ball: boolean;
 }
 
 export type RecordTarget = { screen: true } | { windowId: string; title: string };
@@ -15,8 +17,12 @@ export interface ActiveRecording {
   /** saving = 已停止，正在封装 / 上传 */
   phase: 'recording' | 'saving';
   title: string;
-  startedAt: number;
   native: boolean;
+  paused: boolean;
+  canPause: boolean;
+  /** 在 since（本机毫秒时刻）那一刻已经录了多少秒；没暂停时界面接着往上走 */
+  elapsedSec: number;
+  since: number;
 }
 
 const OPTIONS_KEY = 'jsoncut.recordOptions';
@@ -26,6 +32,7 @@ const DEFAULT_OPTIONS: RecordOptions = {
   insertAt: 'playhead',
   systemAudio: true,
   mic: false,
+  ball: true,
 };
 
 function loadOptions(): RecordOptions {
@@ -116,6 +123,7 @@ export function useRecorder({
   const insertAtRef = useRef<number | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const stoppingRef = useRef(false);
+  const noteRef = useRef('');
   const prevStatusRef = useRef<RecordingState['status'] | null>(null);
 
   const setOptions = useCallback((patch: Partial<RecordOptions>) => {
@@ -183,10 +191,10 @@ export function useRecorder({
         captureInsertPoint();
         if (!(await runCountdown())) return;
         setStarting(true);
-        const { fps, cursor } = optionsRef.current;
+        const { fps, cursor, systemAudio, mic, ball } = optionsRef.current;
         const isScreen = 'screen' in target;
-        if (isScreen) {
-          // 录整屏时先把自己收起来，免得开头几帧录到 JsonCut
+        // 必须赶在录制器切换前台之前收起自己：最小化会先激活本窗口，放在后面就把焦点从被录窗口抢走了
+        if (isScreen || !/jsoncut/i.test(target.title)) {
           minimizeDesktopWindow();
           await new Promise((r) => window.setTimeout(r, 250));
         }
@@ -194,6 +202,9 @@ export function useRecorder({
           ...(isScreen ? { screen: true } : { windowId: target.windowId }),
           fps,
           cursor,
+          audio: systemAudio,
+          mic,
+          ball,
           at: insertPoint(),
         });
         if (!res.ok) {
@@ -203,7 +214,6 @@ export function useRecorder({
           return;
         }
         setServerState(data as RecordingState);
-        if (!isScreen && !/jsoncut/i.test(target.title)) minimizeDesktopWindow();
       } catch (err) {
         restoreDesktopWindow();
         showToast(`录屏启动失败：${(err as Error).message}`, 5000);
@@ -323,7 +333,7 @@ export function useRecorder({
       });
       recorder.start(1000);
       mediaRecorderRef.current = recorder;
-      setBrowser({ phase: 'recording', title: label, startedAt: Date.now(), native: false });
+      setBrowser({ phase: 'recording', title: label, native: false, paused: false, canPause: true, elapsedSec: 0, since: Date.now() });
       minimizeDesktopWindow();
     } catch (err) {
       release();
@@ -335,6 +345,25 @@ export function useRecorder({
       }
     }
   }, [runCountdown, uploadBrowserRecording, showToast, getPlayhead]);
+
+  const togglePause = useCallback(async () => {
+    const local = mediaRecorderRef.current;
+    if (local) {
+      if (local.state === 'inactive') return;
+      const paused = local.state === 'recording';
+      if (paused) local.pause();
+      else local.resume();
+      setBrowser((b) => {
+        if (!b) return b;
+        const now = Date.now();
+        return { ...b, paused, elapsedSec: b.elapsedSec + (b.paused ? 0 : (now - b.since) / 1000), since: now };
+      });
+      return;
+    }
+    const { res, data } = await postJson('/api/record/pause', {}).catch(() => ({ res: null, data: null }));
+    if (data?.state || res?.ok) setServerState(data?.state ?? data);
+    if (!res?.ok) showToast(`操作失败：${data?.error || '连接不到本机服务'}`, 4000);
+  }, [setServerState, showToast]);
 
   const stop = useCallback(async () => {
     const local = mediaRecorderRef.current;
@@ -375,6 +404,8 @@ export function useRecorder({
     } else if (serverState.status === 'done' && !stoppingRef.current) {
       setPending((p) => p ?? { outputPath: serverState.outputPath });
     }
+    // 录制时本窗口是收起来的，麦克风打不开之类的提示留到录完一起说
+    noteRef.current = serverState.status === 'done' && serverState.note ? `。${serverState.note}` : '';
   }, [serverState, showToast]);
 
   // 工程更新可能晚于停止接口返回，等片段真正出现再选中
@@ -389,13 +420,13 @@ export function useRecorder({
           : null;
     if (found) {
       onImported(found);
-      showToast('录屏完成，已加入时间线', 3000);
+      showToast(`录屏完成，已加入时间线${noteRef.current}`, noteRef.current ? 9000 : 3000);
       setPending(null);
       insertAtRef.current = null;
       return;
     }
     const timer = window.setTimeout(() => {
-      showToast('录屏完成，文件在工程目录的 recordings 文件夹', 4500);
+      showToast(`录屏完成，文件在工程目录的 recordings 文件夹${noteRef.current}`, noteRef.current ? 9000 : 4500);
       setPending(null);
       insertAtRef.current = null;
     }, 5000);
@@ -410,17 +441,22 @@ export function useRecorder({
     return () => window.removeEventListener('beforeunload', warn);
   }, [browser]);
 
-  const serverActive = serverState.status === 'recording' || serverState.status === 'finishing';
-  const active: ActiveRecording | null =
-    browser ??
-    (serverActive
-      ? {
-          phase: serverState.status === 'finishing' ? 'saving' : 'recording',
-          title: serverState.targetTitle || '屏幕',
-          startedAt: serverState.startedAt || Date.now() - (serverState.elapsedSec || 0) * 1000,
-          native: true,
-        }
-      : null);
+  const native = useMemo<ActiveRecording | null>(
+    () =>
+      serverState.status === 'recording' || serverState.status === 'finishing'
+        ? {
+            phase: serverState.status === 'finishing' ? 'saving' : 'recording',
+            title: serverState.targetTitle || '屏幕',
+            native: true,
+            paused: serverState.paused === true,
+            canPause: support?.extras === true,
+            elapsedSec: serverState.elapsedSec ?? 0,
+            since: Date.now(),
+          }
+        : null,
+    [serverState, support]
+  );
+  const active = browser ?? native;
 
   return {
     support,
@@ -432,6 +468,7 @@ export function useRecorder({
     startNative,
     startBrowser,
     cancelCountdown,
+    togglePause,
     stop,
   };
 }

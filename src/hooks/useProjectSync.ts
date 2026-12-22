@@ -283,13 +283,15 @@ export function useProjectSync() {
     [flushSave, markLocalAction, cancelLocalAction]
   );
 
-  // 计时由界面按 startedAt 自己走，每秒的心跳不需要触发整页重渲染
+  // 计时由界面自己往上走，每秒的心跳不需要触发整页重渲染
   const setRecordState = useCallback((next: RecordingState) => {
     setRecordStateRaw((prev) =>
       prev.status === next.status &&
       prev.recordingId === next.recordingId &&
       prev.outputPath === next.outputPath &&
       prev.targetTitle === next.targetTitle &&
+      prev.paused === next.paused &&
+      prev.note === next.note &&
       prev.error === next.error
         ? prev
         : next

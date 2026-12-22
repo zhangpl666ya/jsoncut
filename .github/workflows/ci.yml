@@ -121,6 +121,24 @@ jobs:
         run: ./scripts/ci/record-smoke.ps1 -Target edge -OutDir samples
       - name: 录屏冒烟（全局热键停止）
         run: ./scripts/ci/record-smoke.ps1 -Target notepad -OutDir samples -Hotkey
+      - name: 装虚拟声卡（CI 机器没有声音设备；装不上时改为检验无声卡的情况）
+        continue-on-error: true
+        run: |
+          $dir = Join-Path $env:RUNNER_TEMP 'vbcable'
+          Invoke-WebRequest -UseBasicParsing https://download.vb-audio.com/Download_CABLE/VBCABLE_Driver_Pack45.zip -OutFile "$dir.zip"
+          Expand-Archive "$dir.zip" $dir
+          Get-ChildItem $dir -Filter *.cat | ForEach-Object { (Get-AuthenticodeSignature $_.FullName).SignerCertificate } | Where-Object { $_ } | ForEach-Object {
+            $store = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher', 'LocalMachine'
+            $store.Open('ReadWrite'); $store.Add($_); $store.Close(); "信任发布者 $($_.Subject)"
+          }
+          $p = Start-Process "$dir\VBCABLE_Setup_x64.exe" -ArgumentList '-i', '-h' -PassThru
+          if (-not $p.WaitForExit(90000)) { $p.Kill(); '安装程序超时' }
+          Restart-Service Audiosrv -Force
+          Start-Sleep 3
+          Get-PnpDevice -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Format-Table Class, FriendlyName, Status
+      - name: 悬浮球、暂停、声音与音画同步
+        if: always()
+        run: node scripts/ci/record-win-smoke.mjs controls
       - name: 录屏焦点（桌面窗口里开录后，被录窗口能立刻收到点击）
         if: always()
         run: node scripts/ci/record-win-smoke.mjs focus

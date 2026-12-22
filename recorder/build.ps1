@@ -7,7 +7,7 @@ $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
 & $csc /nologo /codepage:65001 /target:winexe /platform:x64 /optimize+ `
   "/out:$app\JsonCutRec.exe" `
   "/win32icon:$app\JsonCut.ico" `
-  /r:System.Drawing.dll `
+  /r:System.Drawing.dll /r:System.Windows.Forms.dll `
   "$here\JsonCutRec.cs"
 
 if ($LASTEXITCODE -ne 0) { exit 1 }

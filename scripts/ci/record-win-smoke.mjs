@@ -136,6 +136,120 @@ async function focus() {
   ws.close();
 }
 
+// ---------------- 悬浮球、暂停、声音 ----------------
+function cli(...args) {
+  const r = spawnSync(process.execPath, [path.join(root, 'bin', 'jsoncut.mjs'), ...args, '--json'], { cwd: tmp, env, encoding: 'utf8' });
+  if (r.status !== 0) throw new Error(`jsoncut ${args.join(' ')}：${r.stdout}${r.stderr}`);
+  return JSON.parse(r.stdout);
+}
+const status = () => cli('record', 'status').state;
+const near = (a, b, d) => Math.abs(a - b) <= d;
+const decode = (args) => spawnSync(ffmpeg, ['-v', 'error', ...args, '-'], { maxBuffer: 1 << 28 }).stdout;
+
+/** 闪白出现的时刻（秒）；取的是测试窗口左下角的一小块 */
+function flashes(file, crop) {
+  const luma = decode(['-i', file, '-vf', `crop=${crop},scale=1:1`, '-f', 'rawvideo', '-pix_fmt', 'gray']);
+  return [...luma].flatMap((v, i) => (v > 180 && i > 0 && luma[i - 1] <= 180 ? [i / 30] : []));
+}
+/** 响声开始的时刻（秒） */
+function beeps(file) {
+  const pcm = decode(['-i', file, '-vn', '-ac', '1', '-ar', '48000', '-f', 's16le']);
+  const step = 240;
+  const loud = [];
+  for (let i = 0; i + step * 2 <= pcm.length; i += step * 2) {
+    let peak = 0;
+    for (let k = 0; k < step; k++) peak = Math.max(peak, Math.abs(pcm.readInt16LE(i + k * 2)));
+    loud.push(peak > 1500);
+  }
+  return loud.flatMap((v, i) => (v && !loud.slice(Math.max(0, i - 60), i).includes(true) ? [(i * step) / 48000] : []));
+}
+const audioInfo = (file) => spawnSync(ffmpeg, ['-hide_banner', '-i', file], { encoding: 'utf8' }).stderr.match(/Audio: .*/)?.[0] ?? '';
+
+/** 每次闪白都要有对应的响声，暂停前后的间隔保持一致 */
+function checkSync(name, file, crop, expectAudio, pausedAt) {
+  if (!expectAudio) return check(audioInfo(file) === '', `${name}：没有播放设备时成片不带空音轨`);
+  // 离开头和暂停点太近的可能被截掉一半，不算
+  const f = flashes(file, crop).filter((t) => t > 0.4 && Math.abs(t - pausedAt) > 0.5);
+  const b = beeps(file);
+  const gaps = f.map((t) => b.map((x) => x - t).sort((p, q) => Math.abs(p) - Math.abs(q))[0] ?? 9).map((v) => Math.round(v * 1000));
+  check(f.some((t) => t < pausedAt) && f.some((t) => t > pausedAt) && gaps.every((g) => Math.abs(g) < 200) && Math.max(...gaps) - Math.min(...gaps) < 80,
+    `${name}：${audioInfo(file).slice(0, 60)}；第 ${f.map((t) => t.toFixed(1)).join('、')} 秒的闪光，声音晚 ${gaps.join('、')} 毫秒（在 ${pausedAt} 秒处暂停过）`);
+}
+
+async function controls() {
+  const exe = path.join(root, 'app', 'JsonCutRec.exe');
+  const ballPng = path.join(samples, 'ball.png');
+  run('ballshot', exe, ballPng);
+  console.log(`悬浮球样子（PNG base64）：\nBALLPNG ${fs.readFileSync(ballPng).toString('base64')}`);
+
+  await startGame('beep');
+  // ---- 整屏：全程用悬浮球操作
+  const screen = path.join(samples, 'record-screen.mp4');
+  const first = cli('record', '--screen', '--no-import', '-o', screen).state;
+  const hasAudio = Boolean(first.audio);
+  console.log(`声音：${first.audio ?? '无'}；提示：${first.note ?? '无'}`);
+  if (!hasAudio) check(/没有播放设备/.test(first.note ?? ''), '没有声卡时照常录画面，并说明原因');
+  const ball = async () => {
+    const [x, y, w] = (await until('悬浮球', () => run('find', BALL))).split(' ').map(Number);
+    const scale = w / 420;
+    return { x: Math.round(x + w / 2), y: Math.round(y + 36 * scale), stop: Math.round(50 * scale) };
+  };
+  let b = await ball();
+  run('click', 420, 520);
+  run('drag', b.x, b.y, 700, 480);
+  await sleep(300);
+  b = await ball();
+  check(near(b.x, 700, 3) && near(b.y, 480, 3) && !status().paused, `悬浮球可拖动（现在在 ${b.x},${b.y}），拖动不会误触暂停`);
+  await sleep(3000);
+
+  run('click', b.x, b.y);
+  const p1 = await until('点悬浮球后暂停', () => (status().paused ? status() : null), 5000);
+  const fg = run('fg');
+  check(fg.includes(TITLE), `点悬浮球不抢焦点：前台仍是 ${fg.split('|')[3]}`);
+  await sleep(2500);
+  const p2 = status();
+  check(p2.paused && near(p1.elapsedSec, p2.elapsedSec, 0.05), `暂停 2.5 秒，计时停在 ${p1.elapsedSec} → ${p2.elapsedSec}`);
+  const before = fs.readFileSync(log, 'utf8').length;
+  run('click', 420, 520);
+  await sleep(300);
+  check(downs(before)[0] === 'down foreground', '悬浮球外的点击照常交给被录窗口');
+  run('click', b.x, b.y);
+  await until('再点一下继续', () => status().paused === false, 5000);
+  await sleep(4500);
+  run('move', b.x, b.y);
+  await sleep(300);
+  // 停止键出现在哪边取决于离屏幕右边够不够远；这里够远，在右边
+  run('click', b.x + b.stop, b.y);
+  const end = await until('点停止键结束', () => (status().status === 'done' ? status() : null), 30000);
+  check(end.durationSec < 13 && end.durationSec > 6.5, `停止键结束录制；成片 ${end.durationSec} 秒，不含暂停`);
+  check(run('find', BALL) === '', '录完悬浮球消失');
+  const at = Math.max(0, end.durationSec - 0.8);
+  const px = decode(['-ss', String(at), '-i', screen, '-frames:v', '1', '-vf', `crop=2:2:${b.x - 18}:${b.y - 8},scale=1:1`, '-f', 'rawvideo', '-pix_fmt', 'rgb24']);
+  check(px[0] > 200 || (near(px[0], 20, 16) && near(px[1], 60, 16) && near(px[2], 160, 16)), `悬浮球没有录进画面（球的位置录到的颜色是 ${[...px]}）`);
+  checkSync('整屏', screen, '60:60:100:540', hasAudio, p1.elapsedSec);
+
+  // ---- 窗口 + 麦克风：全程用热键操作
+  const win = path.join(samples, 'record-window.mp4');
+  const second = cli('record', '--window', TITLE, '--mic', '--no-import', '-o', win).state;
+  console.log(`声音：${second.audio ?? '无'}；提示：${second.note ?? '无'}；焦点：${second.focus}`);
+  await sleep(4200);
+  run('hotkey', 0x79);
+  const held = await until('热键暂停', () => (status().paused ? status() : null), 5000);
+  await sleep(2000);
+  run('hotkey', 0x79);
+  await until('热键继续', () => status().paused === false, 5000);
+  await sleep(4200);
+  run('hotkey', 0x78);
+  const done = await until('热键停止', () => (status().status === 'done' ? status() : null), 30000);
+  check(done.durationSec > 7 && done.durationSec < 12, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
+  checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec);
+
+  for (const [name, file] of [['SCREEN', screen], ['WINDOW', win]]) {
+    const jpg = decode(['-ss', '1.2', '-i', file, '-frames:v', '1', '-vf', 'scale=480:-2', '-f', 'mjpeg', '-q:v', '8']);
+    console.log(`${name}JPG ${jpg.toString('base64')}`);
+  }
+}
+
 const mode = process.argv[2];
 try {
   execFileSync(path.join(process.env.WINDIR, 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe'), [
@@ -143,7 +257,8 @@ try {
     '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', path.join(root, 'scripts', 'ci', 'WindowProbe.cs'),
   ], { stdio: 'inherit' });
   if (mode === 'focus') await focus();
-  else throw new Error('用法：record-win-smoke.mjs focus');
+  else if (mode === 'controls') await controls();
+  else throw new Error('用法：record-win-smoke.mjs focus|controls');
 } catch (err) {
   failed++;
   console.error(err);

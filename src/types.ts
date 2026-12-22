@@ -228,7 +228,16 @@ export interface RecordingState {
   targetTitle?: string;
   outputPath?: string;
   startedAt?: number;
+  /** 不含暂停的时间 */
   elapsedSec?: number;
+  /** status=recording 时有意义：已暂停，画面和声音都不写入 */
+  paused?: boolean;
+  /** 正在录的声音；没有则成片无声 */
+  audio?: 'system' | 'mic' | 'system+mic';
+  /** 开录时焦点切换的经过，排查「录制时点不动」用 */
+  focus?: string;
+  /** 不影响录制、但要让用户知道的事，例如麦克风打不开 */
+  note?: string;
   /** 仅 status=done：成片实际时长 */
   durationSec?: number;
   error?: string;
@@ -238,6 +247,8 @@ export interface RecorderSupport {
   /** 本机能否直接按窗口录制（无需浏览器弹窗） */
   native: boolean;
   engine: string;
+  /** 能录系统声音和麦克风，能暂停，有悬浮球（目前只有 Windows） */
+  extras?: boolean;
   /** native=false 时给人看的原因与解决办法 */
   reason?: string;
 }

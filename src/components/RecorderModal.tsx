@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { AppWindow, Loader2, Mic, Monitor, TriangleAlert, Video, Volume2, X } from 'lucide-react';
+import { AppWindow, Loader2, Mic, Monitor, Pause, Play, TriangleAlert, Video, Volume2, X } from 'lucide-react';
 import { useDialogFocus } from '../hooks/useDialogFocus.ts';
 import type { ActiveRecording, RecordOptions, RecordTarget } from '../hooks/useRecorder.ts';
 import type { RecordableWindow, RecorderSupport } from '../types.ts';
 
 export const RECORD_HOTKEY = 'Ctrl+Shift+F9';
+const PAUSE_HOTKEY = 'Ctrl+Shift+F10';
 const isWindows = () => /Windows/i.test(navigator.userAgent);
 
 /** 缩略图先在后台加载好再替换，刷新时不闪；只加载滚动到可见区域的卡片 */
@@ -377,17 +378,36 @@ export function RecorderModal({
             <CheckOption checked={options.cursor} onChange={(cursor) => onOptions({ cursor })}>
               录入鼠标
             </CheckOption>
+            {!useBrowser && support?.extras && (
+              <>
+                <CheckOption checked={options.systemAudio} onChange={(systemAudio) => onOptions({ systemAudio })}>
+                  <Volume2 className="w-3.5 h-3.5 text-gray-500" />
+                  系统声音
+                </CheckOption>
+                <CheckOption checked={options.mic} onChange={(mic) => onOptions({ mic })}>
+                  <Mic className="w-3.5 h-3.5 text-gray-500" />
+                  麦克风
+                </CheckOption>
+                <CheckOption checked={options.ball} onChange={(ball) => onOptions({ ball })}>
+                  悬浮球
+                </CheckOption>
+              </>
+            )}
           </div>
           <div className="flex items-center justify-between gap-3">
             <div className="text-xs text-gray-500 min-w-0">
               {support?.native && !viaBrowser ? (
                 <>
-                  {isWindows() && <span>录制中按 {RECORD_HOTKEY} 随时停止 · </span>}
+                  {isWindows() && (
+                    <span>
+                      {RECORD_HOTKEY} 停止，{PAUSE_HOTKEY} 暂停 / 继续 ·{' '}
+                    </span>
+                  )}
                   <button
                     onClick={() => setViaBrowser(true)}
                     className="text-blue-700 hover:underline cursor-pointer"
                   >
-                    带声音录制（浏览器方式）
+                    {support.extras ? '录不到画面？改用浏览器方式' : '带声音录制（浏览器方式）'}
                   </button>
                 </>
               ) : support?.native ? (
@@ -445,20 +465,34 @@ function formatElapsed(ms: number): string {
 }
 
 /** 顶栏里的录制状态条。计时放在这里走，避免每半秒重渲染整个编辑器 */
-export function RecordingPill({ recording, onStop }: { recording: ActiveRecording; onStop: () => void }) {
+export function RecordingPill({
+  recording,
+  onPause,
+  onStop,
+}: {
+  recording: ActiveRecording;
+  onPause: () => void;
+  onStop: () => void;
+}) {
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
     const timer = window.setInterval(() => setNow(Date.now()), 500);
     return () => window.clearInterval(timer);
   }, []);
   const saving = recording.phase === 'saving';
+  const { paused } = recording;
   const hotkey = recording.native && isWindows();
+  const elapsed = recording.elapsedSec * 1000 + (paused ? 0 : Math.max(0, now - recording.since));
 
   return (
     <div
       data-no-drag
-      className="flex items-center gap-2 h-8 pl-3 pr-1 rounded-full bg-red-50 border border-red-200 text-xs text-red-900 min-w-0 jt-backdrop-in"
-      title={`正在录制：${recording.title}${hotkey ? `\n按 ${RECORD_HOTKEY} 可随时停止` : ''}`}
+      className={`flex items-center gap-2 h-8 pl-3 pr-1 rounded-full border text-xs min-w-0 jt-backdrop-in ${
+        paused && !saving ? 'bg-amber-50 border-amber-200 text-amber-900' : 'bg-red-50 border-red-200 text-red-900'
+      }`}
+      title={`${paused ? '已暂停' : '正在录制'}：${recording.title}${
+        hotkey ? `\n${RECORD_HOTKEY} 停止，${PAUSE_HOTKEY} 暂停 / 继续` : ''
+      }`}
     >
       {saving ? (
         <>
@@ -467,11 +501,22 @@ export function RecordingPill({ recording, onStop }: { recording: ActiveRecordin
         </>
       ) : (
         <>
-          <span className="w-2 h-2 rounded-full bg-red-600 animate-pulse shrink-0" />
-          <span className="sr-only" role="status">正在录制</span>
-          <span className="font-mono-num font-semibold tabular-nums">{formatElapsed(now - recording.startedAt)}</span>
-          <span className="truncate min-w-0 max-w-[200px] text-red-800 hidden lg:block">{recording.title}</span>
-          {hotkey && <span className="hidden 2xl:block whitespace-nowrap text-red-700/80">{RECORD_HOTKEY}</span>}
+          <span className={`w-2 h-2 rounded-full shrink-0 ${paused ? 'bg-amber-500' : 'bg-red-600 animate-pulse'}`} />
+          <span className={paused ? 'whitespace-nowrap' : 'sr-only'} role="status">
+            {paused ? '已暂停' : '正在录制'}
+          </span>
+          <span className="font-mono-num font-semibold tabular-nums">{formatElapsed(elapsed)}</span>
+          <span className="truncate min-w-0 max-w-[200px] opacity-85 hidden lg:block">{recording.title}</span>
+          {hotkey && <span className="hidden 2xl:block whitespace-nowrap opacity-75">{RECORD_HOTKEY}</span>}
+          {recording.canPause && (
+            <button
+              onClick={onPause}
+              className="h-6 px-2.5 rounded-full bg-white border border-gray-300 hover:bg-gray-50 text-gray-800 text-[11px] font-medium flex items-center gap-1 shrink-0 cursor-pointer"
+            >
+              {paused ? <Play className="w-3 h-3" /> : <Pause className="w-3 h-3" />}
+              {paused ? '继续' : '暂停'}
+            </button>
+          )}
           <button
             onClick={onStop}
             aria-label="停止录制"

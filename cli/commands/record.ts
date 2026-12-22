@@ -7,6 +7,7 @@ import {
   getRecordingSession,
   getRecordingState,
   listWindows,
+  pauseRecording,
   releaseRecordingImport,
   setRecordingImportResult,
   startRecording,
@@ -76,6 +77,7 @@ async function finish(state: RecordingState, projectPath: string | null, wantImp
     });
   }
   const lines = [`录制完成 ${state.outputPath}${state.durationSec ? `（${fmtSec(state.durationSec)}）` : ''}`];
+  if (state.note) lines.push(state.note);
   if (imported.clipId) lines.push(`已作为 ${imported.clipId} 加到时间线\n已写入 ${projectPath}`);
   else if (wantImport) lines.push('当前没有工程，未导入时间线（jsoncut open <该文件> 可直接打开）');
   return {
@@ -83,6 +85,8 @@ async function finish(state: RecordingState, projectPath: string | null, wantImp
     text: lines.join('\n'),
   };
 }
+
+const SOUND: Record<string, string> = { system: '系统声音', mic: '麦克风', 'system+mic': '系统声音 + 麦克风' };
 
 export const record: Command = async (input: Input) => {
   const [action] = input.pos;
@@ -93,14 +97,26 @@ export const record: Command = async (input: Input) => {
     return {
       data: { state },
       text: [
-        label,
+        state.paused ? '已暂停（jsoncut record resume 继续）' : label,
         state.targetTitle ? `目标：${state.targetTitle}` : '',
         state.status === 'recording' && state.elapsedSec !== undefined ? `已录 ${fmtSec(state.elapsedSec)}` : '',
+        SOUND[state.audio ?? ''] ? `声音：${SOUND[state.audio ?? '']}` : '',
         state.outputPath ? `文件：${state.outputPath}` : '',
+        state.focus ? `焦点：${state.focus}` : '',
+        state.note ?? '',
         state.error ? `错误：${state.error}` : '',
       ]
         .filter(Boolean)
         .join('\n'),
+    };
+  }
+
+  if (action === 'pause' || action === 'resume') {
+    if (getRecordingState().status !== 'recording') throw new CliError('没有在录制', '用 jsoncut record --window "<标题>" 开始');
+    const state = await pauseRecording(action === 'pause');
+    return {
+      data: { state },
+      text: `${state.paused ? '已暂停' : '已继续录制'}，已录 ${fmtSec(state.elapsedSec ?? 0)}`,
     };
   }
 
@@ -117,7 +133,7 @@ export const record: Command = async (input: Input) => {
     return finish(state, projectPath, !skip && session?.autoImport !== false);
   }
 
-  if (action) throw new CliError(`record 没有子命令 ${action}`, didYouMean(action, ['stop', 'status']));
+  if (action) throw new CliError(`record 没有子命令 ${action}`, didYouMean(action, ['stop', 'pause', 'resume', 'status']));
 
   const windowTitle = str(input, 'window');
   const screen = bool(input, 'screen');
@@ -151,19 +167,22 @@ export const record: Command = async (input: Input) => {
     durationSec,
     fps,
     cursor: !bool(input, 'no-cursor'),
+    audio: !bool(input, 'no-audio'),
+    mic: bool(input, 'mic'),
+    ball: !bool(input, 'no-ball'),
     autoImport: wantImport && Boolean(project),
     projectPath: project ?? undefined,
   });
   if (started.status === 'error') throw new CliError(`无法开始录制：${started.error || '原因未知'}`, 'jsoncut windows 查看可录窗口');
-  const note = (started as { note?: string }).note;
 
   if (durationSec === undefined) {
     return {
       data: { state: started, project },
       text: [
         `已开始录制${started.targetTitle ? `「${started.targetTitle}」` : ''}`,
-        note ?? '',
-        '停止：jsoncut record stop（状态：jsoncut record status）',
+        SOUND[started.audio ?? ''] ? `声音：${SOUND[started.audio ?? '']}` : '',
+        started.note ?? '',
+        `停止：jsoncut record stop（${process.platform === 'win32' ? '暂停：pause，继续：resume，' : ''}状态：status）`,
         `输出 ${outputPath}`,
       ]
         .filter(Boolean)
@@ -178,7 +197,5 @@ export const record: Command = async (input: Input) => {
     shown = elapsed;
     input.progress(`录制中 ${Math.round(elapsed)}/${durationSec}s`, (elapsed / durationSec) * 100);
   });
-  const out = await finish(state, project, wantImport);
-  if (note) out.text = `${note}\n${out.text}`;
-  return out;
+  return finish(state, project, wantImport);
 };

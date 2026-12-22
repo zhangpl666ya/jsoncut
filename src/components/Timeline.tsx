@@ -431,6 +431,13 @@ export function Timeline({
   const scrollRef = useRef<HTMLDivElement>(null);
   const tracksContainerRef = useRef<HTMLDivElement>(null);
   const playheadRef = useRef<HTMLDivElement>(null);
+  const playheadHandleRef = useRef<HTMLDivElement>(null);
+  const playheadLeft = (t: number, px: number) => `${TRACK_HEADER_W + t * px - 7}px`;
+  const syncPlayheadDom = useCallback(() => {
+    const left = playheadLeft(clock.getTime(), pxPerSecRef.current);
+    if (playheadRef.current) playheadRef.current.style.left = left;
+    if (playheadHandleRef.current) playheadHandleRef.current.style.left = left;
+  }, [clock]);
   const laneRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const userResizedRef = useRef(false);
   const lastAutoFitPathRef = useRef<string | null>(null);
@@ -530,16 +537,10 @@ export function Timeline({
 
   // Direct DOM playhead update & horizontal auto-scroll via clock subscription (zero React re-renders during playback)
   useEffect(() => {
-    const syncPlayheadDom = (t: number) => {
-      if (playheadRef.current) {
-        playheadRef.current.style.left = `${TRACK_HEADER_W + t * pxPerSecRef.current - 7}px`;
-      }
-    };
-
-    syncPlayheadDom(clock.getTime());
+    syncPlayheadDom();
 
     return clock.subscribe((t) => {
-      syncPlayheadDom(t);
+      syncPlayheadDom();
       const scroller = scrollRef.current;
       const prevTime = prevPlaybackTimeRef.current;
       prevPlaybackTimeRef.current = t;
@@ -565,14 +566,12 @@ export function Timeline({
         scroller.scrollLeft = Math.max(0, playheadX - laneWidth + Math.min(80, laneWidth * 0.15));
       }
     });
-  }, [clock]);
+  }, [clock, syncPlayheadDom]);
 
   // Re-sync playhead DOM synchronously after React re-renders (zoom, project edits)
   useLayoutEffect(() => {
-    if (playheadRef.current) {
-      playheadRef.current.style.left = `${TRACK_HEADER_W + clock.getTime() * pxPerSecRef.current - 7}px`;
-    }
-  }, [clock, pxPerSec, project]);
+    syncPlayheadDom();
+  }, [syncPlayheadDom, pxPerSec, project]);
 
   // Scroll playhead into view when playback starts
   useEffect(() => {
@@ -1281,7 +1280,7 @@ export function Timeline({
       >
         <div
           ref={tracksContainerRef}
-          className="relative min-h-full"
+          className="relative min-h-full flex flex-col"
           style={{ width: TRACK_HEADER_W + timelineWidth + 40 }}
           onPointerMove={(e) => {
             const scroller = scrollRef.current;
@@ -1297,9 +1296,9 @@ export function Timeline({
           onPointerLeave={() => setHoverTime(null)}
         >
           {/* Generous 36px Scrub Ruler Row (Section badges on top, clean second ticks & beat dots below) */}
-          <div className="sticky top-0 z-30 h-9 flex bg-[#F8FAFC] border-b border-gray-200">
+          <div className="sticky top-0 z-30 h-9 shrink-0 flex bg-[#F8FAFC] border-b border-gray-200">
             <div
-              className="sticky left-0 z-40 shrink-0 bg-[#F8FAFC] border-r border-gray-200 px-2.5 flex items-center text-xs font-medium text-gray-600"
+              className="sticky left-0 z-40 shrink-0 bg-[#F8FAFC] border-r border-b -mb-px border-gray-200 px-2.5 flex items-center text-xs font-medium text-gray-600"
               style={{ width: TRACK_HEADER_W }}
             >
               <span className="font-mono-num text-xs text-gray-600">
@@ -1471,6 +1470,16 @@ export function Timeline({
                 );
               })}
             </div>
+            <div
+              ref={playheadHandleRef}
+              onPointerDown={startPlayheadScrub}
+              className="group/ph absolute top-0 bottom-0 z-35 cursor-grab active:cursor-grabbing"
+              style={{ left: playheadLeft(clock.getTime(), pxPerSec), width: 14 }}
+              title="左右拖动播放头"
+            >
+              <div className="mx-auto w-3.5 h-3.5 bg-[#EF4444] rounded-b-md shadow-sm ring-2 ring-white/90 group-hover/ph:scale-115 transition-transform" />
+              <div className="absolute left-[7px] top-3 -bottom-px w-[1.5px] bg-[#EF4444]" />
+            </div>
           </div>
 
           {/* Tracks (Video -> Text -> Audio) */}
@@ -1491,7 +1500,9 @@ export function Timeline({
                 >
                   {/* Sticky Track Header — 264px wide; hover buttons never squeeze or cover common track names */}
                   <div
-                    className="sticky left-0 z-30 shrink-0 bg-white border-r border-gray-200 px-2.5 flex items-center justify-between gap-1.5"
+                    className={`sticky left-0 z-30 shrink-0 bg-white border-r border-r-gray-200 border-b border-b-gray-100 -mb-px px-2.5 flex items-center justify-between gap-1.5 ${
+                      isNewGroup ? 'border-t border-t-gray-200/90 -mt-px' : ''
+                    }`}
                     style={{ width: TRACK_HEADER_W }}
                   >
                     <div className="flex items-center gap-1.5 min-w-0 flex-1">
@@ -1758,6 +1769,11 @@ export function Timeline({
             })}
           </div>
 
+          {/* 轨道下方的空白处也要挡住滚到左侧的播放头 */}
+          <div className="flex-1 flex">
+            <div className="sticky left-0 z-30 bg-white" style={{ width: TRACK_HEADER_W }} />
+          </div>
+
           {/* Marquee Selection Box */}
           {marquee && (
             <div
@@ -1803,16 +1819,15 @@ export function Timeline({
             </div>
           )}
 
-          {/* Tactile Grabbable Vermilion Playhead (Direct Scrub from Handle OR Anywhere on Red Line!) */}
+          {/* 播放头红线：层级低于固定的轨道名称栏（z-30），横向滚过去时被它盖住 */}
           <div
             ref={playheadRef}
             onPointerDown={startPlayheadScrub}
-            className="group/ph absolute top-0 bottom-0 z-35 cursor-grab active:cursor-grabbing"
-            style={{ left: TRACK_HEADER_W + clock.getTime() * pxPerSec - 7, width: 14 }}
+            className="group/ph absolute top-0 bottom-0 z-25 cursor-grab active:cursor-grabbing"
+            style={{ left: playheadLeft(clock.getTime(), pxPerSec), width: 14 }}
             title="按住红线任意位置左右拖动播放头"
           >
-            <div className="mx-auto w-3.5 h-3.5 bg-[#EF4444] rounded-b-md shadow-sm ring-2 ring-white/90 group-hover/ph:scale-115 transition-transform" />
-            <div className="mx-auto w-[1.5px] group-hover/ph:w-[2.5px] bg-[#EF4444] h-full transition-all" />
+            <div className="ml-[7px] w-[1.5px] group-hover/ph:w-[2.5px] bg-[#EF4444] h-full transition-all" />
           </div>
         </div>
       </div>

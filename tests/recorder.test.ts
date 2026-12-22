@@ -158,6 +158,60 @@ test('进程被强杀后能从分片文件救回成片', async () => {
   assert.ok(!fs.existsSync(`${outputPath}.part.mp4`));
 });
 
+test('救回成片时把已录下的声音一起合进去；声音文件坏了也不影响画面', async () => {
+  const make = (outputPath: string) =>
+    execFileSync(getFfmpegPath(), ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=s=160x120:r=10:d=2',
+      '-c:v', 'libx264', '-pix_fmt', 'yuv420p', '-movflags', '+frag_keyframe+empty_moov', `${outputPath}.part.mp4`]);
+  const info = (file: string) => {
+    try {
+      execFileSync(getFfmpegPath(), ['-hide_banner', '-i', file], { stdio: 'pipe' });
+    } catch (err) {
+      return String((err as { stderr: Buffer }).stderr);
+    }
+    return '';
+  };
+  const good = path.join(tmp, 'sound.mp4');
+  make(good);
+  execFileSync(getFfmpegPath(), ['-loglevel', 'error', '-f', 'lavfi', '-i', 'sine=440:r=48000:d=2', '-ac', '2', '-c:a', 'aac', '-f', 'adts', `${good}.part.aac`]);
+  writeSession({ pid: deadPid(), outputPath: good });
+  assert.equal((await rec.salvageRecording()).status, 'done');
+  assert.match(info(good), /Audio: aac.*48000 Hz, stereo/);
+  assert.ok(!fs.existsSync(`${good}.part.aac`));
+
+  const bad = path.join(tmp, 'badsound.mp4');
+  make(bad);
+  fs.writeFileSync(`${bad}.part.aac`, 'not aac');
+  writeSession({ pid: deadPid(), outputPath: bad });
+  assert.equal((await rec.salvageRecording()).status, 'done');
+  assert.match(info(bad), /Video: h264/);
+});
+
+test('暂停和继续：等录制器生效后才返回；声音与提示透传给界面', async () => {
+  assert.equal((await post('pause')).status, 409);
+  const s = writeSession({ note: '会话提示' });
+  const pauseFile = path.join(tmp, 'data', 'recording', `${s.recordingId}.pause`);
+  const write = (paused: boolean) =>
+    fs.writeFileSync(statusFile(s.recordingId), JSON.stringify({ status: 'recording', elapsedSec: 4, paused, audio: 'system', note: '麦克风没有权限' }));
+  write(false);
+  // 冒充录制器：跟着暂停文件走
+  const timer = setInterval(() => write(fs.existsSync(pauseFile)), 30);
+  try {
+    const paused = await post('pause', { paused: true });
+    assert.equal(paused.status, 200);
+    assert.equal(paused.data.paused, true);
+    assert.equal(paused.data.status, 'recording');
+    assert.equal(paused.data.audio, 'system');
+    assert.equal(paused.data.note, '会话提示；麦克风没有权限');
+    assert.equal((await post('pause', { paused: true })).data.paused, true);
+    assert.equal((await post('pause')).data.paused, false);
+    assert.ok(!fs.existsSync(pauseFile));
+  } finally {
+    clearInterval(timer);
+  }
+  fs.writeFileSync(statusFile(s.recordingId), '{"status":"done","elapsedSec":4,"durationSec":4}');
+  assert.match((await post('pause')).data.error, /没有在录制/);
+});
+
 test('窗口关闭打断的录制，下次启动时自动救回并进时间线，只做一次', async () => {
   adds.length = 0;
   project = emptyProject();
