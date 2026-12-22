@@ -10,6 +10,10 @@ export interface PlaybackClock {
 }
 
 export const SYNC_DRIFT_THRESHOLD_SEC = 0.028;
+/** 播放中误差超过它才重新定位；以内靠微调倍速追平，画面不会来回跳 */
+export const SYNC_SEEK_THRESHOLD_SEC = 0.2;
+/** 浏览器停在 0 秒时可能不画第一帧，挪一点点触发解码，仍然是第一帧 */
+export const FIRST_FRAME_SEC = 0.001;
 
 const PAUSED_SCRUB_DRIFT_THRESHOLD_SEC = 0.018;
 const FORWARD_SEEK_COOLDOWN_MS = 120;
@@ -113,27 +117,41 @@ export function computeClipEffectiveGain(
   return { gain, muted: false };
 }
 
-export function shouldCorrectMediaDrift(
+/** 停住、拖动播放头时：差一点也要对准 */
+export function shouldCorrectPausedDrift(elCurrentTime: number, targetTime: number, readyState: number): boolean {
+  return readyState >= 1 && Math.abs(elCurrentTime - targetTime) > PAUSED_SCRUB_DRIFT_THRESHOLD_SEC;
+}
+
+export interface ForwardSync {
+  seek: boolean;
+  /** 乘在正常倍速上的系数，1 表示不用追 */
+  nudge: number;
+}
+
+/** 播放中怎么跟上时钟。rate 是素材的正常倍速，nudge 是此刻正在用的系数 */
+export function planForwardSync(
   elCurrentTime: number,
   targetTime: number,
-  isForward: boolean,
+  rate: number,
+  nudge: number,
   readyState: number,
   isSeeking: boolean,
   nowMs: number,
   lastSeekMs: number,
   playStartedAtMs: number
-): boolean {
-  const drift = Math.abs(elCurrentTime - targetTime);
+): ForwardSync {
+  const hold = { seek: false, nudge: 1 };
+  if (isSeeking || readyState < 2) return hold;
+  if (nowMs - playStartedAtMs < PLAY_STARTUP_SETTLE_MS) return hold;
+  if (nowMs - lastSeekMs < FORWARD_SEEK_COOLDOWN_MS) return hold;
 
-  if (!isForward) {
-    if (readyState < 1) return false;
-    return drift > PAUSED_SCRUB_DRIFT_THRESHOLD_SEC;
+  const behind = (targetTime - elCurrentTime) / rate;
+  const size = Math.abs(behind);
+  if (size > SYNC_SEEK_THRESHOLD_SEC) return { seek: true, nudge: 1 };
+  // 追到几乎对齐才停，免得在阈值附近反复切换
+  const chasing = nudge !== 1 && nudge > 1 === behind > 0;
+  if (size > (chasing ? 0.006 : SYNC_DRIFT_THRESHOLD_SEC)) {
+    return { seek: false, nudge: 1 + Math.sign(behind) * (size > 0.08 ? 0.12 : 0.05) };
   }
-
-  if (isSeeking) return false;
-  if (readyState < 2) return false;
-  if (nowMs - playStartedAtMs < PLAY_STARTUP_SETTLE_MS) return false;
-  if (nowMs - lastSeekMs < FORWARD_SEEK_COOLDOWN_MS) return false;
-
-  return drift > SYNC_DRIFT_THRESHOLD_SEC;
+  return hold;
 }

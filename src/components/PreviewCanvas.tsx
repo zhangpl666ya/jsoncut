@@ -4,7 +4,9 @@ import type { Annotation, Clip, ProjectData, Track } from '../types.ts';
 import {
   computeClipEffectiveGain,
   isClipInMountWindow,
-  shouldCorrectMediaDrift,
+  FIRST_FRAME_SEC,
+  planForwardSync,
+  shouldCorrectPausedDrift,
   type PlaybackClock,
 } from '../hooks/usePlaybackClock.ts';
 import { captionBoxStyle } from '../utils/captionStyle.ts';
@@ -62,6 +64,8 @@ interface MediaSyncEntry {
   isSeeking: boolean;
   lastSeekMs: number;
   playStartedAtMs: number;
+  /** 正在用的追赶系数，见 planForwardSync */
+  nudge: number;
   pendingSeekTime: number | null;
 }
 
@@ -684,6 +688,7 @@ export function PreviewCanvas({
           isSeeking: false,
           lastSeekMs: 0,
           playStartedAtMs: 0,
+          nudge: 1,
           pendingSeekTime: null,
         });
       }
@@ -727,7 +732,7 @@ export function PreviewCanvas({
       const rawInit = item.isProxied
         ? Math.max(0, t - item.clip.start)
         : Math.max(0, (item.clip.trimStart ?? 0) + Math.max(0, t - item.clip.start) * clipSpeed);
-      const initT = rawInit < 0.04 ? 0.04 : rawInit;
+      const initT = Math.max(FIRST_FRAME_SEC, rawInit);
       try {
         v.currentTime = Math.min(v.duration || initT, initT);
       } catch {
@@ -906,6 +911,7 @@ export function PreviewCanvas({
             isSeeking: false,
             lastSeekMs: 0,
             playStartedAtMs: 0,
+            nudge: 1,
             pendingSeekTime: null,
           };
           mediaSyncRef.current.set(el, syncState);
@@ -921,7 +927,7 @@ export function PreviewCanvas({
             ? Math.max(0, t - clip.start)
             : Math.max(0, (clip.trimStart ?? 0) + (t - clip.start) * clipSpeed);
         const targetTime =
-          !curPlaying && track.type === 'video' && rawTargetTime < 0.04 ? 0.04 : rawTargetTime;
+          !curPlaying && track.type === 'video' ? Math.max(FIRST_FRAME_SEC, rawTargetTime) : rawTargetTime;
 
         const { gain, muted } = computeClipEffectiveGain(clip, track, t, curSolo, isUnderlay);
         const route = ensureMediaAudioRoute(el);
@@ -938,7 +944,7 @@ export function PreviewCanvas({
 
         if (isUnderlay) {
           if (!el.paused) el.pause();
-          if (shouldCorrectMediaDrift(el.currentTime, targetTime, false, el.readyState, seekingNow, nowMs, syncState.lastSeekMs, syncState.playStartedAtMs)) {
+          if (shouldCorrectPausedDrift(el.currentTime, targetTime, el.readyState)) {
             if (seekingNow) {
               syncState.pendingSeekTime = targetTime;
             } else {
@@ -955,8 +961,12 @@ export function PreviewCanvas({
           }
         } else if (isActive) {
           const absRate = Math.max(0.25, Math.min(4, Math.abs(curRate) * clipSpeed));
-          if (isForward && Math.abs(el.playbackRate - absRate) > 0.05) {
-            el.playbackRate = absRate;
+          const sync = isForward
+            ? planForwardSync(el.currentTime, targetTime, absRate, syncState.nudge, el.readyState, seekingNow, nowMs, syncState.lastSeekMs, syncState.playStartedAtMs)
+            : { seek: shouldCorrectPausedDrift(el.currentTime, targetTime, el.readyState), nudge: 1 };
+          syncState.nudge = sync.nudge;
+          if (isForward && Math.abs(el.playbackRate - absRate * sync.nudge) > 0.001) {
+            el.playbackRate = absRate * sync.nudge;
           }
 
           if (isForward && el.paused) {
@@ -966,18 +976,7 @@ export function PreviewCanvas({
             el.pause();
           }
 
-          if (
-            shouldCorrectMediaDrift(
-              el.currentTime,
-              targetTime,
-              isForward,
-              el.readyState,
-              seekingNow,
-              nowMs,
-              syncState.lastSeekMs,
-              syncState.playStartedAtMs
-            )
-          ) {
+          if (sync.seek) {
             if (!isForward && seekingNow) {
               syncState.pendingSeekTime = targetTime;
             } else {
@@ -997,8 +996,8 @@ export function PreviewCanvas({
           // Pre-seek upcoming clips inside +-10s window so frame-0 is ready before entry
           if (t < clip.start && el.readyState >= 1 && !seekingNow) {
             const entryTime = isProxied ? 0 : Math.max(0, clip.trimStart ?? 0);
-            const preTarget = track.type === 'video' && entryTime < 0.04 ? 0.04 : entryTime;
-            if (Math.abs(el.currentTime - preTarget) > 0.05) {
+            const preTarget = track.type === 'video' ? Math.max(FIRST_FRAME_SEC, entryTime) : entryTime;
+            if (Math.abs(el.currentTime - preTarget) > 0.01) {
               syncState.lastSeekMs = nowMs;
               syncState.isSeeking = true;
               try {

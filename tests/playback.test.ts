@@ -10,7 +10,8 @@ import {
   computeClipEffectiveGain,
   createPlaybackClock,
   isClipInMountWindow,
-  shouldCorrectMediaDrift,
+  planForwardSync,
+  shouldCorrectPausedDrift,
 } from '../src/hooks/usePlaybackClock.ts';
 import {
   collectSelectedClipsForCopy,
@@ -171,24 +172,35 @@ test('computeClipEffectiveGain supports 0%-150% volume, fades, solo, mute, and h
   });
 });
 
-test('shouldCorrectMediaDrift tightens sync threshold < 30ms and guards startup/seek thrashing', () => {
+test('播放中小误差用倍速追平，不重新定位；开播和刚定位完先不动', () => {
   assert.ok(SYNC_DRIFT_THRESHOLD_SEC > 0 && SYNC_DRIFT_THRESHOLD_SEC < 0.03);
+  const plan = (el: number, target: number, o: { rate?: number; nudge?: number; ready?: number; seeking?: boolean; seekAt?: number; playAt?: number } = {}) =>
+    planForwardSync(el, target, o.rate ?? 1, o.nudge ?? 1, o.ready ?? 4, o.seeking ?? false, 1000, o.seekAt ?? 500, o.playAt ?? 200);
+  const hold = { seek: false, nudge: 1 };
 
-  // Forward playback: drift > 28ms corrects when ready, not seeking, past 180ms grace and 120ms cooldown
-  assert.equal(shouldCorrectMediaDrift(5.0, 5.029, true, 4, false, 1000, 500, 200), true);
-  // Small drift below threshold does not seek
-  assert.equal(shouldCorrectMediaDrift(5.0, 5.015, true, 4, false, 1000, 500, 200), false);
-  // Startup settle grace (< 180ms after play()) suppresses forward drift seeks
-  assert.equal(shouldCorrectMediaDrift(5.0, 5.08, true, 4, false, 1000, 500, 900), false);
-  // Cooldown (< 120ms since last seek) suppresses forward drift seeks
-  assert.equal(shouldCorrectMediaDrift(5.0, 5.08, true, 4, false, 1000, 920, 200), false);
-  // isSeeking or readyState < 2 suppresses forward drift seeks
-  assert.equal(shouldCorrectMediaDrift(5.0, 5.08, true, 4, true, 1000, 500, 200), false);
-  assert.equal(shouldCorrectMediaDrift(5.0, 5.08, true, 1, false, 1000, 500, 200), false);
+  // 落后加速、超前减速，都不重新定位；误差大一些追得快一些
+  assert.deepEqual(plan(5, 5.029), { seek: false, nudge: 1.05 });
+  assert.deepEqual(plan(5.04, 5), { seek: false, nudge: 0.95 });
+  assert.deepEqual(plan(5, 5.15), { seek: false, nudge: 1.12 });
+  assert.deepEqual(plan(5, 5.015), hold);
+  // 开始追了就追到几乎对齐，追过头立刻停
+  assert.deepEqual(plan(5, 5.015, { nudge: 1.05 }), { seek: false, nudge: 1.05 });
+  assert.deepEqual(plan(5, 5.004, { nudge: 1.05 }), hold);
+  assert.deepEqual(plan(5.015, 5, { nudge: 1.05 }), hold);
+  // 差太多才重新定位；倍速素材按实际时间算误差
+  assert.deepEqual(plan(5, 5.25), { seek: true, nudge: 1 });
+  assert.deepEqual(plan(5, 5.25, { rate: 4 }), { seek: false, nudge: 1.05 });
 
-  // Paused / scrubbing (isForward === false): > 18ms triggers correction even during rapid scrub
-  assert.equal(shouldCorrectMediaDrift(5.0, 5.025, false, 4, false, 1000, 990, 990), true);
-  assert.equal(shouldCorrectMediaDrift(5.0, 5.005, false, 4, false, 1000, 990, 990), false);
+  assert.deepEqual(plan(5, 6, { playAt: 900 }), hold);
+  assert.deepEqual(plan(5, 6, { seekAt: 920 }), hold);
+  assert.deepEqual(plan(5, 6, { seeking: true }), hold);
+  assert.deepEqual(plan(5, 6, { ready: 1 }), hold);
+});
+
+test('停住时超过 18 毫秒就对准', () => {
+  assert.equal(shouldCorrectPausedDrift(5, 5.025, 4), true);
+  assert.equal(shouldCorrectPausedDrift(5, 5.005, 4), false);
+  assert.equal(shouldCorrectPausedDrift(5, 5.025, 0), false);
 });
 
 test('M1 structural invariants: clock-driven PreviewCanvas, Timeline, AiSoundModal, App (zero currentTime React state)', () => {
