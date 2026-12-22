@@ -129,10 +129,15 @@ jobs:
           Expand-Archive "$dir.zip" $dir
           Get-ChildItem $dir -Filter *.cat | ForEach-Object { (Get-AuthenticodeSignature $_.FullName).SignerCertificate } | Where-Object { $_ } | ForEach-Object {
             $store = New-Object Security.Cryptography.X509Certificates.X509Store 'TrustedPublisher', 'LocalMachine'
-            $store.Open('ReadWrite'); $store.Add($_); $store.Close(); "信任发布者 $($_.Subject)"
+            $store.Open('ReadWrite'); $store.Add($_); $store.Close()
           }
           $p = Start-Process "$dir\VBCABLE_Setup_x64.exe" -ArgumentList '-i', '-h' -PassThru
           if (-not $p.WaitForExit(90000)) { $p.Kill(); '安装程序超时' }
+          foreach ($root in 'HKLM:', 'HKCU:') {
+            $mic = "$root\SOFTWARE\Microsoft\Windows\CurrentVersion\CapabilityAccessManager\ConsentStore\microphone"
+            New-Item -Force "$mic\NonPackaged" | Out-Null
+            Set-ItemProperty $mic Value Allow; Set-ItemProperty "$mic\NonPackaged" Value Allow
+          }
           Restart-Service Audiosrv -Force
           Start-Sleep 3
           Get-PnpDevice -Class AudioEndpoint, MEDIA -ErrorAction SilentlyContinue | Format-Table Class, FriendlyName, Status

@@ -165,15 +165,34 @@ function beeps(file) {
 }
 const audioInfo = (file) => spawnSync(ffmpeg, ['-hide_banner', '-i', file], { encoding: 'utf8' }).stderr.match(/Audio: .*/)?.[0] ?? '';
 
-/** 每次闪白都要有对应的响声，暂停前后的间隔保持一致 */
-function checkSync(name, file, crop, expectAudio, pausedAt) {
+/** 成片第 0 秒对应的本机时刻；暂停过的话，暂停前后各取一次 */
+const zeroTime = () => {
+  const st = status();
+  return Date.now() - st.elapsedSec * 1000;
+};
+/** 测试窗口量到的：每次闪白的本机时刻，和之后多少毫秒真正出声 */
+const realBeeps = () =>
+  [...fs.readFileSync(log, 'utf8').matchAll(/^(\d+):(\d+):(\d+)\.(\d+) beep (\d+)/gm)].map(([, h, m, s, ms, delay]) => ({
+    at: new Date().setHours(+h, +m, +s, +ms) - delay,
+    delay: Number(delay),
+  }));
+
+/** 录像里每次闪白到响声的间隔，要和现场量到的一致，暂停前后都是 */
+function checkSync(name, file, crop, expectAudio, pausedAt, zeros) {
   if (!expectAudio) return check(audioInfo(file) === '', `${name}：没有播放设备时成片不带空音轨`);
   // 离开头和暂停点太近的可能被截掉一半，不算
   const f = flashes(file, crop).filter((t) => t > 0.4 && Math.abs(t - pausedAt) > 0.5);
   const b = beeps(file);
   const gaps = f.map((t) => b.map((x) => x - t).sort((p, q) => Math.abs(p) - Math.abs(q))[0] ?? 9).map((v) => Math.round(v * 1000));
-  check(f.some((t) => t < pausedAt) && f.some((t) => t > pausedAt) && gaps.every((g) => Math.abs(g) < 200) && Math.max(...gaps) - Math.min(...gaps) < 80,
-    `${name}：${audioInfo(file).slice(0, 60)}；第 ${f.map((t) => t.toFixed(1)).join('、')} 秒的闪光，声音晚 ${gaps.join('、')} 毫秒（在 ${pausedAt} 秒处暂停过）`);
+  const real = realBeeps();
+  const truth = f.map((t) => {
+    const wall = zeros[t < pausedAt ? 0 : 1] + t * 1000;
+    return real.reduce((a, r) => (Math.abs(r.at - wall) < Math.abs(a.at - wall) ? r : a), { at: 0, delay: NaN }).delay;
+  });
+  const error = gaps.map((g, i) => g - truth[i]);
+  // 画面按 30 帧采样，闪白本身就可能晚记 0–33 毫秒
+  check(f.some((t) => t < pausedAt) && f.some((t) => t > pausedAt) && error.every((e) => e > -75 && e < 45),
+    `${name}：${audioInfo(file).slice(0, 60)}；第 ${f.map((t) => t.toFixed(1)).join('、')} 秒闪白，录像里声音晚 ${gaps.join('、')} 毫秒，现场实际晚 ${truth.join('、')}，误差 ${error.join('、')}（在 ${pausedAt} 秒处暂停过）`);
 }
 
 async function controls() {
@@ -201,6 +220,7 @@ async function controls() {
   b = await ball();
   check(near(b.x, 700, 3) && near(b.y, 480, 3) && !status().paused, `悬浮球可拖动（现在在 ${b.x},${b.y}），拖动不会误触暂停`);
   await sleep(3000);
+  const zeros = [zeroTime()];
 
   run('click', b.x, b.y);
   const p1 = await until('点悬浮球后暂停', () => (status().paused ? status() : null), 5000);
@@ -216,6 +236,7 @@ async function controls() {
   run('click', b.x, b.y);
   await until('再点一下继续', () => status().paused === false, 5000);
   await sleep(4500);
+  zeros.push(zeroTime());
   run('move', b.x, b.y);
   await sleep(300);
   // 停止键出现在哪边取决于离屏幕右边够不够远；这里够远，在右边
@@ -226,23 +247,26 @@ async function controls() {
   const at = Math.max(0, end.durationSec - 0.8);
   const px = decode(['-ss', String(at), '-i', screen, '-frames:v', '1', '-vf', `crop=2:2:${b.x - 18}:${b.y - 8},scale=1:1`, '-f', 'rawvideo', '-pix_fmt', 'rgb24']);
   check(px[0] > 200 || (near(px[0], 20, 16) && near(px[1], 60, 16) && near(px[2], 160, 16)), `悬浮球没有录进画面（球的位置录到的颜色是 ${[...px]}）`);
-  checkSync('整屏', screen, '60:60:100:540', hasAudio, p1.elapsedSec);
+  checkSync('整屏', screen, '60:60:100:540', hasAudio, p1.elapsedSec, zeros);
 
   // ---- 窗口 + 麦克风：全程用热键操作
   const win = path.join(samples, 'record-window.mp4');
   const second = cli('record', '--window', TITLE, '--mic', '--no-import', '-o', win).state;
   console.log(`声音：${second.audio ?? '无'}；提示：${second.note ?? '无'}；焦点：${second.focus}`);
+  if (hasAudio) check(second.audio === 'system+mic', '系统声音和麦克风同时录');
   await sleep(4200);
+  const zeros2 = [zeroTime()];
   run('hotkey', 0x79);
   const held = await until('热键暂停', () => (status().paused ? status() : null), 5000);
   await sleep(2000);
   run('hotkey', 0x79);
   await until('热键继续', () => status().paused === false, 5000);
   await sleep(4200);
+  zeros2.push(zeroTime());
   run('hotkey', 0x78);
   const done = await until('热键停止', () => (status().status === 'done' ? status() : null), 30000);
   check(done.durationSec > 7 && done.durationSec < 12, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
-  checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec);
+  checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec, zeros2);
 
   for (const [name, file] of [['SCREEN', screen], ['WINDOW', win]]) {
     const jpg = decode(['-ss', '1.2', '-i', file, '-frames:v', '1', '-vf', 'scale=480:-2', '-f', 'mjpeg', '-q:v', '8']);

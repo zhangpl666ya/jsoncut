@@ -598,6 +598,7 @@ static class JsonCutRec
         IAudioCaptureClient capture;
         string deviceId;
         long next = -1;                 // 下一段预期落在成片的第几个采样
+        int late;                       // 连续几段和时间戳对不上
         short[] buffer = new short[9600];
 
         public string Error = "";
@@ -676,9 +677,11 @@ static class JsonCutRec
                 if ((flags & 4) != 0 || Math.Abs(now - hns) > 20000000) hns = now - (long)frames * 10000000 / AudioRecorder.RATE;
                 double t = clock.At(hns);
                 if (t < 0) { next = -1; continue; }
-                // 平时首尾相接；没有声音播放时系统不给数据，差得多了就按时间戳重新对齐
-                long at = (long)(t * AudioRecorder.RATE);
-                if (next < 0 || Math.Abs(at - next) > AudioRecorder.RATE / 25) next = at;
+                // 平时首尾相接，时间戳的零星抖动不管；没有声音播放时系统不给数据，
+                // 中断过（差 60 毫秒以上）或持续偏了 15 毫秒就按时间戳重新对齐
+                long at = (long)(t * AudioRecorder.RATE), off = Math.Abs(at - next);
+                late = off > AudioRecorder.RATE * 15 / 1000 ? late + 1 : 0;
+                if (next < 0 || late >= 3 || off > AudioRecorder.RATE * 60 / 1000) { next = at; late = 0; }
                 if (!silent) sink.Add(next, buffer, (int)frames);
                 next += frames;
             }
@@ -1238,7 +1241,7 @@ static class JsonCutRec
             if (!o.ContainsKey("no-focus"))
             {
                 int tries = Focus(target);
-                st.Focus = tries < 0 ? "没切成，前台是「" + TitleOf(GetForegroundWindow()) + "」" : "切换 " + tries + " 次后在前台";
+                st.Focus = tries < 0 ? "没切成，前台是「" + TitleOf(GetForegroundWindow()) + "」" : tries == 0 ? "本来就在前台" : "切换 " + tries + " 次后在前台";
                 if (tries < 0) st.AddNote("没能自动切到要录的窗口，先点一下它再操作");
             }
             if (restored || !o.ContainsKey("no-focus")) Thread.Sleep(350);

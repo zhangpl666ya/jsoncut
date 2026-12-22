@@ -14,6 +14,15 @@ static class WindowProbe
 {
     [StructLayout(LayoutKind.Sequential)] struct RECT { public int Left, Top, Right, Bottom; }
     [StructLayout(LayoutKind.Sequential)] struct INPUT { public int type; public int pad; public int dx, dy, data, flags, time; public int pad2; public IntPtr extra; }
+    [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class DeviceEnumerator { }
+    [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDevices { int Skip(); [PreserveSig] int GetDefault(int flow, int role, out IDevice device); }
+    [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IDevice { [PreserveSig] int Activate(ref Guid iid, int context, IntPtr args, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+    [ComImport, Guid("C02216F6-8C67-4B5B-9D00-D008E73E0064"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IMeter { [PreserveSig] int GetPeak(out float peak); }
+    [DllImport("winmm.dll")] static extern uint timeBeginPeriod(uint ms);
+
     delegate bool EnumProc(IntPtr h, IntPtr l);
     [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern int GetWindowTextW(IntPtr h, StringBuilder s, int max);
@@ -53,6 +62,7 @@ static class WindowProbe
         readonly string log;
         int hue;
         long flashUntil;
+        long armed;            // 闪白的时刻，等着量声音多久后真的响起来
         /// beep=true：每 2 秒整屏闪白 0.3 秒，同时响一声，用来量音画是否同步
         public Game(string title, string logFile, bool beep)
         {
@@ -71,8 +81,33 @@ static class WindowProbe
             player.Load();
             System.Windows.Forms.Timer f = new System.Windows.Forms.Timer();
             f.Interval = 2000;
-            f.Tick += delegate { flashUntil = Environment.TickCount + 300; Refresh(); player.Play(); };
+            f.Tick += delegate { flashUntil = Environment.TickCount + 300; Refresh(); Interlocked.Exchange(ref armed, Stopwatch.GetTimestamp()); player.Play(); };
             f.Start();
+            Thread m = new Thread(Meter);
+            m.IsBackground = true;
+            m.SetApartmentState(ApartmentState.MTA);
+            m.Start();
+        }
+        /// 盯着声卡电平，记下每次闪白后隔了多少毫秒才真正出声
+        void Meter()
+        {
+            timeBeginPeriod(1);
+            IDevice dev;
+            object o;
+            Guid iid = typeof(IMeter).GUID;
+            if (((IDevices)new DeviceEnumerator()).GetDefault(0, 0, out dev) != 0 || dev.Activate(ref iid, 23, IntPtr.Zero, out o) != 0) return;
+            IMeter meter = (IMeter)o;
+            while (true)
+            {
+                float peak;
+                long from = Interlocked.Read(ref armed);
+                if (from != 0 && meter.GetPeak(out peak) == 0 && peak > 0.05f)
+                {
+                    Log("beep " + (Stopwatch.GetTimestamp() - from) * 1000 / Stopwatch.Frequency);
+                    Interlocked.Exchange(ref armed, 0);
+                }
+                Thread.Sleep(1);
+            }
         }
         static MemoryStream Tone()
         {
@@ -86,7 +121,7 @@ static class WindowProbe
             m.Position = 0;
             return m;
         }
-        void Log(string s) { File.AppendAllText(log, DateTime.Now.ToString("HH:mm:ss.fff") + " " + s + "\n"); }
+        void Log(string s) { lock (this) File.AppendAllText(log, DateTime.Now.ToString("HH:mm:ss.fff") + " " + s + "\n"); }
         protected override void OnActivated(EventArgs e) { base.OnActivated(e); Log("activated"); }
         protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); Log("deactivated"); }
         protected override void OnMouseDown(MouseEventArgs e)
