@@ -1,11 +1,21 @@
 import { spawn, spawnSync } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
 import { getDataDir } from './paths.ts';
-import type { ExportPreset, ExportStage, ProjectData } from './types.ts';
+import {
+  TIME_EPS,
+  animationTerms,
+  appendSubtitleLayers,
+  termTree,
+  type FilterGraph,
+  type SubtitleItem,
+  type Term,
+} from './text-render.ts';
+import type { Clip, ExportPreset, ExportStage, ProjectData } from './types.ts';
 
 export type { ExportStage };
 
@@ -81,6 +91,23 @@ async function unlinkWithRetry(filePath: string, maxAttempts = 5, delayMs = 60):
   }
 }
 
+/** Windows 上目标文件可能正被播放器或杀毒软件占用，稍等重试 */
+async function replaceFile(from: string, to: string): Promise<void> {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await fs.promises.rename(from, to);
+      return;
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException)?.code ?? '';
+      if (!['EBUSY', 'EPERM', 'EACCES'].includes(code)) throw err;
+      if (attempt >= 20) {
+        throw new Error(`导出文件正被其他程序占用，无法覆盖：${to}。关掉正在播放它的程序，或换个文件名再导出`);
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+  }
+}
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 
 export function getFfmpegPath(
@@ -146,6 +173,45 @@ export function probeDurationSeconds(filePath: string): Promise<number> {
       }
     });
   });
+}
+
+export interface MediaInfo {
+  duration: number;
+  /** 视频帧率；拿不到为 0 */
+  fps: number;
+}
+
+const mediaInfoCache = new Map<string, { stamp: string; info: Promise<MediaInfo> }>();
+
+/** 读一次素材头信息，按修改时间缓存 */
+export function probeMedia(filePath: string): Promise<MediaInfo> {
+  let stamp = '';
+  try {
+    const st = fs.statSync(filePath);
+    stamp = `${st.mtimeMs}:${st.size}`;
+  } catch {
+    return Promise.resolve({ duration: 0, fps: 0 });
+  }
+  const cached = mediaInfoCache.get(filePath);
+  if (cached?.stamp === stamp) return cached.info;
+  const info = new Promise<MediaInfo>((resolve) => {
+    const proc = spawn(getFfmpegPath(), ['-i', filePath], { windowsHide: true });
+    let err = '';
+    proc.stderr.on('data', (c: Buffer) => (err += c.toString()));
+    proc.on('error', () => resolve({ duration: 0, fps: 0 }));
+    proc.on('close', () => {
+      const d = err.match(/Duration:\s*(\d+):(\d+):([\d.]+)/);
+      const video = err.match(/Stream\s+#\d+:\d+.*Video:.*/)?.[0] ?? '';
+      let fps = Number(video.match(/([\d.]+) fps/)?.[1] ?? 0);
+      // 29.97 之类只显示两位小数，还原成精确分数
+      if (fps % 1 !== 0 && Math.abs(fps * 1.001 - Math.round(fps * 1.001)) < 0.005) {
+        fps = Math.round(fps * 1.001) / 1.001;
+      }
+      resolve({ duration: d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0, fps });
+    });
+  });
+  mediaInfoCache.set(filePath, { stamp, info });
+  return info;
 }
 
 const waveformCache = new Map<string, { mtimeMs: number; peaks: number[]; duration: number }>();
@@ -446,17 +512,20 @@ export async function renderClipProxy(opts: {
   return job;
 }
 
-function runFfmpeg(
+export function runFfmpeg(
   args: string[],
   onStderr?: (line: string) => void,
-  signal?: AbortSignal
-): Promise<void> {
+  signal?: AbortSignal,
+  cwd?: string
+): Promise<Buffer> {
   if (signal?.aborted) {
     return Promise.reject(createAbortError());
   }
   return new Promise((resolve, reject) => {
     const bin = getFfmpegPath();
-    const proc = spawn(bin, args, { windowsHide: true });
+    const proc = spawn(bin, args, { windowsHide: true, cwd });
+    const outChunks: Buffer[] = [];
+    proc.stdout.on('data', (c: Buffer) => outChunks.push(c));
     let errBuf = '';
     let aborted = false;
     let settled = false;
@@ -477,7 +546,8 @@ function runFfmpeg(
 
     proc.stderr.on('data', (chunk: Buffer) => {
       const text = chunk.toString();
-      errBuf += text;
+      // 长时间导出的进度行会一直累积，只留末尾用于报错
+      errBuf = (errBuf + text).slice(-4000);
       if (onStderr) {
         for (const line of text.split(/\r?\n/)) {
           if (line.trim()) onStderr(line);
@@ -502,7 +572,7 @@ function runFfmpeg(
       } else if (spawnErr) {
         reject(spawnErr);
       } else if (code === 0) {
-        resolve();
+        resolve(Buffer.concat(outChunks));
       } else {
         reject(new Error(`FFmpeg exited with code ${code}:\n${errBuf.slice(-1200)}`));
       }
@@ -703,14 +773,6 @@ export async function ensureDemoProject(demoDir: string): Promise<string> {
   return projectJson;
 }
 
-function escapeDrawtext(text: string): string {
-  return text
-    .replace(/\\/g, '\\\\\\\\')
-    .replace(/:/g, '\\:')
-    .replace(/'/g, "\\'")
-    .replace(/%/g, '\\%');
-}
-
 function isWideChar(ch: string): boolean {
   const code = ch.codePointAt(0) ?? 0;
   return (
@@ -833,10 +895,11 @@ function wrapDrawtextText(
 
 function parseColorToFfmpeg(color: string | undefined, fallback = 'white'): string {
   if (!color) return fallback;
-  const rgba = color.match(/rgba?\(\s*(\d+)\s*,\s*(\d+)\s*,\s*(\d+)(?:\s*,\s*([\d.]+))?\s*\)/i);
+  if (color === 'transparent') return 'black@0.0';
+  const rgba = color.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
   if (rgba) {
     const hex = [rgba[1], rgba[2], rgba[3]]
-      .map((n) => Math.max(0, Math.min(255, Number(n))).toString(16).padStart(2, '0'))
+      .map((n) => Math.max(0, Math.min(255, Math.round(Number(n)))).toString(16).padStart(2, '0'))
       .join('');
     const alpha = rgba[4] !== undefined ? Number(rgba[4]) : 1;
     return `0x${hex}@${alpha.toFixed(2)}`;
@@ -862,6 +925,391 @@ function findSystemFont(): string {
   return '';
 }
 
+export function timelineDuration(project: ProjectData): number {
+  let total = 0;
+  for (const track of project.tracks) {
+    if (track.hidden) continue;
+    for (const clip of track.clips) total = Math.max(total, clip.start + clip.duration);
+  }
+  return total > 0 ? total : 1;
+}
+
+/** libx264 的 yuv420p 要求宽高为偶数 */
+export function evenSize(value: number): number {
+  return Math.max(2, Math.round(value / 2) * 2);
+}
+
+export interface Composition {
+  inputs: string[];
+  filters: string[];
+  videoLabel: string;
+  audioLabels: string[];
+  totalDuration: number;
+}
+
+export interface CompositionOptions {
+  width: number;
+  height: number;
+  /** 放临时文件的目录，调用方负责删除 */
+  workDir: string;
+  /** 只合成这一时刻的画面（须对齐到帧），省略则合成整条时间线 */
+  frameTime?: number;
+  signal?: AbortSignal;
+}
+
+/** 单帧模式下在目标时刻之前多解码这么多素材秒数，保证能取到「当时停留的那一帧」 */
+const FRAME_PREROLL = 0.5;
+
+/** 成片导出与单帧预览共用的滤镜图，两者画面因此一致。素材用相对路径时以 projectDir 为工作目录 */
+export async function buildComposition(
+  project: ProjectData,
+  projectDir: string,
+  opts: CompositionOptions
+): Promise<Composition> {
+  const { width, height, signal, frameTime } = opts;
+  const { fps, background } = project.meta;
+  const scaleFactorX = width / project.meta.width;
+  const scaleFactorY = height / project.meta.height;
+  const totalDuration = timelineDuration(project);
+  const isFrame = frameTime !== undefined;
+  const throwIfAborted = () => {
+    if (signal?.aborted) throw createAbortError();
+  };
+  const isLive = (start: number, length: number) =>
+    !isFrame || (frameTime >= start - TIME_EPS && frameTime < start + length - TIME_EPS);
+  const between = (start: number, end: number) =>
+    `gte(t,${(start - TIME_EPS).toFixed(4)})*lt(t,${(end - TIME_EPS).toFixed(4)})`;
+  // 单帧模式只合成此刻在场的内容，不需要再按时间开关；老版 FFmpeg 的 overlay 在末帧上会误判 enable
+  const during = (start: number, end: number) => (isFrame ? '' : `:enable='${between(start, end)}'`);
+  // 工程目录内的素材用相对路径：片段很多时命令行也不会超过 Windows 上限
+  const inputPath = (abs: string) => {
+    const rel = path.relative(projectDir, abs);
+    return rel && !rel.startsWith('..') && !path.isAbsolute(rel) ? `.${path.sep}${rel}` : abs;
+  };
+
+  // 叠化时上一片段的末帧要垫在下面（判定与预览一致：同轨相接、间隔不超过 0.06 秒），否则会从背景色闪一下
+  const videoClips = project.tracks
+    .filter((t) => t.type === 'video' && !t.hidden)
+    .flatMap((track) => {
+      const sorted = [...track.clips].sort((a, b) => a.start - b.start);
+      return sorted.map((clip, i) => {
+        const next = sorted[i + 1];
+        const dissolve = next?.transitionIn?.type === 'dissolve' ? Math.min(next.duration, next.transitionIn.duration) : 0;
+        const joined = dissolve > 0.01 && Math.abs(clip.start + clip.duration - next.start) <= 0.06;
+        return { track, clip, holdUntil: joined ? next.start + dissolve : 0 };
+      });
+    })
+    .filter(({ clip, holdUntil }) =>
+      clip.duration > 0 && isLive(clip.start, Math.max(clip.duration, holdUntil - clip.start))
+    );
+  // 解码线程按输入数成倍占内存
+  const threadArgs = videoClips.length > 16 ? ['-threads', '1'] : [];
+
+  const graph: FilterGraph = { inputs: [], inputCount: 0, filters: [], video: 'vbase', seq: 0 };
+  const audioLabels: string[] = [];
+  const bgHex = parseColorToFfmpeg(background, '0xFFFFFF');
+  graph.filters.push(
+    isFrame
+      ? `color=c=${bgHex}:s=${width}x${height}:d=${(2 / fps).toFixed(4)}:r=${fps},settb=AVTB,setpts=PTS+${frameTime.toFixed(6)}/TB[vbase]`
+      : `color=c=${bgHex}:s=${width}x${height}:d=${totalDuration.toFixed(3)}:r=${fps}[vbase]`
+  );
+
+  // 1. 视频与图片轨（含视频自带声音）
+  for (const { track, clip, holdUntil } of videoClips) {
+    throwIfAborted();
+    if (!clip.assetId) continue;
+    const asset = project.assets[clip.assetId];
+    if (!asset?.src) continue;
+    const absSrc = path.resolve(projectDir, asset.src);
+    if (!fs.existsSync(absSrc)) continue;
+
+    // GIF 走动图解复用器：不认 -loop，也没有自带声音
+    const isGif = /\.gif$/i.test(absSrc);
+    const isStill = asset.type === 'image' && !isGif;
+    const isImage = asset.type === 'image' || isGif;
+    const speed = isImage ? 1 : Math.max(0.25, Math.min(4, clip.speed ?? 1));
+    const trimStart = isImage ? 0 : Math.max(0, clip.trimStart ?? 0);
+    // 停留在末帧的阶段，单帧只需要解出最后那一帧
+    const offset = isFrame ? Math.max(0, Math.min(frameTime - clip.start, clip.duration - 1e-4)) : 0;
+    // 提前 1ms，避免小数误差把起点那一帧丢掉
+    const seek = trimStart > 0.001 ? trimStart - 0.001 : 0;
+    /** 本路输入第一帧对应的片段内时间（秒） */
+    let firstLocal = 0;
+    let timing = 'setpts=PTS-STARTPTS';
+    const inputIndex = graph.inputCount++;
+
+    if (isStill) {
+      let length = clip.duration;
+      if (isFrame) {
+        firstLocal = Math.floor(offset * fps + 1e-6) / fps;
+        length = 2 / fps;
+        timing = `setpts=PTS-STARTPTS+${firstLocal.toFixed(6)}/TB`;
+      }
+      graph.inputs.push('-loop', '1', '-framerate', String(fps), '-t', length.toFixed(3), '-i', inputPath(absSrc));
+    } else if (isGif) {
+      // 帧间隔不固定，单帧也从头解到目标时刻
+      const length = isFrame ? offset + FRAME_PREROLL : clip.duration;
+      graph.inputs.push('-ignore_loop', '0', '-t', length.toFixed(3), '-i', inputPath(absSrc));
+    } else {
+      let from = seek;
+      let length = clip.duration * speed + 0.5;
+      const srcFps = isFrame && offset * speed > FRAME_PREROLL * 2 ? (await probeMedia(absSrc)).fps : 0;
+      if (srcFps > 0) {
+        // 对齐到素材帧网格再跳，时间轴与从片段开头解码完全一致
+        const f0 = Math.ceil(seek * srcFps - 1e-4) / srcFps;
+        const s = f0 + Math.floor((offset * speed - FRAME_PREROLL) * srcFps) / srcFps;
+        from = s - 0.001;
+        length = FRAME_PREROLL * 2;
+        firstLocal = (s - f0) / speed;
+        timing = `setpts=PTS+${(s - f0 - 0.001).toFixed(6)}/TB`;
+      } else if (isFrame) {
+        length = offset * speed + FRAME_PREROLL;
+      }
+      graph.inputs.push(
+        ...threadArgs,
+        ...(from > 0 ? ['-ss', from.toFixed(6)] : []),
+        '-t', length.toFixed(3),
+        '-i', inputPath(absSrc)
+      );
+    }
+
+    const baseScale = clip.transform?.scale ?? 1;
+    const baseX = (clip.transform?.x ?? 0) * scaleFactorX;
+    const baseY = (clip.transform?.y ?? 0) * scaleFactorY;
+    const motionFromScale = clip.motion?.from?.scale ?? baseScale;
+    const motionToScale = clip.motion?.to?.scale ?? motionFromScale;
+    const motionFromX = ((clip.motion?.from?.x ?? 0) * scaleFactorX) + baseX;
+    const motionToX = ((clip.motion?.to?.x ?? (clip.motion?.from?.x ?? 0)) * scaleFactorX) + baseX;
+    const motionFromY = ((clip.motion?.from?.y ?? 0) * scaleFactorY) + baseY;
+    const motionToY = ((clip.motion?.to?.y ?? (clip.motion?.from?.y ?? 0)) * scaleFactorY) + baseY;
+    const hasScaleAnim = Math.abs(motionToScale - motionFromScale) > 0.002;
+    const hasPanAnim =
+      Math.abs(motionToX - motionFromX) > 0.5 || Math.abs(motionToY - motionFromY) > 0.5;
+    const useEase = (clip.motion?.easing ?? 'easeInOut') === 'easeInOut';
+
+    const staticScale = hasScaleAnim ? Math.min(motionFromScale, motionToScale) : motionFromScale;
+    const scaledW = evenSize(width * staticScale);
+    const scaledH = evenSize(height * staticScale);
+    const opacity = clip.transform?.opacity ?? 1;
+    const rotationDeg = clip.transform?.rotation ?? 0;
+    const normDeg = ((rotationDeg % 360) + 360) % 360;
+    const hasRotation = normDeg > 0.01 && normDeg < 359.99;
+    const rotationRad = (rotationDeg * Math.PI) / 180;
+    const rotateFilter = hasRotation
+      ? `,rotate=a=${rotationRad.toFixed(6)}:ow='rotw(${rotationRad.toFixed(6)})':oh='roth(${rotationRad.toFixed(6)})':fillcolor=0x00000000`
+      : '';
+
+    const n = graph.seq++;
+    const speedPart = Math.abs(speed - 1) > 0.005 ? `,setpts=PTS/${speed.toFixed(4)}` : '';
+    const extraFilter = clip.ffmpegFilter?.trim() ? `,${clip.ffmpegFilter.trim()}` : '';
+    const alphaFilter =
+      opacity < 0.999 ? `,format=rgba,colorchannelmixer=aa=${opacity.toFixed(2)}` : ',format=rgba';
+
+    let scaleOrZoomPart = `,scale=${scaledW}:${scaledH}:force_original_aspect_ratio=decrease`;
+    if (hasScaleAnim) {
+      const totalFrames = Math.max(2, Math.round(clip.duration * fps));
+      const z0 = Math.max(1, motionFromScale / Math.max(0.1, staticScale));
+      const z1 = Math.max(1, motionToScale / Math.max(0.1, staticScale));
+      const firstFrame = Math.round(firstLocal * fps);
+      const pExpr = `min(max((in+${firstFrame})/${totalFrames},0),1)`;
+      const eExpr = useEase ? `(${pExpr}*${pExpr}*(3-2*${pExpr}))` : pExpr;
+      const zExpr = `${z0.toFixed(4)}+(${(z1 - z0).toFixed(4)})*${eExpr}`;
+      const upW = evenSize(scaledW * 2);
+      const upH = evenSize(scaledH * 2);
+      // zoompan 会把时间戳归零，之后要补回片段内时间
+      scaleOrZoomPart = `,fps=${fps},scale=${upW}:${upH}:force_original_aspect_ratio=decrease,pad=${upW}:${upH}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,zoompan=z='${zExpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${scaledW}x${scaledH}:fps=${fps},setpts=PTS+${(firstFrame / fps).toFixed(6)}/TB`;
+    }
+
+    const vFades: string[] = [];
+    const transType = clip.transitionIn?.type ?? 'none';
+    const transDur = Math.min(clip.duration, Math.max(0, clip.transitionIn?.duration ?? 0));
+    if (transType === 'dissolve' && transDur > 0.01) {
+      vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:alpha=1`);
+    } else if (transType === 'fadeblack' && transDur > 0.01) {
+      vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:color=black`);
+    } else if (clip.fadeIn && clip.fadeIn > 0) {
+      vFades.push(`fade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}:alpha=1`);
+    }
+    if (clip.fadeOut && clip.fadeOut > 0) {
+      const outSt = Math.max(0, clip.duration - clip.fadeOut);
+      vFades.push(
+        `fade=t=out:st=${outSt.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}:alpha=1`
+      );
+    }
+    const vFadeStr = vFades.length ? `,${vFades.join(',')}` : '';
+
+    let overlayXExpr = `(W-w)/2+(${Math.round(motionFromX)})`;
+    let overlayYExpr = `(H-h)/2+(${Math.round(motionFromY)})`;
+    if (hasPanAnim) {
+      const durSafe = Math.max(0.05, clip.duration).toFixed(3);
+      const pT = `clip((t-${clip.start.toFixed(3)})/${durSafe},0,1)`;
+      const eT = useEase ? `(${pT}*${pT}*(3-2*${pT}))` : pT;
+      overlayXExpr = `'(W-w)/2+(${motionFromX.toFixed(1)}+(${(motionToX - motionFromX).toFixed(1)})*${eT})'`;
+      overlayYExpr = `'(H-h)/2+(${motionFromY.toFixed(1)}+(${(motionToY - motionFromY).toFixed(1)})*${eT})'`;
+    }
+
+    // 要停在末帧的片段先截到自身时长，免得多解码出来的画面继续走
+    const holdTrim = holdUntil ? `,trim=end=${(clip.duration - TIME_EPS).toFixed(4)}` : '';
+    // 整体提前 0.1 毫秒：时间戳取整误差不能让正好落在帧点上的画面晚一帧
+    graph.filters.push(
+      `[${inputIndex}:v]settb=AVTB,${timing}${speedPart}${extraFilter}${scaleOrZoomPart}${alphaFilter}${rotateFilter}${vFadeStr}${holdTrim},settb=AVTB,setpts=PTS+${(clip.start - 0.0001).toFixed(6)}/TB[vc${n}]`
+    );
+    graph.filters.push(
+      `[${graph.video}][vc${n}]overlay=x=${overlayXExpr}:y=${overlayYExpr}${during(clip.start, holdUntil || clip.start + clip.duration)}:eof_action=${holdUntil ? 'repeat' : 'pass'}[vout${n}]`
+    );
+    graph.video = `vout${n}`;
+
+    if (transType === 'flash' && transDur > 0.01 && isLive(clip.start, transDur)) {
+      const f = graph.seq++;
+      graph.filters.push(
+        `color=c=white:s=${width}x${height}:d=${transDur.toFixed(3)}:r=${fps},format=rgba,fade=t=out:st=0:d=${transDur.toFixed(3)}:alpha=1,settb=AVTB,setpts=PTS+${clip.start.toFixed(6)}/TB[fl${f}]`
+      );
+      graph.filters.push(
+        `[${graph.video}][fl${f}]overlay=x=0:y=0${during(clip.start, clip.start + transDur)}:eof_action=pass[vfl${f}]`
+      );
+      graph.video = `vfl${f}`;
+    }
+
+    if (!isFrame && asset.type === 'video' && !isGif && !track.muted && (clip.volume ?? 1) > 0.001) {
+      throwIfAborted();
+      const hasAudio = await probeHasAudio(absSrc, signal);
+      throwIfAborted();
+      if (hasAudio) audioLabels.push(audioChain(graph, inputIndex, clip, speed));
+    }
+  }
+
+  // 2. 字幕轨
+  const subtitles: SubtitleItem[] = project.tracks
+    .filter((t) => t.type === 'text' && !t.hidden)
+    .flatMap((track, trackIndex) => track.clips.map((clip) => ({ clip, trackIndex })))
+    .filter(({ clip }) => clip.text && clip.duration > 0 && isLive(clip.start, clip.duration));
+  throwIfAborted();
+  const rendered = await appendSubtitleLayers(graph, subtitles, {
+    width,
+    height,
+    projectWidth: project.meta.width,
+    projectHeight: project.meta.height,
+    fps,
+    workDir: opts.workDir,
+    frameTime,
+    signal,
+  });
+  if (!rendered) appendDrawtext(graph, subtitles, project, opts, between);
+
+  // 3. 音频轨
+  const audioTracks = isFrame ? [] : project.tracks.filter((t) => t.type === 'audio' && !t.muted && !t.hidden);
+  for (const track of audioTracks) {
+    for (const clip of track.clips) {
+      throwIfAborted();
+      if (!clip.assetId || !(clip.duration > 0)) continue;
+      const asset = project.assets[clip.assetId];
+      if (!asset?.src) continue;
+      const absSrc = path.resolve(projectDir, asset.src);
+      if (!fs.existsSync(absSrc)) continue;
+
+      const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
+      const trimStart = Math.max(0, clip.trimStart ?? 0);
+      const inputIndex = graph.inputCount++;
+      graph.inputs.push(
+        ...(trimStart > 0.001 ? ['-ss', (trimStart - 0.001).toFixed(6)] : []),
+        '-t', (clip.duration * speed + 0.5).toFixed(3),
+        '-i', inputPath(absSrc)
+      );
+      audioLabels.push(audioChain(graph, inputIndex, clip, speed));
+    }
+  }
+  throwIfAborted();
+
+  graph.filters.push(`[${graph.video}]format=yuv420p[vfinal]`);
+  return { inputs: graph.inputs, filters: graph.filters, videoLabel: '[vfinal]', audioLabels, totalDuration };
+}
+
+function audioChain(graph: FilterGraph, inputIndex: number, clip: Clip, speed: number): string {
+  const delayMs = Math.max(0, Math.round(clip.start * 1000));
+  const label = `ac${graph.seq++}`;
+  const tempoPart = Math.abs(speed - 1) > 0.005 ? `,${buildAtempoChain(speed)}` : '';
+  const fades: string[] = [];
+  if (clip.fadeIn && clip.fadeIn > 0) {
+    fades.push(`afade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}`);
+  }
+  if (clip.fadeOut && clip.fadeOut > 0) {
+    const outStart = Math.max(0, clip.duration - clip.fadeOut);
+    fades.push(`afade=t=out:st=${outStart.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}`);
+  }
+  const fadeStr = fades.length ? `,${fades.join(',')}` : '';
+  graph.filters.push(
+    `[${inputIndex}:a]atrim=end=${(clip.duration * speed).toFixed(3)},asetpts=PTS-STARTPTS${tempoPart},volume=${(clip.volume ?? 1).toFixed(3)}${fadeStr},adelay=${delayMs}|${delayMs}[${label}]`
+  );
+  return `[${label}]`;
+}
+
+/** 没有浏览器时的字幕绘制：样式从简，动画只保留透明度与位移 */
+function appendDrawtext(
+  graph: FilterGraph,
+  items: SubtitleItem[],
+  project: ProjectData,
+  opts: CompositionOptions,
+  between: (start: number, end: number) => string
+): void {
+  const scaleFactorX = opts.width / project.meta.width;
+  const scaleFactorY = opts.height / project.meta.height;
+  const fontFile = findSystemFont();
+  // 路径里的冒号是滤镜参数分隔符
+  const filterPath = (p: string) => p.replace(/\\/g, '/').replace(/:/g, '\\:');
+  for (const { clip } of items) {
+    const n = graph.seq++;
+    const fontSize = Math.max(
+      1,
+      Math.round((clip.style?.fontSize ?? 42) * (clip.transform?.scale ?? 1) * scaleFactorY)
+    );
+    const fontColor = parseColorToFfmpeg(clip.style?.color, '0x111827');
+    const boxColor = parseColorToFfmpeg(clip.style?.backgroundColor, '0xFFFFFF@0.88');
+    const boxBorder = Math.round((clip.style?.padding ?? 14) * scaleFactorY);
+    const xOffset = Math.round((clip.transform?.x ?? 0) * scaleFactorX);
+    const yOffset = Math.round((clip.transform?.y ?? 0) * scaleFactorY);
+    const fontPart = fontFile ? `fontfile='${fontFile}':` : '';
+    const hasBg = clip.style?.backgroundColor !== 'transparent';
+    // 文字走文件且关闭展开：引号、百分号、换行都不用转义
+    const textFile = path.join(opts.workDir, `text${n}.txt`);
+    fs.writeFileSync(textFile, wrapDrawtextText(clip.text ?? '', opts.width, fontSize, hasBg ? boxBorder : 0), 'utf-8');
+    const boxPart = hasBg ? `:box=1:boxcolor=${boxColor}:boxborderw=${boxBorder}` : '';
+    const rawStroke = (clip.style?.strokeWidth ?? 0) * scaleFactorY;
+    // drawtext 只收整数描边，细描边不能被舍成 0
+    const strokePart =
+      rawStroke > 0
+        ? `:borderw=${Math.max(1, Math.round(rawStroke))}:bordercolor=${parseColorToFfmpeg(clip.style?.strokeColor, '0x000000')}`
+        : '';
+    const anim = animationTerms(clip, 't');
+    const move = (terms: Term[], factor: number) =>
+      terms.length ? `+${termTree(terms, 't')}*${factor.toFixed(5)}` : '';
+    const opacity = clip.transform?.opacity ?? 1;
+    const alphaPart =
+      anim.fade.length || opacity < 0.999
+        ? `:alpha='${opacity}*(1-${termTree(anim.fade, 't')})'`
+        : '';
+    graph.filters.push(
+      `[${graph.video}]drawtext=${fontPart}textfile='${filterPath(textFile)}':expansion=none:fontsize=${fontSize}:fontcolor=${fontColor}${boxPart}${strokePart}${alphaPart}:x='(w-text_w)/2+(${xOffset})${move(anim.dx, scaleFactorX)}':y='(h-text_h)/2+(${yOffset})${move(anim.dy, scaleFactorY)}':enable='${between(clip.start, clip.start + clip.duration)}'[vdt${n}]`
+    );
+    graph.video = `vdt${n}`;
+  }
+}
+
+/** Windows 命令行上限约 32K，滤镜图过长时改从文件读取 */
+export function filterArgs(filters: string[], workDir: string): string[] {
+  const graph = filters.join(';');
+  if (graph.length <= 8000) return ['-filter_complex', graph];
+  const file = path.join(workDir, 'filters.txt');
+  fs.writeFileSync(file, filters.join(';\n'), 'utf-8');
+  return ['-filter_complex_script', file];
+}
+
+export function makeWorkDir(): string {
+  return fs.mkdtempSync(path.join(os.tmpdir(), 'jsoncut-render-'));
+}
+
+/** 字幕图层用放大过的时间戳拼接，默认的时间戳纠错会把长间隔当成损坏丢掉 */
+export const GLOBAL_ARGS = ['-dts_error_threshold', '1000000000'];
+
 export async function exportProjectToMp4(
   project: ProjectData,
   projectDir: string,
@@ -880,282 +1328,34 @@ export async function exportProjectToMp4(
     throw createAbortError();
   }
 
-  const { fps, background } = project.meta;
   let width = project.meta.width;
   let height = project.meta.height;
   if (preset === 'draft' && Math.max(width, height) > 1280) {
     const ratio = 1280 / Math.max(width, height);
-    width = Math.max(2, Math.round((width * ratio) / 2) * 2);
-    height = Math.max(2, Math.round((height * ratio) / 2) * 2);
+    width *= ratio;
+    height *= ratio;
   }
-  const scaleFactorX = width / project.meta.width;
-  const scaleFactorY = height / project.meta.height;
+  width = evenSize(width);
+  height = evenSize(height);
+  const totalDuration = timelineDuration(project);
+  const target = path.resolve(outputPath);
+  // 先写到旁边的临时文件：取消或失败时，上一次导出的成片不受影响
+  const partial = `${target.replace(/\.mp4$/i, '')}.part.mp4`;
+  const cwd = path.resolve(projectDir);
 
-  let totalDuration = 0;
-  for (const track of project.tracks) {
-    if (track.hidden) continue;
-    for (const clip of track.clips) {
-      totalDuration = Math.max(totalDuration, clip.start + clip.duration);
-    }
-  }
-  if (totalDuration <= 0) totalDuration = 1;
-
-  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  fs.mkdirSync(path.dirname(target), { recursive: true });
   emitStage('preparing', '准备工程与音轨', 2);
 
+  const workDir = makeWorkDir();
   try {
-    const inputs: string[] = [];
-    let inputCount = 0;
-    const filterParts: string[] = [];
-    const audioLabels: string[] = [];
-
-    const bgHex = parseColorToFfmpeg(background, '0xFFFFFF');
-    filterParts.push(
-      `color=c=${bgHex}:s=${width}x${height}:d=${totalDuration.toFixed(3)}:r=${fps}[vbase]`
-    );
-    let currentVideo = 'vbase';
-    let stepIdx = 0;
-
-    // 1. Video & Image tracks (with speed, ffmpegFilter, fadeIn/fadeOut, and native video audio mixing!)
-    const videoTracks = project.tracks.filter((t) => t.type === 'video' && !t.hidden);
-    for (const track of videoTracks) {
-      for (const clip of track.clips) {
-        if (signal?.aborted) throw createAbortError();
-        if (!clip.assetId) continue;
-        const asset = project.assets[clip.assetId];
-        if (!asset) continue;
-        const absSrc = path.isAbsolute(asset.src)
-          ? asset.src
-          : path.resolve(projectDir, asset.src);
-        if (!fs.existsSync(absSrc)) continue;
-
-        const inputIndex = inputCount++;
-        if (asset.type === 'image') {
-          inputs.push('-loop', '1', '-t', clip.duration.toFixed(3), '-i', absSrc);
-        } else {
-          inputs.push('-i', absSrc);
-        }
-
-        const speed = asset.type === 'image' ? 1 : Math.max(0.25, Math.min(4, clip.speed ?? 1));
-        const trimStart = asset.type === 'image' ? 0 : Math.max(0, clip.trimStart ?? 0);
-        const trimEnd = trimStart + clip.duration * speed;
-        const baseScale = clip.transform?.scale ?? 1;
-        const baseX = (clip.transform?.x ?? 0) * scaleFactorX;
-        const baseY = (clip.transform?.y ?? 0) * scaleFactorY;
-
-        const motionFromScale = clip.motion?.from?.scale ?? baseScale;
-        const motionToScale = clip.motion?.to?.scale ?? motionFromScale;
-        const motionFromX = ((clip.motion?.from?.x ?? 0) * scaleFactorX) + baseX;
-        const motionToX = ((clip.motion?.to?.x ?? (clip.motion?.from?.x ?? 0)) * scaleFactorX) + baseX;
-        const motionFromY = ((clip.motion?.from?.y ?? 0) * scaleFactorY) + baseY;
-        const motionToY = ((clip.motion?.to?.y ?? (clip.motion?.from?.y ?? 0)) * scaleFactorY) + baseY;
-
-        const hasScaleAnim = Math.abs(motionToScale - motionFromScale) > 0.002;
-        const hasPanAnim =
-          Math.abs(motionToX - motionFromX) > 0.5 || Math.abs(motionToY - motionFromY) > 0.5;
-        const useEase = (clip.motion?.easing ?? 'easeInOut') === 'easeInOut';
-
-        const staticScale = hasScaleAnim ? Math.min(motionFromScale, motionToScale) : motionFromScale;
-        const scaledW = Math.max(2, Math.round((width * staticScale) / 2) * 2);
-        const scaledH = Math.max(2, Math.round((height * staticScale) / 2) * 2);
-        const opacity = clip.transform?.opacity ?? 1;
-        const rotationDeg = clip.transform?.rotation ?? 0;
-        const normDeg = ((rotationDeg % 360) + 360) % 360;
-        const hasRotation = normDeg > 0.01 && normDeg < 359.99;
-        const rotationRad = (rotationDeg * Math.PI) / 180;
-        const rotateFilter = hasRotation
-          ? `,rotate=a=${rotationRad.toFixed(6)}:ow='rotw(${rotationRad.toFixed(6)})':oh='roth(${rotationRad.toFixed(6)})':fillcolor=0x00000000`
-          : '';
-        const xOffset = Math.round(motionFromX);
-        const yOffset = Math.round(motionFromY);
-
-        const clipLabel = `vc${stepIdx}`;
-        const nextVideo = `vout${stepIdx}`;
-        stepIdx++;
-
-        const ptsSpeed =
-          Math.abs(speed - 1) > 0.005 ? `(PTS-STARTPTS)/${speed.toFixed(4)}` : 'PTS-STARTPTS';
-        const extraFilter = clip.ffmpegFilter?.trim() ? `,${clip.ffmpegFilter.trim()}` : '';
-        const alphaFilter =
-          opacity < 0.999 ? `,format=rgba,colorchannelmixer=aa=${opacity.toFixed(2)}` : ',format=rgba';
-
-        // Build smooth zoompan filter chain when start/end scale differ
-        let scaleOrZoomPart = `,scale=${scaledW}:${scaledH}:force_original_aspect_ratio=decrease`;
-        if (hasScaleAnim) {
-          const totalFrames = Math.max(2, Math.round(clip.duration * fps));
-          const z0 = Math.max(1, motionFromScale / Math.max(0.1, staticScale));
-          const z1 = Math.max(1, motionToScale / Math.max(0.1, staticScale));
-          const pExpr = `min(max(in/${totalFrames},0),1)`;
-          const eExpr = useEase ? `(${pExpr}*${pExpr}*(3-2*${pExpr}))` : pExpr;
-          const zExpr = `${z0.toFixed(4)}+(${(z1 - z0).toFixed(4)})*${eExpr}`;
-          const upW = Math.max(2, Math.round((scaledW * 2) / 2) * 2);
-          const upH = Math.max(2, Math.round((scaledH * 2) / 2) * 2);
-          scaleOrZoomPart = `,fps=${fps},scale=${upW}:${upH}:force_original_aspect_ratio=decrease,pad=${upW}:${upH}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,zoompan=z='${zExpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${scaledW}x${scaledH}:fps=${fps}`;
-        }
-
-        const vFades: string[] = [];
-        const transType = clip.transitionIn?.type ?? 'none';
-        const transDur = Math.min(clip.duration, Math.max(0, clip.transitionIn?.duration ?? 0));
-        if (transType === 'dissolve' && transDur > 0.01) {
-          vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:alpha=1`);
-        } else if (transType === 'fadeblack' && transDur > 0.01) {
-          vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:color=black`);
-        } else if (clip.fadeIn && clip.fadeIn > 0) {
-          vFades.push(`fade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}:alpha=1`);
-        }
-        if (clip.fadeOut && clip.fadeOut > 0) {
-          const outSt = Math.max(0, clip.duration - clip.fadeOut);
-          vFades.push(
-            `fade=t=out:st=${outSt.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}:alpha=1`
-          );
-        }
-        const vFadeStr = vFades.length ? `,${vFades.join(',')}` : '';
-
-        let overlayXExpr = `(W-w)/2+(${xOffset})`;
-        let overlayYExpr = `(H-h)/2+(${yOffset})`;
-        if (hasPanAnim) {
-          const durSafe = Math.max(0.05, clip.duration).toFixed(3);
-          const pT = `clip((t-${clip.start.toFixed(3)})/${durSafe},0,1)`;
-          const eT = useEase ? `(${pT}*${pT}*(3-2*${pT}))` : pT;
-          overlayXExpr = `'(W-w)/2+(${motionFromX.toFixed(1)}+(${(motionToX - motionFromX).toFixed(1)})*${eT})'`;
-          overlayYExpr = `'(H-h)/2+(${motionFromY.toFixed(1)}+(${(motionToY - motionFromY).toFixed(1)})*${eT})'`;
-        }
-
-        filterParts.push(
-          `[${inputIndex}:v]trim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},setpts=${ptsSpeed}${extraFilter}${scaleOrZoomPart}${alphaFilter}${rotateFilter}${vFadeStr},setpts=PTS+${clip.start.toFixed(3)}/TB[${clipLabel}]`
-        );
-        filterParts.push(
-          `[${currentVideo}][${clipLabel}]overlay=x=${overlayXExpr}:y=${overlayYExpr}:enable='between(t,${clip.start.toFixed(3)},${(clip.start + clip.duration).toFixed(3)})':eof_action=pass[${nextVideo}]`
-        );
-        currentVideo = nextVideo;
-
-        if (transType === 'flash' && transDur > 0.01) {
-          const flLabel = `fl${stepIdx}`;
-          const flOut = `vfl${stepIdx}`;
-          stepIdx++;
-          filterParts.push(
-            `color=c=white:s=${width}x${height}:d=${transDur.toFixed(3)}:r=${fps},format=rgba,fade=t=out:st=0:d=${transDur.toFixed(3)}:alpha=1,setpts=PTS+${clip.start.toFixed(3)}/TB[${flLabel}]`
-          );
-          filterParts.push(
-            `[${currentVideo}][${flLabel}]overlay=x=0:y=0:enable='between(t,${clip.start.toFixed(3)},${(clip.start + transDur).toFixed(3)})':eof_action=pass[${flOut}]`
-          );
-          currentVideo = flOut;
-        }
-
-        // Mix video clip's own audio track if present and not muted (Preview-Export Parity!)
-        if (asset.type === 'video' && !track.muted && (clip.volume ?? 1) > 0.001) {
-          if (signal?.aborted) throw createAbortError();
-          const hasAudio = await probeHasAudio(absSrc, signal);
-          if (signal?.aborted) throw createAbortError();
-          if (hasAudio) {
-            const vol = clip.volume ?? 1;
-            const delayMs = Math.max(0, Math.round(clip.start * 1000));
-            const aLabel = `vac${stepIdx++}`;
-            const tempoPart = Math.abs(speed - 1) > 0.005 ? `,${buildAtempoChain(speed)}` : '';
-            const aFades: string[] = [];
-            if (clip.fadeIn && clip.fadeIn > 0) {
-              aFades.push(`afade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}`);
-            }
-            if (clip.fadeOut && clip.fadeOut > 0) {
-              const outSt = Math.max(0, clip.duration - clip.fadeOut);
-              aFades.push(
-                `afade=t=out:st=${outSt.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}`
-              );
-            }
-            const aFadeStr = aFades.length ? `,${aFades.join(',')}` : '';
-            filterParts.push(
-              `[${inputIndex}:a]atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},asetpts=PTS-STARTPTS${tempoPart},volume=${vol.toFixed(3)}${aFadeStr},adelay=${delayMs}|${delayMs}[${aLabel}]`
-            );
-            audioLabels.push(`[${aLabel}]`);
-          }
-        }
-      }
-    }
-
-    // 2. Text tracks (with stroke & multi-line support)
-    const fontFile = findSystemFont();
-    const textTracks = project.tracks.filter((t) => t.type === 'text' && !t.hidden);
-    for (const track of textTracks) {
-      for (const clip of track.clips) {
-        if (signal?.aborted) throw createAbortError();
-        if (!clip.text) continue;
-        const nextVideo = `vout${stepIdx++}`;
-        const fontSize = Math.round(
-          (clip.style?.fontSize ?? 42) * (clip.transform?.scale ?? 1) * scaleFactorY
-        );
-        const fontColor = parseColorToFfmpeg(clip.style?.color, '0x111827');
-        const boxColor = parseColorToFfmpeg(clip.style?.backgroundColor, '0xFFFFFF@0.85');
-        const boxBorder = Math.round((clip.style?.padding ?? 12) * scaleFactorY);
-        const xOffset = Math.round((clip.transform?.x ?? 0) * scaleFactorX);
-        const yOffset = Math.round((clip.transform?.y ?? 0) * scaleFactorY);
-        const fontPart = fontFile ? `fontfile='${fontFile}':` : '';
-        const hasBg = Boolean(
-          clip.style?.backgroundColor && clip.style.backgroundColor !== 'transparent'
-        );
-        const wrappedText = wrapDrawtextText(clip.text, width, fontSize, hasBg ? boxBorder : 0);
-        const escapedText = escapeDrawtext(wrappedText).replace(/\r?\n/g, '\\n');
-        const boxPart = hasBg ? `:box=1:boxcolor=${boxColor}:boxborderw=${boxBorder}` : '';
-        const strokeW = Math.round((clip.style?.strokeWidth ?? 0) * scaleFactorY);
-        const strokePart =
-          strokeW > 0
-            ? `:borderw=${strokeW}:bordercolor=${parseColorToFfmpeg(clip.style?.strokeColor, '0x000000')}`
-            : '';
-
-        filterParts.push(
-          `[${currentVideo}]drawtext=${fontPart}text='${escapedText}':fontsize=${fontSize}:fontcolor=${fontColor}${boxPart}${strokePart}:x=(w-text_w)/2+(${xOffset}):y=(h-text_h)/2+(${yOffset}):enable='between(t,${clip.start.toFixed(3)},${(clip.start + clip.duration).toFixed(3)})'[${nextVideo}]`
-        );
-        currentVideo = nextVideo;
-      }
-    }
-
-    // 3. Audio tracks (with speed + fadeIn/fadeOut)
-    const audioTracks = project.tracks.filter((t) => t.type === 'audio' && !t.muted && !t.hidden);
-    for (const track of audioTracks) {
-      for (const clip of track.clips) {
-        if (signal?.aborted) throw createAbortError();
-        if (!clip.assetId) continue;
-        const asset = project.assets[clip.assetId];
-        if (!asset) continue;
-        const absSrc = path.isAbsolute(asset.src)
-          ? asset.src
-          : path.resolve(projectDir, asset.src);
-        if (!fs.existsSync(absSrc)) continue;
-
-        const inputIndex = inputCount++;
-        inputs.push('-i', absSrc);
-
-        const speed = Math.max(0.25, Math.min(4, clip.speed ?? 1));
-        const trimStart = Math.max(0, clip.trimStart ?? 0);
-        const trimEnd = trimStart + clip.duration * speed;
-        const vol = clip.volume ?? 1;
-        const delayMs = Math.max(0, Math.round(clip.start * 1000));
-        const aLabel = `ac${stepIdx++}`;
-        const tempoPart = Math.abs(speed - 1) > 0.005 ? `,${buildAtempoChain(speed)}` : '';
-
-        const fades: string[] = [];
-        if (clip.fadeIn && clip.fadeIn > 0) {
-          fades.push(`afade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}`);
-        }
-        if (clip.fadeOut && clip.fadeOut > 0) {
-          const outStart = Math.max(0, clip.duration - clip.fadeOut);
-          fades.push(`afade=t=out:st=${outStart.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}`);
-        }
-        const fadeStr = fades.length ? `,${fades.join(',')}` : '';
-
-        filterParts.push(
-          `[${inputIndex}:a]atrim=start=${trimStart.toFixed(3)}:end=${trimEnd.toFixed(3)},asetpts=PTS-STARTPTS${tempoPart},volume=${vol.toFixed(3)}${fadeStr},adelay=${delayMs}|${delayMs}[${aLabel}]`
-        );
-        audioLabels.push(`[${aLabel}]`);
-      }
-    }
-
-    if (signal?.aborted) throw createAbortError();
-
-    const args: string[] = ['-y', ...inputs];
+    const comp = await buildComposition(project, cwd, { width, height, workDir, signal });
+    const filterParts = comp.filters;
+    const audioLabels = comp.audioLabels;
+    const args: string[] = ['-y', ...GLOBAL_ARGS, ...comp.inputs];
     let mapArgs: string[];
 
     if (audioLabels.length === 1) {
-      mapArgs = ['-map', `[${currentVideo}]`, '-map', audioLabels[0], '-c:a', 'aac', '-b:a', '192k'];
+      mapArgs = ['-map', comp.videoLabel, '-map', audioLabels[0], '-c:a', 'aac', '-b:a', '192k'];
     } else if (audioLabels.length > 1) {
       if (supportsAmixNormalize(getFfmpegPath())) {
         filterParts.push(
@@ -1176,17 +1376,16 @@ export async function exportProjectToMp4(
           `${paddedLabels.join('')}amix=inputs=${audioLabels.length}:duration=longest,volume=${audioLabels.length}[aout]`
         );
       }
-      mapArgs = ['-map', `[${currentVideo}]`, '-map', '[aout]', '-c:a', 'aac', '-b:a', '192k'];
+      mapArgs = ['-map', comp.videoLabel, '-map', '[aout]', '-c:a', 'aac', '-b:a', '192k'];
     } else {
-      mapArgs = ['-map', `[${currentVideo}]`, '-an'];
+      mapArgs = ['-map', comp.videoLabel, '-an'];
     }
 
     const x264Preset = preset === 'draft' ? 'ultrafast' : preset === 'high' ? 'medium' : 'fast';
     const crf = preset === 'draft' ? '25' : preset === 'high' ? '16' : '20';
 
     args.push(
-      '-filter_complex',
-      filterParts.join(';'),
+      ...filterArgs(filterParts, workDir),
       ...mapArgs,
       '-c:v',
       'libx264',
@@ -1196,9 +1395,11 @@ export async function exportProjectToMp4(
       x264Preset,
       '-crf',
       crf,
+      '-movflags',
+      '+faststart',
       '-t',
       totalDuration.toFixed(3),
-      outputPath
+      partial
     );
 
     emitStage('rendering', '渲染编码 MP4', 5);
@@ -1213,17 +1414,21 @@ export async function exportProjectToMp4(
           emitStage('rendering', '渲染编码 MP4', pct);
         }
       },
-      signal
+      signal,
+      cwd
     );
 
     if (signal?.aborted) {
       throw createAbortError();
     }
 
+    await replaceFile(partial, target);
     emitStage('finalizing', '写入封装完成', 99);
     if (onProgress) onProgress(100);
   } catch (err) {
-    await unlinkWithRetry(outputPath);
+    await unlinkWithRetry(partial);
     throw err;
+  } finally {
+    fs.rmSync(workDir, { recursive: true, force: true });
   }
 }

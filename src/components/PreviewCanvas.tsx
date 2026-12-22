@@ -811,7 +811,7 @@ export function PreviewCanvas({
     }
     const x = ((clip.transform?.x ?? 0) + anim.translateX) * scale;
     const y = ((clip.transform?.y ?? 0) + anim.translateY) * scale;
-    el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${(clip.transform?.scale ?? 1) * anim.scale}) rotate(${clip.transform?.rotation ?? 0}deg)`;
+    el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${(clip.transform?.scale ?? 1) * anim.scale * scale}) rotate(${clip.transform?.rotation ?? 0}deg)`;
     el.style.opacity = String((clip.transform?.opacity ?? 1) * opacity);
   }, []);
 
@@ -1426,6 +1426,8 @@ export function PreviewCanvas({
           {activeTextClips.map(({ clip }) => {
             const isSelected = selectedClipId === clip.id;
             const isEditing = editing?.id === clip.id;
+            // 选中框和手柄跟着字幕一起被缩放，按倒数放大才能保持固定粗细
+            const uiScale = 1 / Math.max(0.01, stageScale * (clip.transform?.scale ?? 1));
 
             return (
               <div
@@ -1448,12 +1450,15 @@ export function PreviewCanvas({
               >
                 <div
                   data-caption={clip.id}
-                  className={`relative whitespace-pre-wrap break-words [text-wrap:balance] ${
-                    isSelected ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-transparent' : ''
-                  }`}
+                  className="relative whitespace-pre-wrap break-words [text-wrap:balance]"
+                  // 按工程像素排版再整体缩放（见 applyTextStyle），断行才会与成片一字不差，也不随窗口大小变
                   style={{
-                    ...captionBoxStyle(clip.style, stageScale),
-                    maxWidth: stageSize.width * 0.88,
+                    ...captionBoxStyle(clip.style, 1),
+                    maxWidth: project.meta.width * 0.88,
+                    ...(isSelected && {
+                      outline: `${2 * uiScale}px solid #3b82f6`,
+                      outlineOffset: `${2 * uiScale}px`,
+                    }),
                   }}
                 >
                   {/* 编辑时文字仍在流里撑开盒子，textarea 盖在上面，所见即成片 */}
@@ -1497,7 +1502,8 @@ export function PreviewCanvas({
                   {isSelected && !isEditing && (
                     <div
                       onPointerDown={(e) => startDragScale(e, clip)}
-                      className="absolute -right-2 -bottom-2 w-3.5 h-3.5 rounded-full bg-white border-2 border-blue-600 shadow cursor-nwse-resize"
+                      className="absolute right-0 bottom-0 w-3.5 h-3.5 rounded-full bg-white border-2 border-blue-600 shadow cursor-nwse-resize"
+                      style={{ transform: `translate(50%, 50%) scale(${uiScale})` }}
                       title="拖动缩放文字"
                     />
                   )}
