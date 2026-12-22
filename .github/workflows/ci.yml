@@ -88,6 +88,8 @@ jobs:
         run: ./scripts/ci/record-smoke.ps1 -Target edge -OutDir samples
       - name: 录屏冒烟（全局热键停止）
         run: ./scripts/ci/record-smoke.ps1 -Target notepad -OutDir samples -Hotkey
+      - name: 窗口冒烟（弹出、同一窗口里切换工程、打开视频）
+        run: ./scripts/ci/window-smoke.ps1 -OutDir samples
       - run: node scripts/package.mjs
       - name: 用发行包安装、导出、升级、卸载
         run: ./scripts/ci/install-smoke.ps1 -Source release/JsonCut-win32-x64.zip
