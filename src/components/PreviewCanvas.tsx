@@ -7,6 +7,15 @@ import {
   shouldCorrectMediaDrift,
   type PlaybackClock,
 } from '../hooks/usePlaybackClock.ts';
+import { captionBoxStyle } from '../utils/captionStyle.ts';
+import { registerPlayhead } from '../utils/playhead.ts';
+import { isSceneBusy, useSceneStates } from '../utils/sceneStore.ts';
+import {
+  IDENTITY_ANIMATION,
+  PREVIEW_ANIMATION_EVENT,
+  computeTextAnimation,
+  resolveAnimationDurations,
+} from '../utils/textAnimation.ts';
 
 interface PreviewCanvasProps {
   project: ProjectData;
@@ -289,6 +298,12 @@ function computeClipVisualStyle(
   };
 }
 
+interface AnimationPreview {
+  clipId: string;
+  phase: 'in' | 'out';
+  startedAt: number;
+}
+
 const MountedAudio = memo(function MountedAudio({
   clipId,
   src,
@@ -402,8 +417,17 @@ export function PreviewCanvas({
   const containerRef = useRef<HTMLDivElement>(null);
   const stageRef = useRef<HTMLDivElement>(null);
   const [stageSize, setStageSize] = useState({ width: 640, height: 360 });
-  const [editingTextId, setEditingTextId] = useState<string | null>(null);
-  const editingTextRecordedRef = useRef(false);
+  const [editing, setEditing] = useState<{ id: string; draft: string; original: string } | null>(null);
+  const editingRef = useRef(editing);
+  editingRef.current = editing;
+  const editingTextId = editing?.id ?? null;
+  const textLayerRefs = useRef<Map<string, HTMLDivElement>>(new Map());
+  const draggingTextRef = useRef<string | null>(null);
+  const previewRef = useRef<AnimationPreview | null>(null);
+  const [previewClipId, setPreviewClipId] = useState<string | null>(null);
+  const selectedClipIdRef = useRef(selectedClipId);
+  selectedClipIdRef.current = selectedClipId;
+  const sceneSnapshot = useSceneStates();
   const [snapGuide, setSnapGuide] = useState<{ x: boolean; y: boolean }>({ x: false, y: false });
   const [draftPin, setDraftPin] = useState<{ x: number; y: number; time: number; text: string } | null>(
     null
@@ -478,7 +502,8 @@ export function PreviewCanvas({
         const prevClip = idx > 0 ? sortedClips[idx - 1] : undefined;
         const isButtJoined =
           prevClip && Math.abs(prevClip.start + prevClip.duration - clip.start) <= 0.06;
-        const mediaVer = mediaVersions[asset.src] || 0;
+        const sceneRev = asset.scene ? (sceneSnapshot.revs[clip.assetId] ?? 0) : 0;
+        const mediaVer = (mediaVersions[asset.src] || 0) + sceneRev;
         const needsProxy =
           asset.type === 'video' &&
           (Boolean(clip.ffmpegFilter?.trim()) || Math.abs((clip.speed ?? 1) - 1) > 0.005);
@@ -519,7 +544,7 @@ export function PreviewCanvas({
       }
     }
     return list;
-  }, [project, mediaVersions, proxyMap]);
+  }, [project, mediaVersions, proxyMap, sceneSnapshot.revs]);
 
   const mediaClipsRef = useRef(mediaClips);
   mediaClipsRef.current = mediaClips;
@@ -759,6 +784,51 @@ export function PreviewCanvas({
     [markVideoReady]
   );
 
+  const applyTextStyle = useCallback((clip: Clip, el: HTMLDivElement, t: number) => {
+    const scale = stageScaleRef.current;
+    const playing = isPlayingRef.current;
+    const preview = previewRef.current?.clipId === clip.id ? previewRef.current : null;
+    let time = t;
+    if (preview) {
+      const { inSec, outSec } = resolveAnimationDurations(clip);
+      const elapsed = (performance.now() - preview.startedAt) / 1000;
+      time =
+        preview.phase === 'in'
+          ? clip.start + Math.min(elapsed, inSec)
+          : clip.start + clip.duration - outSec + Math.min(elapsed, outSec);
+    }
+    // 编辑和拖动时必须看得清、抓得住；首帧与视频层一致显示完整画面
+    const full =
+      !preview &&
+      (editingRef.current?.id === clip.id ||
+        draggingTextRef.current === clip.id ||
+        (!playing && t < 0.005 && clip.start < 0.005));
+    const anim = full ? IDENTITY_ANIMATION : computeTextAnimation(clip, time);
+    let opacity = anim.opacity;
+    // 暂停时选中的字幕保留一层淡影，否则停在入场首帧会「选中了却看不见」
+    if (!playing && !preview && selectedClipIdRef.current === clip.id) {
+      opacity = Math.max(opacity, 0.35);
+    }
+    const x = ((clip.transform?.x ?? 0) + anim.translateX) * scale;
+    const y = ((clip.transform?.y ?? 0) + anim.translateY) * scale;
+    el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${(clip.transform?.scale ?? 1) * anim.scale}) rotate(${clip.transform?.rotation ?? 0}deg)`;
+    el.style.opacity = String((clip.transform?.opacity ?? 1) * opacity);
+  }, []);
+
+  const syncTextLayers = useCallback(
+    (t: number) => {
+      if (textLayerRefs.current.size === 0) return;
+      for (const track of projectRef.current.tracks) {
+        if (track.type !== 'text') continue;
+        for (const clip of track.clips) {
+          const el = textLayerRefs.current.get(clip.id);
+          if (el) applyTextStyle(clip, el, t);
+        }
+      }
+    },
+    [applyTextStyle]
+  );
+
   // Direct DOM + Media sync function (runs on 60fps clock ticks AND synchronously after React renders)
   const syncAtTime = useCallback(
     (t: number, allowBoundaryUpdate: boolean) => {
@@ -788,6 +858,8 @@ export function PreviewCanvas({
       if (scrubKnobRef.current) {
         scrubKnobRef.current.style.left = `${pct}%`;
       }
+
+      syncTextLayers(t);
 
       const nowMs = performance.now();
       const isForward = curPlaying && curRate > 0;
@@ -940,7 +1012,7 @@ export function PreviewCanvas({
         }
       }
     },
-    []
+    [syncTextLayers]
   );
 
   // Subscribe to playback clock (0 React re-renders per 60fps tick except at clip/window boundaries)
@@ -955,6 +1027,65 @@ export function PreviewCanvas({
   useLayoutEffect(() => {
     syncAtTime(clock.getTime(), false);
   }, [clock, syncAtTime, project, mediaClips, boundaryState, stageScale, totalDuration, isPlaying, playbackRate, soloTrackIds]);
+
+  // 字幕样式只走 DOM，任何一次 React 渲染后都要补写
+  useLayoutEffect(() => {
+    syncTextLayers(clock.getTime());
+  });
+
+  useEffect(() => registerPlayhead(clock.getTime), [clock]);
+
+  useEffect(() => {
+    let raf = 0;
+    const stop = () => {
+      cancelAnimationFrame(raf);
+      if (!previewRef.current) return;
+      previewRef.current = null;
+      setPreviewClipId(null);
+      syncTextLayers(clock.getTime());
+    };
+    const onPreview = (e: Event) => {
+      const { clipId, phase } = (e as CustomEvent<{ clipId: string; phase: 'in' | 'out' }>).detail;
+      cancelAnimationFrame(raf);
+      if (isPlayingRef.current) return;
+      previewRef.current = { clipId, phase, startedAt: performance.now() };
+      setPreviewClipId(clipId);
+      const step = () => {
+        const current = previewRef.current;
+        const el = textLayerRefs.current.get(clipId);
+        const clip = projectRef.current.tracks.flatMap((tr) => tr.clips).find((c) => c.id === clipId);
+        if (!current || !clip) return stop();
+        const { inSec, outSec } = resolveAnimationDurations(clip);
+        const total = (current.phase === 'in' ? inSec : outSec) + 0.35;
+        if ((performance.now() - current.startedAt) / 1000 > total) return stop();
+        if (el) applyTextStyle(clip, el, clock.getTime());
+        raf = requestAnimationFrame(step);
+      };
+      raf = requestAnimationFrame(step);
+    };
+    window.addEventListener(PREVIEW_ANIMATION_EVENT, onPreview);
+    const unsubscribe = clock.subscribe(stop);
+    return () => {
+      cancelAnimationFrame(raf);
+      unsubscribe();
+      window.removeEventListener(PREVIEW_ANIMATION_EVENT, onPreview);
+    };
+  }, [clock, applyTextStyle, syncTextLayers]);
+
+  const commitTextEdit = useCallback(() => {
+    const current = editingRef.current;
+    if (!current) return;
+    editingRef.current = null;
+    setEditing(null);
+    if (current.draft !== current.original && current.draft.trim()) {
+      onUpdateClip(current.id, (c) => ({ ...c, text: current.draft }), { recordHistory: true });
+    }
+  }, [onUpdateClip]);
+
+  const cancelTextEdit = () => {
+    editingRef.current = null;
+    setEditing(null);
+  };
 
   const handlePreviewScrubDown = (e: React.PointerEvent<HTMLDivElement>) => {
     const el = scrubTrackRef.current;
@@ -994,6 +1125,7 @@ export function PreviewCanvas({
       if (!moved && Math.hypot(dx, dy) < 2) return;
       const isFirstMove = !moved;
       moved = true;
+      draggingTextRef.current = clip.id;
 
       let nextX = Math.round(origX + dx);
       let nextY = Math.round(origY + dy);
@@ -1022,6 +1154,8 @@ export function PreviewCanvas({
 
     const onUp = () => {
       setSnapGuide({ x: false, y: false });
+      draggingTextRef.current = null;
+      syncTextLayers(clock.getTime());
       window.removeEventListener('pointermove', onMove);
       window.removeEventListener('pointerup', onUp);
     };
@@ -1074,13 +1208,17 @@ export function PreviewCanvas({
     for (const track of project.tracks) {
       if (track.type !== 'text' || track.hidden) continue;
       for (const clip of track.clips) {
-        if (boundaryState.activeTextIds.has(clip.id)) {
+        if (
+          boundaryState.activeTextIds.has(clip.id) ||
+          clip.id === editingTextId ||
+          clip.id === previewClipId
+        ) {
           list.push({ track, clip });
         }
       }
     }
     return list;
-  }, [project, boundaryState.activeTextIds]);
+  }, [project, boundaryState.activeTextIds, editingTextId, previewClipId]);
 
   const visibleSpatialNotes = useMemo(() => {
     return (project.annotations || []).filter((n) => boundaryState.visiblePinIds.has(n.id));
@@ -1112,8 +1250,7 @@ export function PreviewCanvas({
         onPointerDown={() => {
           if (!pinMode) {
             onSelectClip(null);
-            editingTextRecordedRef.current = false;
-            setEditingTextId(null);
+            commitTextEdit();
           }
           setDraftPin(null);
         }}
@@ -1225,6 +1362,26 @@ export function PreviewCanvas({
                         />
                       </>
                     )}
+                    {(() => {
+                      const assetId = clip.assetId!;
+                      if (!project.assets[assetId]?.scene) return null;
+                      const state = sceneSnapshot.states[assetId];
+                      const failed = state?.status === 'error';
+                      if (!failed && !(isSceneBusy(state) && !isVideoReady)) return null;
+                      return (
+                        <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
+                          <span
+                            className={`px-3 py-1.5 rounded-full text-xs font-medium border bg-white/95 ${
+                              failed ? 'border-red-200 text-red-700' : 'border-gray-200 text-gray-700'
+                            }`}
+                          >
+                            {failed
+                              ? '代码镜头渲染出错，选中片段查看原因'
+                              : `代码镜头渲染中 ${Math.round(state!.percent)}%`}
+                          </span>
+                        </div>
+                      );
+                    })()}
                     {isActiveBoundary && isSelected && (
                       <div className="absolute inset-0 ring-2 ring-blue-500 pointer-events-none">
                         <div
@@ -1268,88 +1425,73 @@ export function PreviewCanvas({
           {/* Text / Subtitle Layers */}
           {activeTextClips.map(({ clip }) => {
             const isSelected = selectedClipId === clip.id;
-            const isEditing = editingTextId === clip.id;
-            const x = (clip.transform?.x ?? 0) * stageScale;
-            const y = (clip.transform?.y ?? 0) * stageScale;
-            const scale = clip.transform?.scale ?? 1;
-            const rotation = clip.transform?.rotation ?? 0;
-            const opacity = clip.transform?.opacity ?? 1;
-            const fontSize = (clip.style?.fontSize ?? 42) * stageScale;
-            const padding = (clip.style?.padding ?? 14) * stageScale;
-            const borderRadius = (clip.style?.borderRadius ?? 10) * stageScale;
+            const isEditing = editing?.id === clip.id;
 
             return (
               <div
                 key={clip.id}
+                ref={(el) => {
+                  if (el) textLayerRefs.current.set(clip.id, el);
+                  else textLayerRefs.current.delete(clip.id);
+                }}
                 onPointerDown={(e) => startDragMove(e, clip)}
                 onDoubleClick={(e) => {
                   e.stopPropagation();
                   onSelectClip(clip.id);
-                  if (editingTextId !== clip.id) {
-                    editingTextRecordedRef.current = false;
-                    setEditingTextId(clip.id);
+                  if (!isEditing) {
+                    commitTextEdit();
+                    setEditing({ id: clip.id, draft: clip.text ?? '', original: clip.text ?? '' });
                   }
                 }}
-                className="absolute left-1/2 top-1/2 cursor-move z-20"
-                style={{
-                  transform: `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${scale}) rotate(${rotation}deg)`,
-                  opacity,
-                }}
+                // w-max：否则绝对定位在 50% 处的盒子最多只有半个画面宽，换行与成片对不上
+                className="absolute left-1/2 top-1/2 w-max cursor-move z-20"
               >
                 <div
-                  className={`relative whitespace-pre-wrap [text-wrap:balance] transition-shadow ${
+                  data-caption={clip.id}
+                  className={`relative whitespace-pre-wrap break-words [text-wrap:balance] ${
                     isSelected ? 'ring-2 ring-blue-500 ring-offset-2 ring-offset-transparent' : ''
                   }`}
                   style={{
-                    fontSize,
-                    fontWeight: clip.style?.fontWeight ?? 600,
-                    color: clip.style?.color ?? '#111827',
-                    backgroundColor: clip.style?.backgroundColor ?? 'rgba(255,255,255,0.88)',
-                    padding: `${padding * 0.65}px ${padding * 1.1}px`,
-                    borderRadius,
-                    textAlign: clip.style?.align ?? 'center',
-                    lineHeight: 1.25,
+                    ...captionBoxStyle(clip.style, stageScale),
                     maxWidth: stageSize.width * 0.88,
-                    WebkitTextStroke:
-                      clip.style?.strokeWidth && clip.style.strokeWidth > 0
-                        ? `${Math.max(0.5, clip.style.strokeWidth * stageScale)}px ${clip.style.strokeColor || '#000000'}`
-                        : undefined,
-                    paintOrder: 'stroke fill',
                   }}
                 >
-                  {isEditing ? (
-                    <input
-                      value={clip.text ?? ''}
+                  {/* 编辑时文字仍在流里撑开盒子，textarea 盖在上面，所见即成片 */}
+                  <span className={isEditing ? 'invisible' : undefined}>
+                    {isEditing ? `${editing.draft}\u200b` : clip.text}
+                  </span>
+                  {isEditing && (
+                    <textarea
+                      value={editing.draft}
                       autoFocus
+                      aria-label="编辑字幕文字（Enter 完成，Shift+Enter 换行，Esc 取消）"
+                      onFocus={(e) => e.currentTarget.select()}
+                      onPointerDown={(e) => e.stopPropagation()}
                       onDoubleClick={(e) => e.stopPropagation()}
-                      onChange={(e) => {
-                        const val = e.target.value;
-                        const shouldRecord = !editingTextRecordedRef.current;
-                        editingTextRecordedRef.current = true;
-                        onUpdateClip(clip.id, (c) => ({ ...c, text: val }), {
-                          recordHistory: shouldRecord,
-                        });
-                      }}
-                      onBlur={() => {
-                        editingTextRecordedRef.current = false;
-                        setEditingTextId(null);
-                      }}
+                      onChange={(e) => setEditing({ ...editing, draft: e.target.value })}
+                      onBlur={commitTextEdit}
                       onKeyDown={(e) => {
-                        if (e.key === 'Enter' || e.key === 'Escape') {
-                          editingTextRecordedRef.current = false;
-                          setEditingTextId(null);
+                        // 中文输入法选词时的回车不能当作提交
+                        if (e.nativeEvent.isComposing || e.keyCode === 229) return;
+                        if (e.key === 'Escape') {
+                          e.preventDefault();
+                          cancelTextEdit();
+                        } else if (e.key === 'Enter' && !e.shiftKey) {
+                          e.preventDefault();
+                          commitTextEdit();
                         }
                       }}
-                      className="bg-transparent outline-none min-w-[120px]"
+                      className="absolute inset-0 w-full h-full resize-none overflow-hidden bg-transparent border-0 m-0 cursor-text select-text break-words [text-wrap:balance] focus-visible:outline-none"
                       style={{
-                        color: clip.style?.color ?? '#111827',
-                        fontSize,
-                        fontWeight: clip.style?.fontWeight ?? 600,
-                        textAlign: clip.style?.align ?? 'center',
+                        padding: 'inherit',
+                        font: 'inherit',
+                        lineHeight: 'inherit',
+                        textAlign: 'inherit',
+                        color: 'inherit',
+                        caretColor: 'currentColor',
+                        outline: 'none',
                       }}
                     />
-                  ) : (
-                    <span>{clip.text}</span>
                   )}
 
                   {isSelected && !isEditing && (

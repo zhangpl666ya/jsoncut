@@ -25,6 +25,9 @@ import type {
   Track,
   TransitionType,
 } from '../types.ts';
+import { CaptionAnimation, CaptionPresets } from './CaptionControls.tsx';
+import { SceneSection } from './SceneSection.tsx';
+import { SilenceMessage, SilenceSection, type SilenceResult } from './SilenceSection.tsx';
 
 const FILTER_PRESETS = [
   { id: 'none', name: '原片', swatch: 'bg-gray-300', filter: '' },
@@ -114,6 +117,7 @@ const FONT_WEIGHT_OPTIONS: Array<{ value: number; label: string }> = [
   { value: 600, label: '半粗' },
   { value: 700, label: '粗体' },
   { value: 800, label: '特粗' },
+  { value: 900, label: '黑体' },
 ];
 
 function normalizeFontWeight(w: string | number | undefined): number {
@@ -235,6 +239,8 @@ export function Inspector({
   const [showResolved, setShowResolved] = useState(false);
   const [justCopiedNotes, setJustCopiedNotes] = useState(false);
   const [openingJsonSound, setOpeningJsonSound] = useState(false);
+  // 剪静音后原片段可能被拆分换号，结果要留在检查器层面才看得到
+  const [silence, setSilence] = useState<{ clipId: string; result: SilenceResult } | null>(null);
 
   const continuousSessionRef = useRef<{
     clipId: string;
@@ -301,6 +307,10 @@ export function Inspector({
       }
     }
   }
+
+  const selectedAsset = selectedEntry?.clip.assetId
+    ? project.assets[selectedEntry.clip.assetId]
+    : undefined;
 
   const copySelectedClipContext = () => {
     if (!selectedEntry) return;
@@ -448,6 +458,17 @@ export function Inspector({
                 </div>
               </div>
 
+              {selectedAsset?.scene && (
+                <div className="pb-4 border-b border-gray-100">
+                  <SceneSection
+                    key={selectedEntry.clip.assetId}
+                    assetId={selectedEntry.clip.assetId!}
+                    asset={selectedAsset}
+                    projectPath={projectPath}
+                  />
+                </div>
+              )}
+
               {/* Timing Section — Pure Chinese + Clear Visual Hierarchy */}
               <div className="space-y-2.5">
                 <div className="text-xs font-semibold text-gray-900">时间位置</div>
@@ -523,6 +544,12 @@ export function Inspector({
                     onBlur={endContinuousSession}
                     className="w-full px-2.5 py-2 rounded-lg border border-gray-200 text-xs text-gray-900 bg-gray-50/70 focus:bg-white focus:border-blue-500 focus:outline-none resize-none"
                   />
+                  <CaptionPresets
+                    project={project}
+                    track={selectedEntry.track}
+                    clip={selectedEntry.clip}
+                    onUpdateClip={onUpdateClip}
+                  />
                   <div className="grid grid-cols-2 gap-2.5">
                     <label className="space-y-1">
                       <span className="text-xs text-gray-600">字号</span>
@@ -589,7 +616,7 @@ export function Inspector({
                       <div className="flex items-center gap-2">
                         <input
                           type="color"
-                          value={selectedEntry.clip.style?.strokeColor ?? '#000000'}
+                          value={parseBgColor(selectedEntry.clip.style?.strokeColor ?? '#000000').hex}
                           onChange={(e) => {
                             const val = e.target.value;
                             updateContinuous(selectedEntry!.clip.id, 'strokeColor', (c) => ({
@@ -610,7 +637,7 @@ export function Inspector({
                   {/* Font Weight & Alignment */}
                   <div className="space-y-1.5">
                     <span className="block text-xs text-gray-600">字重</span>
-                    <div className="grid grid-cols-5 gap-1">
+                    <div className="grid grid-cols-6 gap-1">
                       {FONT_WEIGHT_OPTIONS.map((opt) => {
                         const curWeight = normalizeFontWeight(selectedEntry!.clip.style?.fontWeight);
                         const active = curWeight === opt.value;
@@ -822,6 +849,25 @@ export function Inspector({
                   </div>
                 </div>
               )}
+
+              {selectedEntry.track.type === 'text' && (
+                <CaptionAnimation clip={selectedEntry.clip} onUpdateClip={onUpdateClip} />
+              )}
+
+              {/* 图片与代码镜头没有声音 */}
+              {selectedEntry.track.type !== 'text' &&
+                selectedAsset &&
+                selectedAsset.type !== 'image' &&
+                !selectedAsset.scene && (
+                  <SilenceSection
+                    key={selectedEntry.clip.id}
+                    clipId={selectedEntry.clip.id}
+                    result={silence?.clipId === selectedEntry.clip.id ? silence.result : null}
+                    onResult={(result) =>
+                      setSilence(result && { clipId: selectedEntry!.clip.id, result })
+                    }
+                  />
+                )}
 
               {/* JsonSound Link for Audio Clips with scoreSrc / sheetSrc */}
               {selectedEntry.track.type === 'audio' &&
@@ -1488,6 +1534,11 @@ export function Inspector({
               <p className="text-xs text-gray-600 mt-1.5 leading-relaxed">
                 点击画布元素或时间轴片段即可微调参数，修改会实时写回本地 JSON。
               </p>
+              {silence && silence.clipId === selectedClipId && (
+                <div className="mt-3">
+                  <SilenceMessage result={silence.result} />
+                </div>
+              )}
             </div>
           )
         ) : (

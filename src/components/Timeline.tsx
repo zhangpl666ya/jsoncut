@@ -2,6 +2,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import {
   AudioLines,
   Check,
+  Code2,
   Eye,
   EyeOff,
   Film,
@@ -21,6 +22,7 @@ import {
 import type { Annotation, Clip, ProjectData, TimelineMarker, Track } from '../types.ts';
 import type { PlaybackClock } from '../hooks/usePlaybackClock.ts';
 import { resolveNonOverlappingStart } from '../utils/timeline.ts';
+import { isSceneBusy, refreshSceneStates, useSceneStates } from '../utils/sceneStore.ts';
 
 interface TimelineProps {
   project: ProjectData;
@@ -69,6 +71,8 @@ interface TimelineProps {
 }
 
 const TRACK_HEADER_W = 264;
+/** 按下后移动不到这么多像素算点击，避免手抖把片段挪走 */
+const DRAG_THRESHOLD_PX = 3;
 const SNAP_THRESHOLD_PX = 8;
 const TRACK_ORDER: Record<Track['type'], number> = { video: 0, text: 1, audio: 2 };
 
@@ -418,6 +422,11 @@ export function Timeline({
   const [addTrackMenuOpen, setAddTrackMenuOpen] = useState(false);
   const [sheetTickVersion, setSheetTickVersion] = useState(0);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
+
+  const sceneSnapshot = useSceneStates();
+  useEffect(() => {
+    void refreshSceneStates();
+  }, [projectPath]);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const tracksContainerRef = useRef<HTMLDivElement>(null);
@@ -935,7 +944,15 @@ export function Timeline({
       ? Math.max(0.2, (clipAsset!.duration! - origTrimStart) / clipSpeed)
       : Infinity;
 
+    const startClientY = e.clientY;
+
     const onMove = (ev: PointerEvent) => {
+      if (
+        !recorded &&
+        Math.hypot(ev.clientX - startClientX, ev.clientY - startClientY) < DRAG_THRESHOLD_PX
+      ) {
+        return;
+      }
       const dxSec = (ev.clientX - startClientX) / pxPerSec;
       const shouldRecord = !recorded;
       recorded = true;
@@ -1061,6 +1078,7 @@ export function Timeline({
     let recorded = false;
 
     const onMove = (ev: PointerEvent) => {
+      if (!recorded && Math.abs(ev.clientX - startClientX) < DRAG_THRESHOLD_PX) return;
       const dxSec = (ev.clientX - startClientX) / pxPerSec;
       const rawSeam = Math.max(minSeam, Math.min(maxSeam, origSeam + dxSec));
       const snappedSeam = Math.max(
@@ -1571,6 +1589,8 @@ export function Timeline({
                       const isSelected = selectedClipIds.has(clip.id);
                       const isAiChanged = changedClipIds.has(clip.id);
                       const asset = clip.assetId ? project.assets[clip.assetId] : undefined;
+                      const sceneState = asset?.scene ? sceneSnapshot.states[clip.assetId!] : undefined;
+                      const sceneRev = asset?.scene ? (sceneSnapshot.revs[clip.assetId!] ?? 0) : 0;
 
                       return (
                         <div
@@ -1587,7 +1607,7 @@ export function Timeline({
                           {track.type === 'video' && asset?.src && !compact && (
                             <VideoFilmstrip
                               src={asset.src}
-                              version={mediaVersions[asset.src] || 0}
+                              version={(mediaVersions[asset.src] || 0) + sceneRev}
                               assetType={asset.type}
                               trimStart={clip.trimStart ?? 0}
                               duration={clip.duration}
@@ -1598,6 +1618,22 @@ export function Timeline({
 
                           {/* Subtle Left Color Bar */}
                           <div className={`absolute left-0 top-0 bottom-0 w-1 z-10 ${accent.bar}`} />
+
+                          {asset?.scene && isSceneBusy(sceneState) && (
+                            <div
+                              role="progressbar"
+                              aria-label="代码镜头渲染进度"
+                              aria-valuenow={Math.round(sceneState!.percent)}
+                              className="absolute left-0 right-0 bottom-0 h-[3px] bg-blue-100 z-20 pointer-events-none"
+                            >
+                              <div
+                                className={`h-full bg-blue-600 transition-[width] duration-300 ${
+                                  sceneState!.status === 'queued' ? 'animate-pulse' : ''
+                                }`}
+                                style={{ width: `${Math.max(4, sceneState!.percent)}%` }}
+                              />
+                            </div>
+                          )}
 
                           {/* Left Trim Handle */}
                           <div
@@ -1632,6 +1668,20 @@ export function Timeline({
                                     : clip.transitionIn.type === 'fadeblack'
                                       ? '黑场'
                                       : '叠化'}
+                                </span>
+                              )}
+                              {asset?.scene && (
+                                <span
+                                  className={`inline-flex shrink-0 ${
+                                    sceneState?.status === 'error' ? 'text-red-600' : 'text-blue-700'
+                                  }`}
+                                  title={
+                                    sceneState?.status === 'error'
+                                      ? '代码镜头渲染出错，选中查看原因'
+                                      : '代码镜头（HTML 渲染）'
+                                  }
+                                >
+                                  <Code2 className="w-3 h-3" />
                                 </span>
                               )}
                               <span className="truncate">{clip.name || clip.text || clip.id}</span>

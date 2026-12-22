@@ -17,6 +17,7 @@ function cloneClip(clip: Clip): Clip {
     ...clip,
     transform: clip.transform ? { ...clip.transform } : undefined,
     style: clip.style ? { ...clip.style } : undefined,
+    animation: clip.animation ? { ...clip.animation } : undefined,
     transitionIn: clip.transitionIn ? { ...clip.transitionIn } : undefined,
     motion: clip.motion
       ? {
