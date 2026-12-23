@@ -95,6 +95,7 @@ jsoncut doctor
 | `src/components/` | TopBar、ProjectMenu（切换工程）、LeftPanel（素材 / 镜头 / 文字 / 效果 / 批注各一个面板）、PreviewCanvas、Inspector（只管选中片段，控件在 `fields.tsx`）、Timeline 与各弹窗 |
 | `src/utils/` | 时间轴纯函数；关键帧取值与编辑（`keyframes.ts`）、蒙版形状（`mask.ts`）、切片段（`clipSlice.ts`）；字幕样式与动画公式（`captionPresets.ts`、`captionStyle.ts`、`textAnimation.ts`，服务端也引用） |
 | `server/index.ts` | HTTP + `/ws`、工程与素材监听、本机访问守卫、挂载功能路由 |
+| `server/load-project.ts` | 读工程给界面用：补好写坏的字段，免得窗口打不开 |
 | `server/recent.ts` | 最近工程列表：封面、改名、复制 |
 | `server/routes/` | `record.ts`、`scenes.ts`、`ai.ts`，约定见 `context.ts` |
 | `server/project-ops.ts` | 编辑纯函数（CLI / MCP / HTTP 共用） |
@@ -147,6 +148,7 @@ powershell -ExecutionPolicy Bypass -File recorder/build.ps1    # Windows：app/J
 - **类型剥离**：`server/`、`cli/`、以及被它们引用的 `src/` 文件会被 Node 直接运行。禁用 `enum`、`namespace`、构造函数参数属性、`import =`；类型导入写 `import type`；相对导入带 `.ts` 后缀。
 - `bin/jsoncut.mjs` 与 `JsonCut.exe` 跑的是 `dist-server/`：改了 `server/` 或 `cli/` 要 `npm run build:server` 才生效。
 - **本机访问守卫**：服务只监听 127.0.0.1，并校验 `Host`、`Origin`（必须同端口）、`Sec-Fetch-Site`（`/ws` 同样）。新接口不要绕过它；用脚本请求时 Host 必须是本机名，带代理的环境记得对本机不走代理。
+- **工程可能写坏**：AI 会直接改文件。片段、素材上新增必填或会参与计算的字段时，在 `load-project.ts` 里补默认值，在 `validate.ts` 里报出来；界面最外层还有 `CrashGuard` 兜底。
 - 写工程文件用 `writeFileAtomic`，避免监听方读到半截 JSON。
 - **FFmpeg 可能很旧**（Windows 附带版本约 2018 年）：不用 `xfade`、`amix normalize`、`-fps_mode` 这类新特性，用前先确认版本。
 - **预览与导出要一致**：字幕样式与动画两边共用 `src/utils/`；关键帧（和 motion）取值只在 `src/utils/keyframes.ts`，成片用 `server/keyframe-expr.ts` 把同一公式写成 FFmpeg 表达式，改一边必须改另一边；蒙版两边都从 `src/utils/mask.ts` 的 `maskGeometry` 来；转场的公式在 `PreviewCanvas.tsx` 和 `server/ffmpeg.ts` 各有一份，同理。单帧、联系表与成片走同一个 `buildComposition`。

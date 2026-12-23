@@ -37,6 +37,7 @@ import {
   renameProjectFile,
   touchRecentProject,
 } from './recent.ts';
+import { parseProject } from './load-project.ts';
 import { addMedia, createProject } from './project-ops.ts';
 import type { RouteContext, RouteHandler } from './routes/context.ts';
 import { handleRecordRoutes, isRecordingActive, resumeRecording } from './routes/record.ts';
@@ -234,7 +235,7 @@ function broadcast(payload: unknown) {
 
 function readActiveProject(): ProjectData {
   const raw = fs.readFileSync(activeProjectPath, 'utf-8');
-  return JSON.parse(raw) as ProjectData;
+  return parseProject(raw);
 }
 
 function writeActiveProject(data: ProjectData): string {
@@ -260,7 +261,7 @@ function broadcastProject(project: ProjectData, mediaState = inspectProjectMedia
 
 function openProject(absPath: string) {
   const content = fs.readFileSync(absPath, 'utf-8');
-  const project = JSON.parse(content) as ProjectData;
+  const project = parseProject(content);
   activeProjectPath = absPath;
   lastWrittenContent = content;
   hasProjectParseError = false;
@@ -317,7 +318,7 @@ function attachWatcher() {
         }
         let project: ProjectData;
         try {
-          project = JSON.parse(content) as ProjectData;
+          project = parseProject(content);
         } catch (parseErr) {
           hasProjectParseError = true;
           const message = (parseErr as Error).message || 'Invalid JSON';

@@ -163,6 +163,7 @@ async function inspect(project: unknown, projectDir: string, add: Add): Promise<
           try {
             if (!param) throw new Error('keyframes 要写成 { 参数名: 关键帧列表 }。');
             const parsed = parseKeyframes(param, list);
+            if (!Array.isArray(list)) throw new Error(`keyframes.${param} 在文件里要写成数组 ${JSON.stringify(parsed)}，简写只能用在 jsoncut set 里。`);
             // 切开片段会在边界外留一个关键帧，有别的在片段里就不用管
             if (parsed.length > 1 && parsed[parsed.length - 1].t > clip.duration + 0.05 && parsed[0].t >= 0) outside.push(param);
           } catch (err) {
@@ -270,6 +271,7 @@ async function inspect(project: unknown, projectDir: string, add: Add): Promise<
     for (const note of project.annotations) {
       if (!isObj(note)) continue;
       claim(note.id, '批注');
+      if (!isNum(note.time) || note.time < 0) add('error', 'invalid-annotation', `批注「${String(note.id ?? note.text ?? '')}」缺少 time`, 'time 填从 0 起的秒数');
       if (!note.resolved) {
         add('info', 'open-annotation', `未处理批注：${String(note.text ?? '')}`, `改完后运行 jsoncut notes done ${note.id}（或把它的 resolved 设为 true）`, {
           time: isNum(note.time) ? note.time : 0,

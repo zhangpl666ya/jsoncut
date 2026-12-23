@@ -617,7 +617,7 @@ export function useProjectSync() {
         }
         setLastExportPath(data.draftPath);
         const notes: string[] = data.notes ?? [];
-        showToast(`已写入 ${data.targetName} 草稿：${data.draftName}${notes.length ? `。注意：${notes.join('；')}` : ''}`, notes.length ? 12000 : 5000);
+        showToast(`已写入 ${data.targetName} 草稿：${data.draftName}${notes.map((n) => `\n· ${n}`).join('')}`, notes.length ? 12000 : 5000);
         return data as { draftPath: string; draftName: string; targetName: string };
       } catch (err) {
         showToast(`导出草稿失败: ${(err as Error).message}`, 4500);

@@ -1312,16 +1312,16 @@ export default function App() {
           key={toast}
           role="status"
           aria-live="polite"
-          className="fixed top-14 left-1/2 z-50 max-w-[min(640px,80vw)] pl-2.5 pr-3.5 py-1.5 rounded-full bg-[#111827]/92 text-white text-xs shadow-lg backdrop-blur-xs pointer-events-none flex items-center gap-1.5 jt-toast-in"
+          className="fixed top-14 left-1/2 z-50 max-w-[min(640px,80vw)] pl-2.5 pr-3.5 py-1.5 rounded-2xl bg-[#111827]/92 text-white text-xs leading-5 shadow-lg backdrop-blur-xs pointer-events-none flex items-start gap-1.5 jt-toast-in"
         >
           {toastTone(toast) === 'error' ? (
-            <AlertCircle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+            <AlertCircle className="w-3.5 h-3.5 mt-[3px] text-red-400 shrink-0" />
           ) : toastTone(toast) === 'success' ? (
-            <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
+            <CheckCircle2 className="w-3.5 h-3.5 mt-[3px] text-emerald-400 shrink-0" />
           ) : (
-            <Info className="w-3.5 h-3.5 text-blue-300 shrink-0" />
+            <Info className="w-3.5 h-3.5 mt-[3px] text-blue-300 shrink-0" />
           )}
-          <span className="truncate">{toast}</span>
+          <span className="min-w-0 whitespace-pre-line break-words">{toast}</span>
         </div>
       )}
     </div>
