@@ -9,6 +9,11 @@ import { ProjectHubModal } from './components/ProjectHubModal.tsx';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal.tsx';
 import { ShortcutsModal } from './components/ShortcutsModal.tsx';
 import { AssetsPanel } from './components/AssetsPanel.tsx';
+import { EffectsPanel } from './components/EffectsPanel.tsx';
+import { LeftPanel, type LeftTab } from './components/LeftPanel.tsx';
+import { NotesPanel } from './components/NotesPanel.tsx';
+import { ScenesPanel } from './components/ScenesPanel.tsx';
+import { TextPanel } from './components/TextPanel.tsx';
 import { RecorderModal, RecordCountdown } from './components/RecorderModal.tsx';
 import { AgentConnectModal, useAgents } from './components/AgentConnectModal.tsx';
 import { EmptyState } from './components/EmptyState.tsx';
@@ -25,6 +30,7 @@ import {
   resolveNonOverlappingStart,
   type CopiedClipItem,
 } from './utils/timeline.ts';
+import { captionLayout, type CaptionPreset } from './utils/captionPresets.ts';
 
 function toastTone(msg: string): 'error' | 'success' | 'info' {
   if (/失败|错误|无法|不能|出错|找不到|未找到|冲突/.test(msg)) return 'error';
@@ -84,17 +90,19 @@ export default function App() {
     const s = urlParams.get('select');
     return s ? new Set([s]) : new Set();
   });
-  const [inspectorTab, setInspectorTab] = useState<'inspector' | 'notes'>(() => {
-    const t = urlParams.get('tab');
-    if (t === 'inspector') return 'inspector';
-    if (t === 'notes') return 'notes';
-    return urlParams.get('select') ? 'inspector' : 'notes';
+  const [leftTab, setLeftTabState] = useState<LeftTab | null>(() => {
+    if (urlParams.get('tab') === 'notes') return 'notes';
+    const saved = localStorage.getItem('jsoncut.leftTab');
+    return saved === '' ? null : ((saved as LeftTab | null) ?? 'assets');
   });
+  const setLeftTab = useCallback((tab: LeftTab | null) => {
+    setLeftTabState(tab);
+    localStorage.setItem('jsoncut.leftTab', tab ?? '');
+  }, []);
   const [jsonSoundOpen, setJsonSoundOpen] = useState(false);
   const [projectHubOpen, setProjectHubOpen] = useState(false);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
-  const [assetsOpen, setAssetsOpen] = useState(false);
   /** 刚录好的素材：素材库里标出来，用上或切换工程后消失 */
   const [freshAssetId, setFreshAssetId] = useState<string | null>(null);
   const [recorderOpen, setRecorderOpen] = useState(false);
@@ -157,18 +165,10 @@ export default function App() {
   const webMessageQueueRef = useRef<Promise<void>>(Promise.resolve());
   const copiedClipsRef = useRef<CopiedClipItem[]>([]);
 
-  const handleClipCreated = useCallback(
-    (clipId: string) => {
-      setSingleSelectedClip(clipId);
-      setInspectorTab('inspector');
-    },
-    [setSingleSelectedClip]
-  );
-
   const handleRecorded = useCallback((assetId: string) => {
-    setAssetsOpen(true);
+    setLeftTab('assets');
     setFreshAssetId(assetId);
-  }, []);
+  }, [setLeftTab]);
 
   const recorder = useRecorder({
     project,
@@ -572,34 +572,27 @@ export default function App() {
     showToast(`已在 ${cutPoint.toFixed(2)}s 切断`, 1600);
   }, [project, selectedClipIds, clock, updateProject, showToast, setSingleSelectedClip]);
 
-  const handleAddSubtitle = useCallback(() => {
-    const start = Number(clock.getTime().toFixed(2));
-    const duration = 3.0;
-    const id = `txt_${Date.now().toString(36).slice(-4)}`;
-    const newClip: Clip = {
-      id,
-      name: '新字幕',
-      text: '双击直接修改字幕',
-      start,
-      duration,
-      transform: { x: 0, y: 220, scale: 1, opacity: 1 },
-      style: {
-        fontSize: 42,
-        fontWeight: 600,
-        color: '#111827',
-        backgroundColor: 'rgba(255,255,255,0.9)',
-        padding: 14,
-        borderRadius: 12,
-        align: 'center',
-      },
-    };
-
-    updateProject((prev) => ({ ...prev, tracks: placeNewClip(prev.tracks, 'text', newClip) }));
-
-    setSingleSelectedClip(id);
-    setInspectorTab('inspector');
-    showToast('已添加字幕，双击画面可直接编辑', 2000);
-  }, [clock, updateProject, showToast, setSingleSelectedClip]);
+  const handleAddText = useCallback(
+    (preset: CaptionPreset = 'clean') => {
+      const id = `txt_${Date.now().toString(36).slice(-4)}`;
+      updateProject((prev) => {
+        const text = '双击修改文字';
+        const { style, y } = captionLayout(prev.meta, text, preset);
+        const clip: Clip = {
+          id,
+          text,
+          start: Number(clock.getTime().toFixed(2)),
+          duration: 3,
+          transform: { x: 0, y, scale: 1, opacity: 1 },
+          style,
+        };
+        return { ...prev, tracks: placeNewClip(prev.tracks, 'text', clip) };
+      });
+      setSingleSelectedClip(id);
+      showToast('已添加文字，双击画面可直接改', 2000);
+    },
+    [clock, updateProject, showToast, setSingleSelectedClip]
+  );
 
   const handleAddAssetToTimeline = useCallback(
     (assetId: string, asset: Asset, at?: { time: number; trackId?: string }) => {
@@ -726,7 +719,6 @@ export default function App() {
     });
     if (pastedIds.length > 0) {
       setSelectedClipIds(new Set(pastedIds));
-      if (pastedIds.length === 1) setInspectorTab('inspector');
       showToast(pastedIds.length > 1 ? `已粘贴 ${pastedIds.length} 个片段` : '已粘贴片段', 1600);
     }
     return true;
@@ -803,7 +795,7 @@ export default function App() {
           },
         ],
       }));
-      setInspectorTab('notes');
+      setLeftTab('notes');
       showToast(`已在 (${payload.x}, ${payload.y}) 锚定批注并写入 JSON`, 2000);
     },
     [clock, primarySelectedClipId, updateProject, showToast]
@@ -855,7 +847,9 @@ export default function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
       const tag = target?.tagName;
-      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+      // 拖完滑块焦点还在上面：空格、S 等照常用，方向键留给滑块
+      const onSlider = tag === 'INPUT' && (target as HTMLInputElement).type === 'range' && !e.key.startsWith('Arrow');
+      if ((tag === 'INPUT' && !onSlider) || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
         return;
       }
       // A dialog is on top: don't let Space / S / Delete act on the timeline hidden behind it
@@ -916,7 +910,7 @@ export default function App() {
         toggleRecording();
       } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'm') {
         e.preventDefault();
-        setInspectorTab('notes');
+        setLeftTab('notes');
       } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'p') {
         e.preventDefault();
         setPinMode((p) => !p);
@@ -928,6 +922,12 @@ export default function App() {
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [project?.meta?.fps, totalDuration, isPlaying, clock, undo, redo, selectedClipIds, handleDeleteClips, handleSplitClip, handleCopyClips, handlePasteClips, anyModalOpen, toggleRecording]);
+
+  const selectedVideoClips = useMemo(
+    () =>
+      project?.tracks.filter((t) => t.type === 'video').flatMap((t) => t.clips.filter((c) => selectedClipIds.has(c.id))) ?? [],
+    [project, selectedClipIds]
+  );
 
   if (!project) {
     return (
@@ -1001,8 +1001,6 @@ export default function App() {
         canUndo={canUndo}
         canRedo={canRedo}
         isMaximized={isMaximized}
-        assetsOpen={assetsOpen}
-        onToggleAssets={() => setAssetsOpen((o) => !o)}
         onOpenProjectHub={() => setProjectHubOpen(true)}
         onOpenProjectSettings={() => setProjectSettingsOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
@@ -1021,7 +1019,6 @@ export default function App() {
         onStopRecording={() => void stopRecording()}
         agentsPending={agentsState.pending}
         onOpenAgents={() => setAgentsOpen(true)}
-        onImportSubtitles={(file) => void handleImportSubtitles(file)}
         onExportSrt={() => void handleExportSrt()}
       />
 
@@ -1047,17 +1044,45 @@ export default function App() {
       )}
 
       <main className="flex-1 flex min-h-0 min-w-0">
-        {assetsOpen && (
-          <AssetsPanel
-            project={project}
-            mediaVersions={mediaVersions}
-            onAddAssetToTimeline={handleAddAssetToTimeline}
-            onPickLocalMedia={handlePickMedia}
-            onSceneAdded={handleClipCreated}
-            onPruneUnused={handlePruneUnusedAssets}
-            freshAssetId={freshAssetId}
-          />
-        )}
+        <LeftPanel
+          tab={leftTab}
+          onTab={setLeftTab}
+          noteCount={project.annotations.filter((a) => !a.resolved).length}
+        >
+          {leftTab === 'assets' && (
+            <AssetsPanel
+              project={project}
+              mediaVersions={mediaVersions}
+              onAddAssetToTimeline={handleAddAssetToTimeline}
+              onPickLocalMedia={handlePickMedia}
+              onPruneUnused={handlePruneUnusedAssets}
+              onOpenJsonSound={() => setJsonSoundOpen(true)}
+              freshAssetId={freshAssetId}
+            />
+          )}
+          {leftTab === 'scenes' && <ScenesPanel onSceneAdded={setSingleSelectedClip} />}
+          {leftTab === 'text' && (
+            <TextPanel
+              onAddText={handleAddText}
+              onImportSubtitles={(file) => void handleImportSubtitles(file)}
+              onExportSrt={() => void handleExportSrt()}
+            />
+          )}
+          {leftTab === 'effects' && <EffectsPanel clips={selectedVideoClips} onUpdateClip={handleUpdateClip} />}
+          {leftTab === 'notes' && (
+            <NotesPanel
+              project={project}
+              projectPath={projectPath}
+              totalDuration={totalDuration}
+              liveMarkers={liveMarkers}
+              onAddAnnotation={handleAddAnnotation}
+              onToggleAnnotation={handleToggleAnnotation}
+              onDeleteAnnotation={handleDeleteAnnotation}
+              onSeek={handleSeek}
+              onCopyContext={handleCopyContext}
+            />
+          )}
+        </LeftPanel>
 
         <div className="flex-1 flex min-w-0 min-h-0 relative">
           <PreviewCanvas
@@ -1072,16 +1097,13 @@ export default function App() {
             pinMode={pinMode}
             onTogglePinMode={() => setPinMode((p) => !p)}
             onAddSpatialAnnotation={handleAddSpatialAnnotation}
-            onSelectAnnotationPin={() => setInspectorTab('notes')}
+            onSelectAnnotationPin={() => setLeftTab('notes')}
             onTogglePlay={() => {
               setPlaybackRate(1);
               setIsPlaying((p) => !p);
             }}
             onSeek={handleSeek}
-            onSelectClip={(id) => {
-              setSingleSelectedClip(id);
-              if (id) setInspectorTab('inspector');
-            }}
+            onSelectClip={setSingleSelectedClip}
             onUpdateClip={handleUpdateClip}
           />
           {!pinMode && project.tracks.every((t) => t.clips.length === 0) && (
@@ -1097,18 +1119,12 @@ export default function App() {
           project={project}
           projectPath={projectPath}
           totalDuration={totalDuration}
-          liveMarkers={liveMarkers}
           selectedClipId={primarySelectedClipId}
-          activeTab={inspectorTab}
-          onTabChange={setInspectorTab}
           onUpdateClip={handleUpdateClip}
           onDeleteClip={(id) => handleDeleteClips(new Set([id]))}
-          onAddAnnotation={handleAddAnnotation}
-          onToggleAnnotation={handleToggleAnnotation}
-          onDeleteAnnotation={handleDeleteAnnotation}
-          onSeek={handleSeek}
           onCopyContext={handleCopyContext}
           onOpenInJsonSound={handleOpenInJsonSound}
+          onOpenProjectSettings={() => setProjectSettingsOpen(true)}
         />
       </main>
 
@@ -1125,23 +1141,19 @@ export default function App() {
         selectedClipIds={selectedClipIds}
         changedClipIds={changedClipIds}
         onSeek={handleSeek}
-        onSelectClips={(ids) => {
-          setSelectedClipIds(ids);
-          if (ids.size === 1) setInspectorTab('inspector');
-        }}
+        onSelectClips={setSelectedClipIds}
         onUpdateClip={handleUpdateClip}
         onMoveClipToTrack={handleMoveClipToTrack}
         onBatchMoveClips={handleBatchMoveClips}
         onRollSeam={handleRollSeam}
         onSplitClip={handleSplitClip}
-        onAddSubtitle={handleAddSubtitle}
+        onAddSubtitle={() => handleAddText()}
         onAddTrack={handleAddTrack}
         onDeleteTrack={handleDeleteTrack}
         onToggleTrackFlag={handleToggleTrackFlag}
         onToggleTrackSolo={handleToggleTrackSolo}
         onMarkersChange={setLiveMarkers}
-        onSelectAnnotation={() => setInspectorTab('notes')}
-        onOpenJsonSound={() => setJsonSoundOpen(true)}
+        onSelectAnnotation={() => setLeftTab('notes')}
         onDropAsset={(assetId, time, trackId) => {
           const asset = project.assets[assetId];
           if (asset) handleAddAssetToTimeline(assetId, asset, { time, trackId });
@@ -1204,7 +1216,7 @@ export default function App() {
           aria-live="polite"
           onMouseEnter={pauseAiDiffDismiss}
           onMouseLeave={() => resumeAiDiffDismiss(4000)}
-          className="fixed top-15 right-80 z-40 w-84 bg-white/98 backdrop-blur-md rounded-xl border border-gray-200 shadow-[0_10px_30px_rgba(15,23,42,0.10)] p-3.5 space-y-2.5 select-none jt-slide-in"
+          className="fixed top-15 right-79 z-40 w-84 bg-white/98 backdrop-blur-md rounded-xl border border-gray-200 shadow-[0_10px_30px_rgba(15,23,42,0.10)] p-3.5 space-y-2.5 select-none jt-slide-in"
         >
           <div className="flex items-start justify-between gap-2">
             <div className="min-w-0">

@@ -8,12 +8,10 @@ import {
   Download,
   ExternalLink,
   Keyboard,
-  PanelLeft,
   Redo2,
   Settings2,
   Sparkles,
   Undo2,
-  Upload,
   Video,
   X,
 } from 'lucide-react';
@@ -39,8 +37,6 @@ interface TopBarProps {
   canUndo: boolean;
   canRedo: boolean;
   isMaximized?: boolean;
-  assetsOpen: boolean;
-  onToggleAssets: () => void;
   onOpenProjectHub: () => void;
   onOpenProjectSettings: () => void;
   onOpenShortcuts?: () => void;
@@ -59,7 +55,6 @@ interface TopBarProps {
   onStopRecording: () => void;
   agentsPending: boolean;
   onOpenAgents: () => void;
-  onImportSubtitles: (file: File) => void;
   onExportSrt: () => void;
 }
 
@@ -80,8 +75,6 @@ export function TopBar({
   canUndo,
   canRedo,
   isMaximized = false,
-  assetsOpen,
-  onToggleAssets,
   onOpenProjectHub,
   onOpenProjectSettings,
   onOpenShortcuts,
@@ -100,10 +93,8 @@ export function TopBar({
   onStopRecording,
   agentsPending,
   onOpenAgents,
-  onImportSubtitles,
   onExportSrt,
 }: TopBarProps) {
-  const subtitleInputRef = useRef<HTMLInputElement>(null);
   const [editingPath, setEditingPath] = useState(false);
   const [pathDraft, setPathDraft] = useState(projectPath);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
@@ -195,20 +186,6 @@ export function TopBar({
             title={!connected ? '重连中' : saving ? '同步中' : '实时热同步已连接'}
           />
           <ChevronDown className="w-3.5 h-3.5 text-gray-500 shrink-0" />
-        </button>
-
-        <button
-          onClick={onToggleAssets}
-          aria-label={assetsOpen ? '收起素材库' : '展开素材库'}
-          aria-pressed={assetsOpen}
-          className={`w-8 h-8 rounded-lg flex items-center justify-center transition-colors shrink-0 cursor-pointer ${
-            assetsOpen
-              ? 'bg-gray-900 text-white'
-              : 'text-gray-600 hover:text-gray-900 hover:bg-gray-100'
-          }`}
-          title="展开 / 收起左侧素材库"
-        >
-          <PanelLeft className="w-4 h-4" />
         </button>
 
         <button
@@ -364,19 +341,6 @@ export function TopBar({
             </button>
           )}
 
-          <input
-            ref={subtitleInputRef}
-            type="file"
-            accept=".srt,.vtt"
-            hidden
-            onChange={(e) => {
-              const file = e.target.files?.[0];
-              e.target.value = '';
-              setExportMenuOpen(false);
-              if (file) onImportSubtitles(file);
-            }}
-          />
-
           {exportMenuOpen && (
             <div className="absolute right-0 top-10 w-72 bg-white rounded-xl border border-gray-200/95 shadow-[0_16px_44px_rgba(15,23,42,0.14)] p-3.5 space-y-3.5 z-50 max-h-[calc(100vh-4rem)] overflow-y-auto jt-pop-in">
               {/* MP4 Export Section */}
@@ -424,25 +388,16 @@ export function TopBar({
                   <Captions className="w-3.5 h-3.5 text-amber-600" />
                   <span>字幕文件</span>
                 </div>
-                <div className="grid grid-cols-2 gap-1.5">
-                  <button
-                    onClick={() => {
-                      setExportMenuOpen(false);
-                      onExportSrt();
-                    }}
-                    className="px-2 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-medium text-gray-700 flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    导出字幕 SRT
-                  </button>
-                  <button
-                    onClick={() => subtitleInputRef.current?.click()}
-                    className="px-2 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-medium text-gray-700 flex items-center justify-center gap-1.5 cursor-pointer"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    导入 SRT / VTT
-                  </button>
-                </div>
+                <button
+                  onClick={() => {
+                    setExportMenuOpen(false);
+                    onExportSrt();
+                  }}
+                  className="w-full px-2 py-2 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-xs font-medium text-gray-700 flex items-center justify-center gap-1.5 cursor-pointer"
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  导出字幕 SRT
+                </button>
               </div>
 
               {/* CapCut / Jianying Draft Bridge */}

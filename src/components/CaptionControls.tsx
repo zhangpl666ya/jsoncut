@@ -181,8 +181,7 @@ export function CaptionAnimation({ clip, onUpdateClip }: { clip: Clip; onUpdateC
   };
 
   return (
-    <div className="space-y-2.5 pt-4 border-t border-gray-100">
-      <div className="text-xs font-semibold text-gray-900">动画</div>
+    <div className="space-y-3">
       {row('in', '入场')}
       {row('out', '出场')}
       {hasAny && (

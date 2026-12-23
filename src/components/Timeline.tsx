@@ -1,6 +1,5 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
-  AudioLines,
   Check,
   Code2,
   Eye,
@@ -68,7 +67,6 @@ interface TimelineProps {
   onToggleTrackSolo: (trackId: string) => void;
   onMarkersChange?: (markers: TimelineMarker[]) => void;
   onSelectAnnotation: (note: Annotation) => void;
-  onOpenJsonSound: () => void;
   /** 从素材库拖进来；没落在同类轨道上时不带 trackId */
   onDropAsset: (assetId: string, time: number, trackId?: string) => void;
 }
@@ -409,7 +407,6 @@ export function Timeline({
   onToggleTrackSolo,
   onMarkersChange,
   onSelectAnnotation,
-  onOpenJsonSound,
   onDropAsset,
 }: TimelineProps) {
   const [pxPerSec, setPxPerSec] = useState(96);
@@ -1188,22 +1185,12 @@ export function Timeline({
 
           <button
             onClick={onAddSubtitle}
-            aria-label="添加字幕"
+            aria-label="添加文字"
             className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg hover:bg-gray-100 text-xs font-medium text-gray-700 hover:text-gray-900 transition-colors cursor-pointer"
-            title="在当前播放头位置添加一条字幕"
+            title="在播放头处加一条文字"
           >
             <Type className="w-3.5 h-3.5 text-amber-600" />
-            <span>字幕</span>
-          </button>
-
-          <button
-            onClick={onOpenJsonSound}
-            aria-label="从 JsonSound 导入音频与拍点"
-            className="inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg hover:bg-blue-50 text-xs font-medium text-blue-700 transition-colors cursor-pointer"
-            title="从桌面 JsonSound 导入听音/编曲成品及卡点"
-          >
-            <AudioLines className="w-3.5 h-3.5" />
-            <span>JsonSound</span>
+            <span>文字</span>
           </button>
 
           {/* Add Track Mini Menu */}

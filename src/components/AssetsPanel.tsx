@@ -1,22 +1,19 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
   AlertCircle,
-  ChevronDown,
+  AudioLines,
   Code2,
   Eraser,
   Film,
   FolderPlus,
   Image,
-  Loader2,
   Music,
   Plus,
 } from 'lucide-react';
 import type { Asset, ProjectData } from '../types.ts';
 import { defaultClipDuration } from '../utils/timeline.ts';
-import { readPlayhead } from '../utils/playhead.ts';
 import { ASSET_MIME, setDraggedAsset } from '../utils/assetDrag.ts';
-import { postProjectAction } from '../utils/projectAction.ts';
-import { isSceneBusy, useSceneStates, useSceneTemplates } from '../utils/sceneStore.ts';
+import { isSceneBusy, useSceneStates } from '../utils/sceneStore.ts';
 
 interface AssetsPanelProps {
   project: ProjectData;
@@ -26,83 +23,10 @@ interface AssetsPanelProps {
   onPruneUnused: () => Promise<void>;
   /** 刚录好的素材，标出来并滚到眼前 */
   freshAssetId?: string | null;
-  /** 可选：从模板新增镜头后回调，供外层选中新片段 */
-  onSceneAdded?: (clipId: string) => void;
+  onOpenJsonSound: () => void;
 }
 
 const posterCache = new Map<string, string>();
-
-function SceneTemplates({ onSceneAdded }: { onSceneAdded?: (clipId: string) => void }) {
-  const [open, setOpen] = useState(true);
-  const [adding, setAdding] = useState<string | null>(null);
-  const [error, setError] = useState('');
-  const { templates, failed } = useSceneTemplates();
-
-  const add = async (name: string, duration: number) => {
-    setAdding(name);
-    setError('');
-    try {
-      const data = await postProjectAction<{ clipId: string }>('/api/scenes/add', {
-        src: `template:${name}`,
-        duration,
-        at: readPlayhead(),
-      });
-      onSceneAdded?.(data.clipId);
-    } catch (err) {
-      setError((err as Error).message);
-    } finally {
-      setAdding(null);
-    }
-  };
-
-  return (
-    <div className={`shrink-0 border-t border-gray-200/90 flex flex-col min-h-0 ${open ? 'max-h-[45%]' : ''}`}>
-      <button
-        type="button"
-        onClick={() => setOpen((o) => !o)}
-        aria-expanded={open}
-        className="shrink-0 px-3.5 py-2.5 flex items-center gap-1.5 text-xs font-semibold text-gray-900 cursor-pointer"
-      >
-        <Code2 className="w-3.5 h-3.5 text-blue-600" />
-        代码镜头模板
-        <ChevronDown
-          className={`w-4 h-4 ml-auto text-gray-500 transition-transform ${open ? '' : '-rotate-90'}`}
-        />
-      </button>
-      {open && (
-        <div className="overflow-y-auto px-2.5 pb-2.5 space-y-1.5">
-          {error && (
-            <div role="alert" className="rounded-lg border border-red-200 bg-red-50/70 px-2.5 py-2 text-xs text-red-700">
-              {error}
-            </div>
-          )}
-          {failed && <div className="px-1 text-xs text-gray-500">模板列表读取失败，重开此面板再试。</div>}
-          {templates?.map((t) => (
-            <button
-              key={t.name}
-              type="button"
-              disabled={adding !== null}
-              onClick={() => void add(t.name, t.duration)}
-              aria-label={`添加代码镜头：${t.title}`}
-              title={`${t.description}（在播放头处添加，约 ${t.duration} 秒）`}
-              className="group w-full text-left p-2 rounded-xl border border-gray-200 hover:border-blue-400 hover:bg-blue-50/40 disabled:opacity-50 transition-colors cursor-pointer"
-            >
-              <span className="flex items-center justify-between gap-2">
-                <span className="truncate text-xs font-medium text-gray-900">{t.title}</span>
-                {adding === t.name ? (
-                  <Loader2 className="w-3.5 h-3.5 shrink-0 animate-spin text-blue-600" />
-                ) : (
-                  <Plus className="w-3.5 h-3.5 shrink-0 text-gray-400 group-hover:text-blue-600" />
-                )}
-              </span>
-              <span className="mt-0.5 block truncate text-xs text-gray-500">{t.description}</span>
-            </button>
-          ))}
-        </div>
-      )}
-    </div>
-  );
-}
 
 function AssetThumb({ asset, version }: { asset: Asset; version: number }) {
   const cacheKey = `${asset.src}@${version}`;
@@ -173,7 +97,7 @@ export function AssetsPanel({
   onAddAssetToTimeline,
   onPickLocalMedia,
   onPruneUnused,
-  onSceneAdded,
+  onOpenJsonSound,
   freshAssetId,
 }: AssetsPanelProps) {
   const sceneSnapshot = useSceneStates();
@@ -219,7 +143,7 @@ export function AssetsPanel({
   }, [freshAssetId]);
 
   return (
-    <aside className="w-62 shrink-0 bg-white border-r border-gray-200/90 flex flex-col select-none">
+    <>
       {/* Header */}
       <div className="px-3.5 py-2.5 border-b border-gray-100 flex items-center justify-between gap-2">
         <span className="text-xs font-semibold text-gray-900">
@@ -237,15 +161,25 @@ export function AssetsPanel({
               <Eraser className="w-3.5 h-3.5" />
             </button>
           )}
-          <button
-            onClick={onPickLocalMedia}
-            aria-label="导入本地素材"
-            className="inline-flex items-center gap-1 h-7 px-2.5 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-xs font-medium cursor-pointer"
-            title="导入本地视频、图片或音频素材"
-          >
-            <FolderPlus className="w-3.5 h-3.5" />
-            <span>导入</span>
-          </button>
+          <div className="inline-flex h-7 rounded-lg bg-gray-900 text-white text-xs font-medium">
+            <button
+              onClick={onPickLocalMedia}
+              aria-label="导入本地素材"
+              className="inline-flex items-center gap-1 pl-2.5 pr-1.5 rounded-l-lg hover:bg-gray-700 cursor-pointer"
+              title="导入本地视频、图片或音频"
+            >
+              <FolderPlus className="w-3.5 h-3.5" />
+              <span>导入</span>
+            </button>
+            <button
+              onClick={onOpenJsonSound}
+              aria-label="从 JsonSound 导入声音与拍点"
+              className="inline-flex items-center px-1.5 rounded-r-lg border-l border-white/20 hover:bg-gray-700 cursor-pointer"
+              title="从 JsonSound 导入声音与拍点"
+            >
+              <AudioLines className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -399,8 +333,6 @@ export function AssetsPanel({
           })
         )}
       </div>
-
-      <SceneTemplates onSceneAdded={onSceneAdded} />
-    </aside>
+    </>
   );
 }
