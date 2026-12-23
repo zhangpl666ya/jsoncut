@@ -24,7 +24,7 @@ const GROUPS: Array<{ title: string; rows: Row[] }> = [
     rows: [
       ['在播放头处切断', 'S'],
       ['复制 / 粘贴片段', 'Ctrl+C / Ctrl+V'],
-      ['删除选中片段', 'Delete'],
+      ['删除选中片段（先点菱形则只删关键帧）', 'Delete'],
       ['撤销 / 重做', 'Ctrl+Z / Ctrl+Y'],
     ],
   },

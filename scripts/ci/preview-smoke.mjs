@@ -58,6 +58,8 @@ try {
   await page.setViewport({ width: 1280, height: 800 });
   // 只看开播之后：seeking 就是预览自己在重新定位
   await page.addInitScript(`(() => {
+    // 每轮都从头放：不要恢复上一轮停下的播放头
+    localStorage.removeItem('jsoncut.view');
     const runs = (window.__runs = []);
     const live = new Map();
     document.addEventListener('play', (e) => {

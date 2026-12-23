@@ -123,6 +123,14 @@ describe('jsoncut 命令行', () => {
     assert.equal(clip.transform.y, -40);
     assert.equal(typeof clip.transform.x, 'number');
     ok(['set', id, 'style.color=null']);
+    ok(['set', id, 'keyframes.scale=0:1 1.2:1.6:linear', 'keyframes.x=0:-50']);
+    const animated = clips('text')[0];
+    assert.deepEqual(animated.keyframes, { scale: [{ t: 0, v: 1 }, { t: 1.2, v: 1.6, ease: 'linear' }], x: [{ t: 0, v: -50 }] });
+    ok(['set', id, 'keyframes.x=null']);
+    assert.deepEqual(Object.keys(clips('text')[0].keyframes!), ['scale']);
+    assert.match(cli(['set', id, 'keyframes.scale=0:big']).err, /缺少数字 t 或 v/);
+    ok(['set', id, 'keyframes=null']);
+    assert.equal(clips('text')[0].keyframes, undefined);
     clip = clips('text')[0];
     assert.equal('color' in clip.style, false);
 

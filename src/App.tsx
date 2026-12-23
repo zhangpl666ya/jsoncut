@@ -30,6 +30,8 @@ import {
   resolveNonOverlappingStart,
   type CopiedClipItem,
 } from './utils/timeline.ts';
+import { sliceClip } from './utils/clipSlice.ts';
+import { shiftKeyframes } from './utils/keyframes.ts';
 import { loadView, saveView } from './utils/viewState.ts';
 import { captionLayout, type CaptionPreset } from './utils/captionPresets.ts';
 
@@ -519,7 +521,7 @@ export default function App() {
                   c.assetId !== undefined
                     ? Math.max(0, Number(((c.trimStart ?? 0) + delta * speed).toFixed(3)))
                     : c.trimStart;
-                return { ...c, start: nextSeamTime, duration: nextDur, trimStart: nextTrim };
+                return shiftKeyframes({ ...c, start: nextSeamTime, duration: nextDur, trimStart: nextTrim }, delta);
               }
               return c;
             }),
@@ -556,21 +558,16 @@ export default function App() {
 
     const cutPoint = Number(curTime.toFixed(2));
     const leftDur = Number((cutPoint - targetClip.start).toFixed(2));
-    const rightDur = Number((targetClip.duration - leftDur).toFixed(2));
     const suffix = Date.now().toString(36).slice(-3);
     const rightId = `${targetClip.id}_${suffix}`;
 
-    const leftClip: Clip = { ...targetClip, duration: leftDur };
+    const assetType = targetClip.assetId ? project.assets[targetClip.assetId]?.type : undefined;
+    const hasSource = assetType === 'video' || assetType === 'audio';
+    const leftClip = sliceClip(targetClip, 0, leftDur, true, false, hasSource);
     const rightClip: Clip = {
-      ...targetClip,
+      ...sliceClip(targetClip, leftDur, targetClip.duration, false, true, hasSource),
       id: rightId,
-      name: targetClip.name ? `${targetClip.name} (2)` : undefined,
-      start: cutPoint,
-      duration: rightDur,
-      trimStart:
-        targetClip.assetId !== undefined
-          ? Number(((targetClip.trimStart ?? 0) + leftDur * (targetClip.speed ?? 1)).toFixed(2))
-          : targetClip.trimStart,
+      ...(targetClip.name && { name: `${targetClip.name} (2)` }),
     };
 
     updateProject((prev) => ({
@@ -1154,6 +1151,8 @@ export default function App() {
           projectPath={projectPath}
           totalDuration={totalDuration}
           selectedClipId={primarySelectedClipId}
+          clock={clock}
+          onSeek={handleSeek}
           onUpdateClip={handleUpdateClip}
           onDeleteClip={(id) => handleDeleteClips(new Set([id]))}
           onCopyContext={handleCopyContext}

@@ -81,7 +81,8 @@
 | `transform` | 视频、字幕 | `{ x, y, scale, rotation?, opacity? }`；视频 `scale: 1` 表示完整放进画布，`rotation` 为角度 |
 | `ffmpegFilter` | 视频 | FFmpeg 滤镜串 |
 | `transitionIn` | 视频 | `{ type, duration }` |
-| `motion` | 视频 | 镜头推拉摇移 |
+| `keyframes` | 全部 | 关键帧动画 |
+| `motion` | 视频 | 整段推拉摇移的简写 |
 | `text` | 字幕 | 内容，`\n` 换行 |
 | `style` | 字幕 | 见下 |
 | `animation` | 字幕 | 入场 / 出场动画 |
@@ -99,6 +100,22 @@
 - 在整个片段时长内从 `from` 过渡到 `to`。`easing`：`easeInOut`（默认）| `linear`。
 - `scale` 是绝对值，省略时用 `transform.scale`。
 - `x` / `y` 是**叠加在** `transform` 上的偏移。`to` 里省略的值沿用 `from`。
+
+### `keyframes`
+
+```json
+"keyframes": {
+  "scale": [{ "t": 0, "v": 1 }, { "t": 1.2, "v": 1.6 }, { "t": 3, "v": 1.6 }, { "t": 3.6, "v": 1, "ease": "linear" }],
+  "x": [{ "t": 0, "v": 0 }, { "t": 1.2, "v": -300 }]
+}
+```
+
+- 可加关键帧的参数：`x`、`y`、`scale`、`rotation`、`opacity`（视频、图片、字幕）和 `volume`（视频、音频）。取值含义与 `transform`、`volume` 相同。
+- `t` 是**从片段开头算起**的秒数，不是时间线时间。第一个之前、最后一个之后保持不变。
+- `ease` 写在后一个关键帧上，表示从上一个点怎么走到这里：`easeInOut`（默认）| `linear` | `hold`（到点直接跳变）。
+- 某个参数有了关键帧，`transform` / `volume` / `motion` 里的同名值就不再起作用。
+- 切开片段会在边界外各留一个关键帧（`t` 为负或超过时长），用来保持画面连续，不用清理。
+- 命令行简写：`jsoncut set <id> keyframes.scale="0:1 1.2:1.6 3:1.6 3.6:1:linear"`。
 
 ### `ffmpegFilter`
 

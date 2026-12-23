@@ -45,9 +45,11 @@ export const HELP: Record<string, string> = {
 --ripple：时长变了，后面所有轨道的内容跟着挪。代码镜头改 duration 会按新时长重渲。
 键：start duration trimStart speed volume fadeIn fadeOut text name ffmpegFilter
     transform.{x,y,scale,rotation,opacity} style.{fontSize,color,backgroundColor,...} animation.{in,out,duration}
-    transitionIn.{type,duration} motion.{from,to}.{x,y,scale}
+    transitionIn.{type,duration} motion.{from,to}.{x,y,scale} keyframes.{x,y,scale,rotation,opacity,volume}
+关键帧写「秒:值」，秒从片段开头算起，第三段可选 linear（匀速）、hold（突变），默认缓动；同名的 transform / volume 不再起作用。
 值按 JSON 解析，失败当字符串；value 写 null 删除该属性。
 例：jsoncut set clip_1 volume=0.5 transform.scale=1.1
+    jsoncut set clip_1 keyframes.scale="2:1 2.6:1.8 6:1.8 6.6:1"    2 秒起推近，6 秒后拉回
     jsoncut set txt_1 text="新标题" style.color=#ff0`,
   rm: `jsoncut rm <clipId...> [--ripple]
 --ripple：同轨后面的片段前移补上空隙。`,

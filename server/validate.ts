@@ -2,6 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseColorToFfmpeg, probeMedia } from './ffmpeg.ts';
 import { ROOT_DIR } from './paths.ts';
+import { parseKeyframes } from '../src/utils/keyframes.ts';
 import type { ProjectData, ProjectIssue } from './types.ts';
 
 type Obj = Record<string, unknown>;
@@ -154,6 +155,23 @@ async function inspect(project: unknown, projectDir: string, add: Add): Promise<
       if (isNum(clip.volume) && clip.volume > 1.5) {
         add('warn', 'volume-too-high', `片段「${id}」音量 ${clip.volume} 超过上限 1.5`, '把 volume 改到 0～1.5', at);
       }
+      if (clip.keyframes !== undefined) {
+        const groups = isObj(clip.keyframes) ? Object.entries(clip.keyframes) : [['', clip.keyframes] as const];
+        const outside: string[] = [];
+        for (const [param, list] of groups) {
+          try {
+            if (!param) throw new Error('keyframes 要写成 { 参数名: 关键帧列表 }。');
+            const parsed = parseKeyframes(param, list);
+            // 切开片段会在边界外留一个关键帧，有别的在片段里就不用管
+            if (parsed.length > 1 && parsed[parsed.length - 1].t > clip.duration + 0.05 && parsed[0].t >= 0) outside.push(param);
+          } catch (err) {
+            add('error', 'keyframes-invalid', `片段「${id}」的关键帧有误：${(err as Error).message}`, '按 SPEC.md「keyframes」一节改正', at);
+          }
+        }
+        if (outside.length) {
+          add('info', 'keyframe-outside', `片段「${id}」的 ${outside.join('、')} 关键帧排到了片段结束之后，动画放不完`, `t 从片段开头算起，不是时间线时间；这个片段只有 ${sec(clip.duration)}`, at);
+        }
+      }
       if (isNum(clip.speed) && (clip.speed < 0.25 || clip.speed > 4)) {
         add('warn', 'speed-out-of-range', `片段「${id}」倍速 ${clip.speed} 超出 0.25～4`, '改到范围内，导出时会被截断', at);
       }
@@ -169,6 +187,8 @@ async function inspect(project: unknown, projectDir: string, add: Add): Promise<
           const want = Math.max(1, Math.ceil(need * 10) / 10);
           add('warn', 'subtitle-too-short', `字幕「${id}」只显示 ${sec(clip.duration)}，读不完`, `把 duration 加到至少 ${want} 秒，或精简文字 / 拆成两条`, at);
         }
+        // 用关键帧从画面外飞进来是正常写法，不判断出画
+        if (isObj(clip.keyframes)) continue;
         const tr = isObj(clip.transform) ? clip.transform : {};
         const scale = isNum(tr.scale) ? tr.scale : 1;
         const box = textBox(text, isObj(clip.style) ? clip.style : {}, width);

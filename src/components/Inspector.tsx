@@ -10,11 +10,26 @@ import {
   Trash2,
   X,
 } from 'lucide-react';
-import type { Asset, Clip, ProjectData, TextStyle, Track, Transform } from '../types.ts';
+import type { Asset, Clip, KeyframeParam, ProjectData, TextStyle, Track } from '../types.ts';
 import { useContinuousEdit, type UpdateClip } from '../hooks/useContinuousEdit.ts';
-import { FILTER_PRESETS, MOTION_PRESETS, TRANSITION_DURATIONS, TRANSITION_PRESETS } from '../utils/effects.ts';
+import { useLocalTime } from '../hooks/useLocalTime.ts';
+import type { PlaybackClock } from '../hooks/usePlaybackClock.ts';
+import { FILTER_PRESETS, isMotionPreset, MOTION_PRESETS, TRANSITION_DURATIONS, TRANSITION_PRESETS } from '../utils/effects.ts';
+import {
+  clearKeyframes,
+  hasKeyframes,
+  KEYFRAME_PARAMS,
+  keyframeTimes,
+  localTime,
+  paramAt,
+  setParams,
+  stretchKeyframes,
+  TRANSFORM_PARAMS,
+  transformAt,
+} from '../utils/keyframes.ts';
 import { CaptionAnimation, CaptionPresets } from './CaptionControls.tsx';
 import { ColorField, NumField, Pills, Row, Section, Slider } from './fields.tsx';
+import { EaseRow, KeyframeButton, type KeyframeEditing } from './KeyframeControls.tsx';
 import { SceneSection } from './SceneSection.tsx';
 import { SilenceMessage, SilenceSection, type SilenceResult } from './SilenceSection.tsx';
 
@@ -113,6 +128,8 @@ interface InspectorProps {
   projectPath: string;
   totalDuration: number;
   selectedClipId: string | null;
+  clock: PlaybackClock;
+  onSeek: (time: number) => void;
   onUpdateClip: UpdateClip;
   onDeleteClip: (clipId: string) => void;
   onCopyContext: (text: string) => void;
@@ -126,6 +143,8 @@ export function Inspector({
   projectPath,
   totalDuration,
   selectedClipId,
+  clock,
+  onSeek,
   onUpdateClip,
   onDeleteClip,
   onCopyContext,
@@ -140,6 +159,8 @@ export function Inspector({
 
   const track = project.tracks.find((t) => t.clips.some((c) => c.id === selectedClipId));
   const clip = track?.clips.find((c) => c.id === selectedClipId);
+
+  const localT = useLocalTime(clock, clip, project.meta.fps);
 
   if (!track || !clip) {
     const { meta } = project;
@@ -191,22 +212,45 @@ export function Inspector({
       }`
     );
 
-  const transform: Transform = { x: 0, y: 0, scale: 1, ...clip.transform };
-  const setTransform = (patch: Partial<Transform>, field = Object.keys(patch).join()) =>
-    update(`transform.${field}`, (c) => ({ ...c, transform: { x: 0, y: 0, scale: 1, ...c.transform, ...patch } }));
+  const fps = project.meta.fps;
+  const transform = transformAt(clip, localT);
+  /** 播放头不在片段里时，先移进来再改，不然看不到自己改了什么 */
+  const enter = () => {
+    const time = clock.getTime();
+    const t = localTime(clip, time, fps);
+    if (time < clip.start - 0.5 / fps || time >= clip.start + clip.duration) onSeek(clip.start + t);
+    return t;
+  };
+  const keyframes: KeyframeEditing = {
+    clip,
+    fps,
+    t: localT,
+    edit: (updater) => {
+      const t = enter();
+      onUpdateClip(clip.id, (c) => updater(c, t));
+    },
+    jump: (t) => onSeek(clip.start + Math.min(t, Math.max(0, clip.duration - 1 / fps))),
+  };
+  const setParam = (patch: Partial<Record<KeyframeParam, number>>) => {
+    const params = Object.keys(patch) as KeyframeParam[];
+    const t = hasKeyframes(clip, params) || clip.motion ? enter() : localT;
+    update(`param.${params.join()}`, (c) => setParams(c, patch, t, fps));
+  };
   const moved =
-    transform.x !== 0 || transform.y !== 0 || transform.scale !== 1 || (transform.rotation ?? 0) !== 0 || (transform.opacity ?? 1) !== 1;
+    hasKeyframes(clip, TRANSFORM_PARAMS) ||
+    transform.x !== 0 || transform.y !== 0 || transform.scale !== 1 || transform.rotation !== 0 || transform.opacity !== 1;
+  const ease = <EaseRow ctx={keyframes} />;
+  const volume = paramAt(clip, 'volume', localT);
 
   const style = clip.style ?? {};
   const setStyle = (patch: Partial<TextStyle>) =>
     update(`style.${Object.keys(patch).join()}`, (c) => ({ ...c, style: { ...c.style, ...patch } }));
 
   const setSpeed = (speed: number) =>
-    update('speed', (c) => ({
-      ...c,
-      speed,
-      duration: Math.max(0.2, Number((c.duration * ((c.speed ?? 1) / speed)).toFixed(2))),
-    }));
+    update('speed', (c) => {
+      const duration = Math.max(0.2, Number((c.duration * ((c.speed ?? 1) / speed)).toFixed(2)));
+      return stretchKeyframes({ ...c, speed, duration }, duration / c.duration);
+    });
 
   const picture = (
     <>
@@ -215,9 +259,11 @@ export function Inspector({
         extra={
           moved && (
             <button
-              onClick={() => onUpdateClip(clip.id, (c) => ({ ...c, transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 } }))}
+              onClick={() =>
+                onUpdateClip(clip.id, (c) => ({ ...clearKeyframes(c, TRANSFORM_PARAMS, 0), transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 } }))
+              }
               className="inline-flex items-center gap-1 text-xs text-gray-500 hover:text-gray-900 cursor-pointer"
-              title="位置、缩放、旋转、不透明度全部还原"
+              title="位置、缩放、旋转、不透明度全部还原，关键帧一起去掉"
             >
               <RotateCcw className="w-3 h-3" />
               还原
@@ -225,35 +271,37 @@ export function Inspector({
           )
         }
       >
-        <Row label="位置">
-          <NumField label="水平位置" prefix="X" value={transform.x} onChange={(x) => setTransform({ x })} onDone={end} className="flex-1" />
-          <NumField label="垂直位置" prefix="Y" value={transform.y} onChange={(y) => setTransform({ y })} onDone={end} className="flex-1" />
+        <Row label="位置" extra={<KeyframeButton ctx={keyframes} params={['x', 'y']} label="位置" />}>
+          <NumField label="水平位置" prefix="X" value={transform.x} onChange={(x) => setParam({ x })} onDone={end} className="flex-1" />
+          <NumField label="垂直位置" prefix="Y" value={transform.y} onChange={(y) => setParam({ y })} onDone={end} className="flex-1" />
         </Row>
-        <Row label="缩放">
-          <Slider label="缩放" min={0.1} max={3} step={0.01} center={1} value={transform.scale} onStart={startDrag} onChange={(scale) => setTransform({ scale })} onDone={end} />
-          <NumField label="缩放百分比" suffix="%" min={5} max={1000} value={transform.scale * 100} onChange={(v) => setTransform({ scale: v / 100 })} onDone={end} className="w-16" />
+        <Row label="缩放" extra={<KeyframeButton ctx={keyframes} params={['scale']} label="缩放" />}>
+          <Slider label="缩放" min={0.1} max={3} step={0.01} center={1} value={transform.scale} onStart={startDrag} onChange={(scale) => setParam({ scale })} onDone={end} />
+          <NumField label="缩放百分比" suffix="%" min={5} max={1000} value={transform.scale * 100} onChange={(v) => setParam({ scale: v / 100 })} onDone={end} className="w-16" />
         </Row>
-        <Row label="旋转">
-          <Slider label="旋转" min={-180} max={180} step={1} center={0} value={transform.rotation ?? 0} onStart={startDrag} onChange={(rotation) => setTransform({ rotation })} onDone={end} />
-          <NumField label="旋转角度" suffix="°" min={-360} max={360} value={transform.rotation ?? 0} onChange={(rotation) => setTransform({ rotation })} onDone={end} className="w-16" />
+        <Row label="旋转" extra={<KeyframeButton ctx={keyframes} params={['rotation']} label="旋转" />}>
+          <Slider label="旋转" min={-180} max={180} step={1} center={0} value={transform.rotation} onStart={startDrag} onChange={(rotation) => setParam({ rotation })} onDone={end} />
+          <NumField label="旋转角度" suffix="°" min={-3600} max={3600} value={transform.rotation} onChange={(rotation) => setParam({ rotation })} onDone={end} className="w-16" />
         </Row>
-        <Row label="不透明度">
-          <Slider label="不透明度" min={0} max={1} step={0.01} value={transform.opacity ?? 1} onStart={startDrag} onChange={(opacity) => setTransform({ opacity })} onDone={end} />
-          <NumField label="不透明度百分比" suffix="%" min={0} max={100} value={(transform.opacity ?? 1) * 100} onChange={(v) => setTransform({ opacity: v / 100 })} onDone={end} className="w-16" />
+        <Row label="不透明度" extra={<KeyframeButton ctx={keyframes} params={['opacity']} label="不透明度" />}>
+          <Slider label="不透明度" min={0} max={1} step={0.01} value={transform.opacity} onStart={startDrag} onChange={(opacity) => setParam({ opacity })} onDone={end} />
+          <NumField label="不透明度百分比" suffix="%" min={0} max={100} value={transform.opacity * 100} onChange={(v) => setParam({ opacity: v / 100 })} onDone={end} className="w-16" />
         </Row>
+        {ease}
         {kind !== 'text' && <Fades clip={clip} update={update} end={end} />}
       </Section>
-      {kind !== 'text' && <AppliedEffects clip={clip} onUpdateClip={onUpdateClip} />}
+      {kind !== 'text' && <AppliedEffects clip={clip} fps={fps} localT={localT} onUpdateClip={onUpdateClip} />}
     </>
   );
 
   const sound = (
     <>
       <Section title="音量">
-        <Row label="音量">
-          <Slider label="音量" min={0} max={1.5} step={0.01} center={1} value={clip.volume ?? 1} onStart={startDrag} onChange={(volume) => update('volume', (c) => ({ ...c, volume }))} onDone={end} />
-          <NumField label="音量百分比" suffix="%" min={0} max={400} value={(clip.volume ?? 1) * 100} onChange={(v) => update('volume', (c) => ({ ...c, volume: v / 100 }))} onDone={end} className="w-16" />
+        <Row label="音量" extra={<KeyframeButton ctx={keyframes} params={['volume']} label="音量" />}>
+          <Slider label="音量" min={0} max={1.5} step={0.01} center={1} value={volume} onStart={startDrag} onChange={(v) => setParam({ volume: v })} onDone={end} />
+          <NumField label="音量百分比" suffix="%" min={0} max={150} value={volume * 100} onChange={(v) => setParam({ volume: v / 100 })} onDone={end} className="w-16" />
         </Row>
+        {ease}
         {kind === 'audio' && <Fades clip={clip} update={update} end={end} />}
       </Section>
       {asset && (
@@ -465,14 +513,14 @@ function Fades({ clip, update, end }: {
 }
 
 /** 已经套上的效果：看得到、摘得掉；要加新的去左栏「效果」 */
-function AppliedEffects({ clip, onUpdateClip }: { clip: Clip; onUpdateClip: UpdateClip }) {
+function AppliedEffects({ clip, fps, localT, onUpdateClip }: { clip: Clip; fps: number; localT: number; onUpdateClip: UpdateClip }) {
   const patch = (p: Partial<Clip>) => onUpdateClip(clip.id, (c) => ({ ...c, ...p }));
   const transition = clip.transitionIn && clip.transitionIn.type !== 'none' ? clip.transitionIn : undefined;
   const filter = clip.ffmpegFilter?.trim();
   const filterName = FILTER_PRESETS.find((f) => f.filter === filter)?.name;
-  const motion = clip.motion?.from || clip.motion?.to ? clip.motion : undefined;
-  const motionName = MOTION_PRESETS.find((m) => JSON.stringify(m.motion) === JSON.stringify(motion))?.name;
-  if (!transition && !filter && !motion) return null;
+  const motionName = MOTION_PRESETS.find((m) => isMotionPreset(clip, m))?.name;
+  const animated = hasKeyframes(clip) || Boolean(clip.motion);
+  if (!transition && !filter && !animated) return null;
 
   return (
     <Section title="已加的效果">
@@ -489,8 +537,11 @@ function AppliedEffects({ clip, onUpdateClip }: { clip: Clip; onUpdateClip: Upda
           />
         </Applied>
       )}
-      {motion && (
-        <Applied label={`运镜 · ${motionName ?? '自定义'}`} onRemove={() => patch({ motion: undefined })} />
+      {animated && (
+        <Applied
+          label={motionName ? `运镜 · ${motionName}` : hasKeyframes(clip) ? `关键帧 · ${keyframeTimes(clip, fps).length} 处` : '运镜 · 自定义'}
+          onRemove={() => onUpdateClip(clip.id, (c) => ({ ...clearKeyframes(c, KEYFRAME_PARAMS, localT), motion: undefined }))}
+        />
       )}
       {filter && (
         <Applied label={`滤镜 · ${filterName ?? 'AI 自定义'}`} onRemove={() => patch({ ffmpegFilter: undefined })}>

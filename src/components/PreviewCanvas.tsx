@@ -10,6 +10,7 @@ import {
   type PlaybackClock,
 } from '../hooks/usePlaybackClock.ts';
 import { captionBoxStyle } from '../utils/captionStyle.ts';
+import { localTime, paramAt, setParams, transformAt } from '../utils/keyframes.ts';
 import { registerPlayhead } from '../utils/playhead.ts';
 import { isSceneBusy, useSceneStates } from '../utils/sceneStore.ts';
 import {
@@ -18,6 +19,8 @@ import {
   computeTextAnimation,
   resolveAnimationDurations,
 } from '../utils/textAnimation.ts';
+
+import { TransformBox } from './TransformBox.tsx';
 
 interface PreviewCanvasProps {
   project: ProjectData;
@@ -225,12 +228,6 @@ function computeBoundaryState(
   };
 }
 
-function easeProgress(p: number, easing: 'linear' | 'easeInOut' = 'easeInOut'): number {
-  const clamped = Math.max(0, Math.min(1, p));
-  if (easing === 'linear') return clamped;
-  return clamped * clamped * (3 - 2 * clamped);
-}
-
 function formatTimecode(sec: number): string {
   const safe = Math.max(0, sec);
   const mins = Math.floor(safe / 60);
@@ -249,25 +246,12 @@ function computeClipVisualStyle(
   const isActive = !track.hidden && t >= clip.start && t < clip.start + clip.duration;
   const isVisible = isActive || isUnderlay;
   const localT = isUnderlay ? clip.duration : Math.max(0, t - clip.start);
-  const progress =
-    clip.duration > 0 ? easeProgress(localT / clip.duration, clip.motion?.easing ?? 'easeInOut') : 0;
+  const state = transformAt(clip, localT);
+  const x = state.x * stageScale;
+  const y = state.y * stageScale;
+  const { scale, rotation } = state;
 
-  const baseX = clip.transform?.x ?? 0;
-  const baseY = clip.transform?.y ?? 0;
-  const baseScale = clip.transform?.scale ?? 1;
-  const mFromX = clip.motion?.from?.x ?? 0;
-  const mToX = clip.motion?.to?.x ?? mFromX;
-  const mFromY = clip.motion?.from?.y ?? 0;
-  const mToY = clip.motion?.to?.y ?? mFromY;
-  const mFromScale = clip.motion?.from?.scale ?? baseScale;
-  const mToScale = clip.motion?.to?.scale ?? mFromScale;
-
-  const x = (baseX + mFromX + (mToX - mFromX) * progress) * stageScale;
-  const y = (baseY + mFromY + (mToY - mFromY) * progress) * stageScale;
-  const scale = mFromScale + (mToScale - mFromScale) * progress;
-  const rotation = clip.transform?.rotation ?? 0;
-
-  let opacity = clip.transform?.opacity ?? 1;
+  let opacity = state.opacity;
   let flashOpacity = 0;
   let blackDipOpacity = 0;
   const isInitialPosterFrame = !isPlaying && t < 0.005 && localT < 0.005;
@@ -470,7 +454,7 @@ export function PreviewCanvas({
     if (!el) return;
     const updateSize = () => {
       const padX = 48;
-      const padY = 40;
+      const padY = 60;
       const availW = Math.max(240, el.clientWidth - padX);
       const availH = Math.max(160, el.clientHeight - padY);
       const aspect = project.meta.width / project.meta.height;
@@ -559,6 +543,7 @@ export function PreviewCanvas({
     return map;
   }, [mediaClips]);
 
+  const boxSyncRef = useRef<(() => void) | null>(null);
   const projectRef = useRef(project);
   projectRef.current = project;
 
@@ -814,10 +799,11 @@ export function PreviewCanvas({
     if (!playing && !preview && selectedClipIdRef.current === clip.id) {
       opacity = Math.max(opacity, 0.35);
     }
-    const x = ((clip.transform?.x ?? 0) + anim.translateX) * scale;
-    const y = ((clip.transform?.y ?? 0) + anim.translateY) * scale;
-    el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${(clip.transform?.scale ?? 1) * anim.scale * scale}) rotate(${clip.transform?.rotation ?? 0}deg)`;
-    el.style.opacity = String((clip.transform?.opacity ?? 1) * opacity);
+    const state = transformAt(clip, time - clip.start);
+    const x = (state.x + anim.translateX) * scale;
+    const y = (state.y + anim.translateY) * scale;
+    el.style.transform = `translate(-50%, -50%) translate(${x}px, ${y}px) scale(${state.scale * anim.scale * scale}) rotate(${state.rotation}deg)`;
+    el.style.opacity = String(state.opacity * opacity);
   }, []);
 
   const syncTextLayers = useCallback(
@@ -1010,6 +996,7 @@ export function PreviewCanvas({
           }
         }
       }
+      boxSyncRef.current?.();
     },
     [syncTextLayers]
   );
@@ -1030,6 +1017,7 @@ export function PreviewCanvas({
   // 字幕样式只走 DOM，任何一次 React 渲染后都要补写
   useLayoutEffect(() => {
     syncTextLayers(clock.getTime());
+    boxSyncRef.current?.();
   });
 
   useEffect(() => registerPlayhead(clock.getTime), [clock]);
@@ -1114,8 +1102,9 @@ export function PreviewCanvas({
 
     const startClientX = e.clientX;
     const startClientY = e.clientY;
-    const origX = clip.transform?.x ?? 0;
-    const origY = clip.transform?.y ?? 0;
+    const at = grabClip(clip);
+    const origX = paramAt(clip, 'x', at);
+    const origY = paramAt(clip, 'y', at);
     let moved = false;
 
     const onMove = (ev: PointerEvent) => {
@@ -1136,17 +1125,7 @@ export function PreviewCanvas({
 
       onUpdateClip(
         clip.id,
-        (c) => ({
-          ...c,
-          transform: {
-            scale: c.transform?.scale ?? 1,
-            rotation: c.transform?.rotation ?? 0,
-            opacity: c.transform?.opacity ?? 1,
-            ...c.transform,
-            x: nextX,
-            y: nextY,
-          },
-        }),
+        (c) => setParams(c, { x: nextX, y: nextY }, at, project.meta.fps),
         { recordHistory: isFirstMove }
       );
     };
@@ -1163,44 +1142,36 @@ export function PreviewCanvas({
     window.addEventListener('pointerup', onUp);
   };
 
-  // Direct corner drag-to-scale on canvas
-  const startDragScale = (e: React.PointerEvent, clip: Clip) => {
-    e.stopPropagation();
-    const startX = e.clientX;
-    const origScale = clip.transform?.scale ?? 1;
-    let moved = false;
-
-    const onMove = (ev: PointerEvent) => {
-      const delta = (ev.clientX - startX) / 220;
-      const nextScale = Math.max(0.15, Math.min(3, Number((origScale + delta).toFixed(2))));
-      if (!moved && Math.abs(ev.clientX - startX) < 2 && nextScale === origScale) return;
-      const isFirstMove = !moved;
-      moved = true;
-      onUpdateClip(
-        clip.id,
-        (c) => ({
-          ...c,
-          transform: {
-            x: c.transform?.x ?? 0,
-            y: c.transform?.y ?? 0,
-            rotation: c.transform?.rotation ?? 0,
-            opacity: c.transform?.opacity ?? 1,
-            ...c.transform,
-            scale: nextScale,
-          },
-        }),
-        { recordHistory: isFirstMove }
-      );
-    };
-
-    const onUp = () => {
-      window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', onUp);
-    };
-
-    window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', onUp);
+  /** 开始在画面上改片段：返回片段内时刻。带动画的片段边播边改会写到别的时刻，先停住 */
+  const grabClip = (clip: Clip) => {
+    if (isPlaying && (clip.keyframes || clip.motion)) onTogglePlay();
+    return localTime(clip, clock.getTime(), project.meta.fps);
   };
+
+  const boxClip = useMemo(() => {
+    if (!selectedClipId || pinMode) return undefined;
+    const track = project.tracks.find((t) => t.clips.some((c) => c.id === selectedClipId));
+    if (!track || track.type === 'audio' || track.hidden) return undefined;
+    return track.clips.find((c) => c.id === selectedClipId);
+  }, [project, selectedClipId, pinMode]);
+  const getBoxLayer = useCallback(() => {
+    if (!boxClip) return undefined;
+    return textLayerRefs.current.get(boxClip.id) ?? videoLayerRefs.current.get(boxClip.id);
+  }, [boxClip]);
+  const boxAsset = boxClip?.assetId ? project.assets[boxClip.assetId] : undefined;
+  const getBoxSize = useCallback(
+    (layer: HTMLElement) => {
+      const full = { width: layer.offsetWidth, height: layer.offsetHeight };
+      const media = layer.querySelector<HTMLVideoElement | HTMLImageElement>('video, img');
+      if (!media) return full;
+      const [w, h] = media instanceof HTMLVideoElement ? [media.videoWidth, media.videoHeight] : [media.naturalWidth, media.naturalHeight];
+      const mw = w || boxAsset?.width || full.width;
+      const mh = h || boxAsset?.height || full.height;
+      const fit = Math.min(full.width / mw, full.height / mh);
+      return { width: mw * fit, height: mh * fit };
+    },
+    [boxAsset]
+  );
 
   const activeTextClips = useMemo(() => {
     const list: Array<{ track: Track; clip: Clip }> = [];
@@ -1254,6 +1225,8 @@ export function PreviewCanvas({
           setDraftPin(null);
         }}
       >
+        {/* 选中框画在舞台外层：手柄贴着画面边缘时不会被裁掉 */}
+        <div className="relative shrink-0" style={{ width: stageSize.width, height: stageSize.height }}>
         <div
           ref={stageRef}
           onPointerDown={handleStagePointerDown}
@@ -1295,8 +1268,6 @@ export function PreviewCanvas({
               const { track, clip, src, posterUrl, tailPosterUrl, assetType } = item;
               const isUnderlay = boundaryState.underlayIds.has(clip.id);
               const vis = computeClipVisualStyle(item, renderTime, isPlaying, stageScale, isUnderlay);
-              const isActiveBoundary = boundaryState.activeVideoIds.has(clip.id);
-              const isSelected = selectedClipId === clip.id;
 
               const videoRenderKey = `${clip.id}:${src}`;
               const isVideoReady = readyVideos.has(videoRenderKey);
@@ -1334,6 +1305,7 @@ export function PreviewCanvas({
                       <img
                         src={src}
                         alt={clip.name || clip.id}
+                        onLoad={() => boxSyncRef.current?.()}
                         className="w-full h-full object-contain pointer-events-none"
                       />
                     ) : (
@@ -1381,15 +1353,6 @@ export function PreviewCanvas({
                         </div>
                       );
                     })()}
-                    {isActiveBoundary && isSelected && (
-                      <div className="absolute inset-0 ring-2 ring-blue-500 pointer-events-none">
-                        <div
-                          onPointerDown={(e) => startDragScale(e, clip)}
-                          className="pointer-events-auto absolute -right-1.5 -bottom-1.5 w-3.5 h-3.5 rounded-full bg-white border-2 border-blue-600 shadow cursor-nwse-resize"
-                          title="拖动缩放画面"
-                        />
-                      </div>
-                    )}
                   </div>
                   {clip.transitionIn?.type === 'fadeblack' && (
                     <div
@@ -1423,10 +1386,7 @@ export function PreviewCanvas({
 
           {/* Text / Subtitle Layers */}
           {activeTextClips.map(({ clip }) => {
-            const isSelected = selectedClipId === clip.id;
             const isEditing = editing?.id === clip.id;
-            // 选中框和手柄跟着字幕一起被缩放，按倒数放大才能保持固定粗细
-            const uiScale = 1 / Math.max(0.01, stageScale * (clip.transform?.scale ?? 1));
 
             return (
               <div
@@ -1454,10 +1414,6 @@ export function PreviewCanvas({
                   style={{
                     ...captionBoxStyle(clip.style, 1),
                     maxWidth: project.meta.width * 0.88,
-                    ...(isSelected && {
-                      outline: `${2 * uiScale}px solid #3b82f6`,
-                      outlineOffset: `${2 * uiScale}px`,
-                    }),
                   }}
                 >
                   {/* 编辑时文字仍在流里撑开盒子，textarea 盖在上面，所见即成片 */}
@@ -1495,15 +1451,6 @@ export function PreviewCanvas({
                         caretColor: 'currentColor',
                         outline: 'none',
                       }}
-                    />
-                  )}
-
-                  {isSelected && !isEditing && (
-                    <div
-                      onPointerDown={(e) => startDragScale(e, clip)}
-                      className="absolute right-0 bottom-0 w-3.5 h-3.5 rounded-full bg-white border-2 border-blue-600 shadow cursor-nwse-resize"
-                      style={{ transform: `translate(50%, 50%) scale(${uiScale})` }}
-                      title="拖动缩放文字"
                     />
                   )}
                 </div>
@@ -1606,6 +1553,18 @@ export function PreviewCanvas({
               {proxyError}
             </div>
           )}
+        </div>
+        {boxClip && editingTextId !== boxClip.id && (
+          <TransformBox
+            clip={boxClip}
+            fps={project.meta.fps}
+            getLayer={getBoxLayer}
+            getSize={getBoxSize}
+            syncRef={boxSyncRef}
+            onGrab={() => grabClip(boxClip)}
+            onChange={(updater, first) => onUpdateClip(boxClip.id, updater, { recordHistory: first })}
+          />
+        )}
         </div>
       </div>
 

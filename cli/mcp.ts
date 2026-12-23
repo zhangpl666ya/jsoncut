@@ -113,7 +113,7 @@ const TOOLS: Tool[] = [
   {
     name: 'jsoncut_edit',
     description:
-      '批量编辑（全部成功才生效）。ops 每项：{op:"add",files,at?,insert?:true 则后面内容后移,duration?,trim?,volume?} | {op:"text",text,at?,duration?,preset?:clean|dark|bold|title|minimal,x?,y?,in?,out?} | {op:"set",id,values:{"transform.scale":1.1},ripple?} | {op:"rm",ids,ripple?} | {op:"split",id,at} | {op:"subs_import",file} | {op:"subs_export",output?} | {op:"silence",id,dryRun?} | {op:"reframe",size,mode?,output?}。时间单位秒。',
+      '批量编辑（全部成功才生效）。ops 每项：{op:"add",files,at?,insert?:true 则后面内容后移,duration?,trim?,volume?} | {op:"text",text,at?,duration?,preset?:clean|dark|bold|title|minimal,x?,y?,in?,out?} | {op:"set",id,values:{"transform.scale":1.1,"keyframes.scale":"0:1 1.2:1.6"},ripple?} | {op:"rm",ids,ripple?} | {op:"split",id,at} | {op:"subs_import",file} | {op:"subs_export",output?} | {op:"silence",id,dryRun?} | {op:"reframe",size,mode?,output?}。时间单位秒。',
     inputSchema: schema({ project: PROJECT, ops: { type: 'array', items: { type: 'object', properties: { op: S }, required: ['op'] } } }, ['ops']),
     call: edit,
   },

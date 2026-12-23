@@ -15,6 +15,7 @@ import path from 'node:path';
 import zlib from 'node:zlib';
 import { captionBoxStyle } from '../src/utils/captionStyle.ts';
 import { computeTextAnimation, resolveAnimationDurations } from '../src/utils/textAnimation.ts';
+import { hasKeyframes, TRANSFORM_PARAMS, transformAt } from '../src/utils/keyframes.ts';
 import { findBrowser, openPage, type BrowserPage } from './browser.ts';
 import { getDataDir } from './paths.ts';
 import type { Clip, TextAnimationType, TextStyle } from './types.ts';
@@ -148,6 +149,8 @@ interface Placed {
   y0: number;
   x1: number;
   y1: number;
+  /** 关键帧动画：每次变化各一份，外接矩形是全程的并集 */
+  frames?: Array<{ from: number; p: Placed }>;
 }
 
 interface Rect {
@@ -349,42 +352,63 @@ function transparentPng(width: number, height: number): Buffer {
   ]);
 }
 
-function place(
-  items: SubtitleItem[],
-  sizes: Array<[number, number]>,
-  looks: Look[],
-  opts: SubtitleRenderOptions
-): Placed[] {
+/** local 是片段内秒数。带关键帧的字幕逐帧摆放，坐标不取整才不会一跳一跳 */
+function placeAt(item: SubtitleItem, look: Look, [w, h]: [number, number], opts: SubtitleRenderOptions, local: number, snap: boolean): Placed {
   const sfx = opts.width / opts.projectWidth;
   const sfy = opts.height / opts.projectHeight;
   const evenDown = (v: number) => Math.floor(v / 2) * 2;
   const evenUp = (v: number) => Math.ceil(v / 2) * 2;
+  const tr = transformAt(item.clip, local);
+  const k = Number((sfy * Math.min(20, Math.max(0.01, tr.scale))).toFixed(5));
+  const rotation = Number(tr.rotation.toFixed(3));
+  const rad = (rotation * Math.PI) / 180;
+  const margin = Math.ceil(look.strokeWidth * k) + 4;
+  // 超大字号也不能让画布无限大
+  const halfW = Math.min(opts.width, ((Math.abs(w * Math.cos(rad)) + Math.abs(h * Math.sin(rad))) * k) / 2) + margin;
+  const halfH = Math.min(opts.height, ((Math.abs(w * Math.sin(rad)) + Math.abs(h * Math.cos(rad))) * k) / 2) + margin;
+  const at = (v: number) => (snap ? Math.round(v) : Number(v.toFixed(2)));
+  const cx = at(opts.width / 2 + tr.x * sfx);
+  const cy = at(opts.height / 2 + tr.y * sfy);
+  return {
+    item,
+    look,
+    cx,
+    cy,
+    k,
+    rotation,
+    opacity: Number(Math.max(0, Math.min(1, tr.opacity)).toFixed(3)),
+    x0: evenDown(cx - halfW),
+    y0: evenDown(cy - halfH),
+    x1: evenUp(cx + halfW),
+    y1: evenUp(cy + halfH),
+  };
+}
+
+function place(items: SubtitleItem[], sizes: Array<[number, number]>, looks: Look[], opts: SubtitleRenderOptions): Placed[] {
   return items.map((item, i) => {
-    const tr = item.clip.transform;
-    const k = Number((sfy * Math.min(20, Math.max(0.01, tr?.scale ?? 1))).toFixed(5));
-    const rotation = Number(tr?.rotation) || 0;
-    const rad = (rotation * Math.PI) / 180;
-    const [w, h] = sizes[i];
-    const margin = Math.ceil(looks[i].strokeWidth * k) + 4;
-    // 超大字号也不能让画布无限大
-    const halfW = Math.min(opts.width, ((Math.abs(w * Math.cos(rad)) + Math.abs(h * Math.sin(rad))) * k) / 2) + margin;
-    const halfH = Math.min(opts.height, ((Math.abs(w * Math.sin(rad)) + Math.abs(h * Math.cos(rad))) * k) / 2) + margin;
-    const cx = Math.round(opts.width / 2 + (tr?.x ?? 0) * sfx);
-    const cy = Math.round(opts.height / 2 + (tr?.y ?? 0) * sfy);
-    return {
-      item,
-      look: looks[i],
-      cx,
-      cy,
-      k,
-      rotation,
-      opacity: Math.max(0, Math.min(1, tr?.opacity ?? 1)),
-      x0: evenDown(cx - halfW),
-      y0: evenDown(cy - halfH),
-      x1: evenUp(cx + halfW),
-      y1: evenUp(cy + halfH),
-    };
+    const { clip } = item;
+    if (!hasKeyframes(clip, TRANSFORM_PARAMS)) return placeAt(item, looks[i], sizes[i], opts, 0, true);
+    if (opts.frameTime !== undefined) return placeAt(item, looks[i], sizes[i], opts, opts.frameTime - clip.start, false);
+    const frames: Array<{ from: number; p: Placed }> = [];
+    let last = '';
+    for (const t of frameTimes(clip, opts.fps)) {
+      const p = placeAt(item, looks[i], sizes[i], opts, t - clip.start, false);
+      const key = [p.cx, p.cy, p.k, p.rotation, p.opacity].join();
+      if (key !== last) frames.push({ from: t, p });
+      last = key;
+    }
+    if (!frames.length) return placeAt(item, looks[i], sizes[i], opts, 0, false);
+    const { x0, y0, w, h } = unionRect(frames.map((f) => f.p));
+    return { ...frames[0].p, x0, y0, x1: x0 + w, y1: y0 + h, frames };
   });
+}
+
+/** 片段覆盖到的输出帧时刻 */
+function frameTimes(clip: Clip, fps: number): number[] {
+  const out: number[] = [];
+  const end = clip.start + clip.duration - TIME_EPS;
+  for (let n = Math.ceil((clip.start - TIME_EPS) * fps); n / fps < end; n++) out.push(n / fps);
+  return out;
 }
 
 function unionRect(list: Placed[]): Rect {
@@ -409,7 +433,7 @@ function buildLanes(placed: Placed[]): Lane[] {
     for (const p of sorted) {
       // 没有动画的图层省掉蒙版处理，单独归组
       const animated = animSides(p.item.clip).length > 0;
-      const key = `${p.item.trackIndex}|${animated}|${byPosition ? `${p.cx},${p.cy}` : ''}`;
+      const key = `${p.item.trackIndex}|${animated}|${byPosition ? `${p.cx},${p.cy}` : ''}|${p.frames ? p.item.clip.id : ''}`;
       const start = p.item.clip.start;
       let lane = lanes.find((l) => l.key === key && l.end <= start + TIME_EPS);
       if (!lane) lanes.push((lane = { trackIndex: p.item.trackIndex, animated, key, items: [], end: 0 }));
@@ -427,19 +451,22 @@ function scaled(p: Placed, scale: number): Placed {
   return scale === 1 ? p : { ...p, k: Number((p.k * scale).toFixed(5)) };
 }
 
-/** 一条字幕按时间切成若干张图：只有 pop 的过渡帧需要单独的尺寸 */
+/** 一条字幕按时间切成若干张图：只有 pop 的过渡帧和关键帧动画需要逐帧画 */
 function segments(p: Placed, fps: number): Array<{ from: number; p: Placed }> {
   const { clip } = p.item;
-  const out = [{ from: clip.start, p }];
-  if (!animSides(clip).some((s) => s.type === 'pop')) return out;
-  const end = clip.start + clip.duration - TIME_EPS;
-  let last = 1;
-  out.length = 0;
-  for (let n = Math.ceil((clip.start - TIME_EPS) * fps); n / fps < end; n++) {
-    const scale = Math.round(computeTextAnimation(clip, n / fps).scale * 500) / 500;
-    if (out.length && scale === last) continue;
-    last = scale;
-    out.push({ from: n / fps, p: scaled(p, scale) });
+  const base = p.frames ?? [{ from: clip.start, p }];
+  if (!animSides(clip).some((s) => s.type === 'pop')) return base;
+  const out: Array<{ from: number; p: Placed }> = [];
+  let lastScale = -1;
+  let lastFrame = -1;
+  let i = 0;
+  for (const t of frameTimes(clip, fps)) {
+    while (i + 1 < base.length && base[i + 1].from <= t + TIME_EPS) i++;
+    const scale = Math.round(computeTextAnimation(clip, t).scale * 500) / 500;
+    if (scale === lastScale && i === lastFrame) continue;
+    lastScale = scale;
+    lastFrame = i;
+    out.push({ from: t, p: scaled(base[i].p, scale) });
   }
   return out;
 }

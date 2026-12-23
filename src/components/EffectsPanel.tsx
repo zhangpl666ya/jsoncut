@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react';
 import type { Clip } from '../types.ts';
 import type { UpdateClip } from '../hooks/useContinuousEdit.ts';
-import { FILTER_PRESETS, MOTION_PRESETS, TRANSITION_PRESETS } from '../utils/effects.ts';
+import { FILTER_PRESETS, isMotionPreset, MOTION_PRESETS, toggleMotionPreset, TRANSITION_PRESETS } from '../utils/effects.ts';
 
 const TRANSITION_ART = {
   dissolve: 'linear-gradient(100deg,#94a3b8 20%,#3b82f6 80%)',
@@ -80,10 +80,10 @@ export function EffectsPanel({ clips, onUpdateClip }: { clips: Clip[]; onUpdateC
       {group(
         '运镜',
         MOTION_PRESETS.map((m) => {
-          const active = every((c) => JSON.stringify(c.motion) === JSON.stringify(m.motion));
+          const active = every((c) => isMotionPreset(c, m));
           return (
             <Tile key={m.id} name={m.name} hint={m.hint} active={active} disabled={none}
-              onClick={() => apply({ motion: active ? undefined : m.motion })}>
+              onClick={() => clips.forEach((c, i) => onUpdateClip(c.id, (cur) => toggleMotionPreset(cur, m, active), { recordHistory: i === 0 }))}>
               <span className="h-full flex items-center justify-center bg-gray-100 text-lg text-gray-700">{MOTION_ART[m.id]}</span>
             </Tile>
           );

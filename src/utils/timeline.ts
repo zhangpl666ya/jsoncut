@@ -26,6 +26,7 @@ function cloneClip(clip: Clip): Clip {
           to: clip.motion.to ? { ...clip.motion.to } : undefined,
         }
       : undefined,
+    keyframes: clip.keyframes ? structuredClone(clip.keyframes) : undefined,
   };
 }
 

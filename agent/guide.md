@@ -48,7 +48,8 @@ jsoncut set <id> duration=4.5 --ripple # 改时长，后面所有轨道跟着挪
 jsoncut add intro.mp4 --at 0 --insert  # 插到 0 秒处，后面整体后移；scene add 也支持
 jsoncut set <id> transform.scale=1.2 transform.x=-200
 jsoncut set <id> transitionIn.type=dissolve transitionIn.duration=0.4
-jsoncut set <id> motion.from.scale=1 motion.to.scale=1.12
+jsoncut set <id> keyframes.scale="0:1 4:1.12"            # 慢推；秒从片段开头算，不是时间线时间
+jsoncut set <id> keyframes.scale="2:1 2.6:1.8 6:1.8 6.6:1" keyframes.x="2:0 2.6:-400 6:-400 6.6:0"  # 推近看细节再拉回
 jsoncut set <id> ffmpegFilter="eq=contrast=1.1:saturation=1.15"
 jsoncut split <id> 6.5                 # 时间线上的绝对秒数
 jsoncut rm <id> --ripple               # 删掉并让后面的前移
@@ -72,7 +73,8 @@ jsoncut reframe 9:16 -o vertical.json  # 另存竖版；不带 -o 会改当前�
 - 片段：`id start duration`，素材类另有 `assetId trimStart speed(0.25-4) volume(0-1.5) fadeIn fadeOut`。
 - `transform {x,y,scale,rotation,opacity}`：视频 `scale:1` 是完整放进画布。
 - `transitionIn {type: dissolve|flash|fadeblack, duration}`。
-- `motion {from:{scale,x,y}, to:{...}, easing: easeInOut|linear}`：整段内推拉摇移，x/y 是叠加偏移。
+- `keyframes {scale:[{t,v,ease}], x, y, rotation, opacity, volume}`：`t` 是片段内的秒，`ease` 说的是怎么走到这个点（`easeInOut` 默认、`linear`、`hold` 突变）。写了关键帧的参数不再看 `transform` / `volume`。放大到 k 倍并让画面里 (px,py) 处居中：`x=-px*k`，`y=-py*k`。
+- `motion {from:{scale,x,y}, to:{...}, easing}`：整段从头推到尾的简写，会随片段时长伸缩。
 - 字幕：`text`、`style {fontSize,fontWeight,color,backgroundColor,strokeColor,strokeWidth,padding,borderRadius,align,fontFamily}`。
 - 字幕动画：`animation {in,out,duration}`，取值 `none fade rise drop slide-left slide-right pop`。
 
@@ -142,7 +144,7 @@ Windows 上默认录下系统正在播放的全部声音，不只是那个窗口
 - 文字离左右边缘至少 5%、上下至少 8%；竖屏底部约五分之一、右侧约八分之一会被平台按钮盖住。
 - 转场多数直接切；全片只用一两种转场和一套字体配色。
 - 配乐音量 0.2-0.35，让人声清楚；结尾淡出。剪切点尽量落在节拍上。
-- 录屏素材用 `motion` 推近正在操作的区域，手机上才看得清；等待和打字过程剪掉或 `speed=2`。
+- 录屏素材用 `keyframes` 推近正在操作的区域，手机上才看得清，操作完再拉回；等待和打字过程剪掉或 `speed=2`。
 
 ## 出问题时
 

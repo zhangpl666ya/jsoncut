@@ -15,6 +15,7 @@ import {
 } from '../../server/project-ops.ts';
 import type { CaptionPreset, OpResult } from '../../server/project-ops.ts';
 import { writeFileAtomic } from '../../server/paths.ts';
+import { KEYFRAME_PARAMS, parseKeyframes } from '../../src/utils/keyframes.ts';
 import type { Annotation, Clip, ProjectData, TextAnimationType } from '../../src/types.ts';
 import { samePath } from '../client.ts';
 import { loadCurrent, saveProject } from '../project-file.ts';
@@ -130,7 +131,8 @@ const STRING_KEYS = [
   'style.fontFamily', 'style.color', 'style.backgroundColor', 'style.strokeColor', 'style.align',
   'animation.in', 'animation.out', 'transitionIn.type', 'motion.easing',
 ];
-const OTHER_KEYS = ['style.fontWeight', 'transform', 'style', 'animation', 'transitionIn', 'motion'];
+const KEYFRAME_KEYS = KEYFRAME_PARAMS.map((p) => `keyframes.${p}`);
+const OTHER_KEYS = ['style.fontWeight', 'transform', 'style', 'animation', 'transitionIn', 'motion', 'keyframes', ...KEYFRAME_KEYS];
 const SET_KEYS = [...NUMBER_KEYS, ...STRING_KEYS, ...OTHER_KEYS];
 
 function parseAssignment(arg: string): { key: string; value: unknown } {
@@ -146,6 +148,7 @@ function parseAssignment(arg: string): { key: string; value: unknown } {
     // 不是 JSON 就按字符串用，省得给颜色和文字加引号
   }
   if (value === null) return { key, value };
+  if (KEYFRAME_KEYS.includes(key)) return { key, value: parseKeyframes(key.slice(10), typeof value === 'number' ? raw : value) };
   if (STRING_KEYS.includes(key)) {
     // text=2024 这种不能变成数字
     value = typeof value === 'string' ? value : raw;

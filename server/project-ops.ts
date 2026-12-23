@@ -8,9 +8,11 @@ import {
   scaleStyle,
   type CaptionPreset,
 } from '../src/utils/captionPresets.ts';
+import { sliceClip } from '../src/utils/clipSlice.ts';
+import { hasKeyframes, KEYFRAME_PARAMS, parseKeyframes, transformKeyframes } from '../src/utils/keyframes.ts';
 import { resolveNonOverlappingStart } from '../src/utils/timeline.ts';
 import { getFfmpegPath, probeDurationSeconds } from './ffmpeg.ts';
-import type { Asset, Clip, MotionPoint, ProjectData, TextAnimation, TextStyle, Track } from './types.ts';
+import type { Asset, Clip, ProjectData, TextAnimation, TextStyle, Track } from './types.ts';
 
 /**
  * 工程编辑的纯函数集合：输入 ProjectData，返回新的 ProjectData（不改动入参、不写盘）。
@@ -560,6 +562,16 @@ export function updateClip(project: ProjectData, clipId: string, patch: Partial<
     if (value === null) {
       if (key === 'start' || key === 'duration' || key === 'id') throw new Error(`${key} 不能清空。`);
       delete target[key];
+    } else if (key === 'keyframes') {
+      if (typeof value !== 'object' || Array.isArray(value)) throw new Error('keyframes 要写成 { 参数名: 关键帧列表 }。');
+      const merged = { ...clip.keyframes } as Record<string, unknown>;
+      for (const [param, list] of Object.entries(value)) {
+        const parsed = list == null ? [] : parseKeyframes(param, list);
+        if (parsed.length) merged[param] = parsed;
+        else delete merged[param];
+      }
+      if (Object.keys(merged).length) target[key] = merged;
+      else delete target[key];
     } else if ((key === 'transform' || key === 'style') && typeof value === 'object') {
       target[key] = { ...(target[key] as object | undefined), ...value };
     } else {
@@ -664,50 +676,6 @@ function mergeRanges(ranges: Array<[number, number]>): Array<[number, number]> {
     else out.push([a, b]);
   }
   return out;
-}
-
-/** 预览里运镜用的缓动，切开时按它算出切点处的画面状态 */
-function motionAt(clip: Clip, localT: number): Required<MotionPoint> {
-  const p = Math.max(0, Math.min(1, localT / clip.duration));
-  const e = clip.motion?.easing === 'linear' ? p : p * p * (3 - 2 * p);
-  const from = clip.motion?.from ?? {};
-  const to = clip.motion?.to ?? {};
-  const base = clip.transform?.scale ?? 1;
-  const fs0 = from.scale ?? base;
-  const fx = from.x ?? 0;
-  const fy = from.y ?? 0;
-  const lerp = (a: number, b: number) => Math.round((a + (b - a) * e) * 1000) / 1000;
-  return { scale: lerp(fs0, to.scale ?? fs0), x: lerp(fx, to.x ?? fx), y: lerp(fy, to.y ?? fy) };
-}
-
-/**
- * 取片段内 [from, to]（相对片段起点的时间线秒）这一段。
- * 入场类效果只留给开头那段，出场类只留给结尾那段。
- */
-function sliceClip(clip: Clip, from: number, to: number, isFirst: boolean, isLast: boolean, hasSource: boolean): Clip {
-  const part = structuredClone(clip);
-  part.start = r2(clip.start + from);
-  part.duration = r2(to - from);
-  if (hasSource) part.trimStart = r2((clip.trimStart ?? 0) + from * (clip.speed ?? 1));
-  if (!isFirst) {
-    delete part.fadeIn;
-    delete part.transitionIn;
-    delete part.animation?.in;
-  } else {
-    if (part.fadeIn) part.fadeIn = Math.min(part.fadeIn, part.duration);
-    if (part.transitionIn) part.transitionIn.duration = Math.min(part.transitionIn.duration, part.duration);
-  }
-  if (!isLast) {
-    delete part.fadeOut;
-    delete part.animation?.out;
-  } else if (part.fadeOut) {
-    part.fadeOut = Math.min(part.fadeOut, part.duration);
-  }
-  if (part.animation && !part.animation.in && !part.animation.out) delete part.animation;
-  if (clip.motion) {
-    part.motion = { ...part.motion, from: motionAt(clip, from), to: motionAt(clip, to) };
-  }
-  return part;
 }
 
 function hasSourceTime(project: ProjectData, clip: Clip): boolean {
@@ -846,6 +814,7 @@ export async function removeSilence(project: ProjectData, opts: SilenceOptions):
       if (inside && hasSourceTime(next, c)) {
         c.trimStart = r2((c.trimStart ?? 0) + (Math.min(inside[1], clipEnd(c)) - c.start) * (c.speed ?? 1));
       }
+      if (c.keyframes) c.keyframes = transformKeyframes(c, (k) => ({ ...k, t: shift(c.start + k.t) - start })).keyframes;
       c.start = start;
       c.duration = duration;
       return [c];
@@ -934,11 +903,23 @@ export function reframe(project: ProjectData, size: { width: number; height: num
           if (point.y !== undefined) point.y = Math.round(point.y * ky);
         }
         clip.transform = { ...t, x: Math.round(t.x * kx), y: Math.round(t.y * ky), scale };
+        if (clip.keyframes) {
+          const factor: Partial<Record<string, number>> = { x: kx, y: ky, scale: ratio };
+          clip.keyframes = transformKeyframes(clip, (k, param) => ({ ...k, v: k.v * (factor[param] ?? 1) })).keyframes;
+        }
       } else {
         const style = scaleStyle(clip.style ?? {}, textScale);
         const pos = keepInSafeArea(size, clip.text ?? '', style, t.x * kx, t.y * ky, t.scale);
         clip.style = style;
         clip.transform = { ...t, ...pos };
+        if (clip.keyframes) {
+          // 字幕整体平移到安全区的那段距离，关键帧也要跟着走
+          const move: Partial<Record<string, (v: number) => number>> = {
+            x: (v) => v * kx + (pos.x - t.x * kx),
+            y: (v) => v * ky + (pos.y - t.y * ky),
+          };
+          clip.keyframes = transformKeyframes(clip, (k, param) => ({ ...k, v: move[param]?.(k.v) ?? k.v })).keyframes;
+        }
       }
       changed.push(clip.id);
     }
@@ -986,6 +967,7 @@ function describeClip(project: ProjectData, clip: Clip): string {
   if (clip.transitionIn && clip.transitionIn.type !== 'none') attrs.push(`转场=${clip.transitionIn.type}`);
   if (clip.animation) attrs.push(`动画=${clip.animation.in ?? 'none'}/${clip.animation.out ?? 'none'}`);
   if (clip.motion) attrs.push('运镜');
+  if (hasKeyframes(clip)) attrs.push(`关键帧=${KEYFRAME_PARAMS.filter((p) => clip.keyframes?.[p]?.length).map((p) => `${p}×${clip.keyframes![p]!.length}`).join(',')}`);
   if (clip.ffmpegFilter) attrs.push('滤镜');
   return `  ${clip.id}  ${clip.start.toFixed(2)}-${clipEnd(clip).toFixed(2)}  ${label}  ${attrs.join(' ')}`.trimEnd();
 }

@@ -102,6 +102,22 @@ export interface ClipMotion {
   easing?: 'linear' | 'easeInOut';
 }
 
+export type KeyframeParam = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volume';
+
+/** linear 匀速；easeInOut 缓动（默认）；hold 到点直接跳变 */
+export type KeyframeEase = 'linear' | 'easeInOut' | 'hold';
+
+export interface Keyframe {
+  /** 相对片段起点的秒数 */
+  t: number;
+  v: number;
+  /** 从上一个关键帧到这里怎么变 */
+  ease?: KeyframeEase;
+}
+
+/** 有关键帧的参数以关键帧为准，transform / motion / volume 里的同名值不再起作用 */
+export type ClipKeyframes = Partial<Record<KeyframeParam, Keyframe[]>>;
+
 export type TextAnimationType =
   | 'none'
   | 'fade'
@@ -136,6 +152,7 @@ export interface Clip {
   ffmpegFilter?: string;
   transitionIn?: ClipTransition;
   motion?: ClipMotion;
+  keyframes?: ClipKeyframes;
   animation?: TextAnimation;
 }
 

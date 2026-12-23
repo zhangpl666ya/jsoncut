@@ -21,6 +21,8 @@ import {
 import type { Annotation, Clip, ProjectData, TimelineMarker, Track } from '../types.ts';
 import type { PlaybackClock } from '../hooks/usePlaybackClock.ts';
 import { ASSET_MIME, getDraggedAsset } from '../utils/assetDrag.ts';
+import { shiftKeyframes } from '../utils/keyframes.ts';
+import { KeyframeMarks, KeyframeToolButton } from './KeyframeControls.tsx';
 import { resolveNonOverlappingStart } from '../utils/timeline.ts';
 import { loadView, saveView } from '../utils/viewState.ts';
 import { isSceneBusy, refreshSceneStates, useSceneStates } from '../utils/sceneStore.ts';
@@ -1070,7 +1072,8 @@ export function Timeline({
           : origTrimStart;
         onUpdateClip(
           clip.id,
-          (c) => ({ ...c, start: snappedStart, duration: nextDur, trimStart: nextTrim }),
+          // 从拖动前的关键帧算起，来回拖不会累积误差
+          (c) => shiftKeyframes({ ...c, start: snappedStart, duration: nextDur, trimStart: nextTrim, keyframes: clip.keyframes }, actualDx),
           { recordHistory: shouldRecord }
         );
       } else if (mode === 'trim-right') {
@@ -1178,6 +1181,10 @@ export function Timeline({
 
   const rowHeightClass = compact ? 'h-9' : 'h-14';
 
+  const soloId = selectedClipIds.size === 1 ? [...selectedClipIds][0] : null;
+  const soloTrack = soloId ? project.tracks.find((t) => t.clips.some((c) => c.id === soloId)) : undefined;
+  const soloClip = soloTrack?.clips.find((c) => c.id === soloId);
+
   return (
     <section
       style={{ height: panelHeight }}
@@ -1262,6 +1269,15 @@ export function Timeline({
               </div>
             )}
           </div>
+
+          <KeyframeToolButton
+            clip={soloClip}
+            isAudio={soloTrack?.type === 'audio'}
+            clock={clock}
+            fps={project.meta.fps}
+            onSeek={onSeek}
+            onUpdateClip={onUpdateClip}
+          />
 
           {selectedClipIds.size > 1 && (
             <span className="ml-1 px-2.5 py-0.5 rounded-full bg-blue-50 text-blue-700 text-xs font-medium">
@@ -1782,6 +1798,18 @@ export function Timeline({
                               compact={compact}
                             />
                           )}
+
+                          <KeyframeMarks
+                            clip={clip}
+                            fps={project.meta.fps}
+                            pxPerSec={pxPerSec}
+                            width={width}
+                            selected={isSelected}
+                            clock={clock}
+                            onSelect={() => onSelectClips(new Set([clip.id]))}
+                            onSeek={onSeek}
+                            onUpdateClip={onUpdateClip}
+                          />
 
                           {/* Right Trim Handle */}
                           <div

@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { Clip, Track } from '../types.ts';
+import { paramAt } from '../utils/keyframes.ts';
 
 export interface PlaybackClock {
   getTime: () => number;
@@ -89,7 +90,7 @@ export function isClipInMountWindow(
 }
 
 export function computeClipEffectiveGain(
-  clip: Pick<Clip, 'start' | 'duration' | 'volume' | 'fadeIn' | 'fadeOut'>,
+  clip: Pick<Clip, 'start' | 'duration' | 'volume' | 'fadeIn' | 'fadeOut' | 'keyframes'>,
   track: Pick<Track, 'id' | 'muted' | 'hidden'>,
   timeSec: number,
   soloTrackIds: Set<string>,
@@ -103,8 +104,8 @@ export function computeClipEffectiveGain(
     return { gain: 0, muted: true };
   }
 
-  let gain = Math.max(0, Math.min(1.5, clip.volume ?? 1));
   const localT = timeSec - clip.start;
+  let gain = Math.max(0, Math.min(1.5, paramAt(clip as Clip, 'volume', localT)));
 
   if (clip.fadeIn && clip.fadeIn > 0 && localT < clip.fadeIn) {
     gain *= Math.max(0, Math.min(1, localT / clip.fadeIn));

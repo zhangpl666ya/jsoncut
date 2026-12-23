@@ -93,12 +93,12 @@ jsoncut doctor
 | `src/hooks/usePlaybackClock.ts` | ref + 订阅时钟、±10s 挂载窗口、Web Audio 增益、A/V 纠偏 |
 | `src/hooks/useProjectSync.ts` | HTTP/WS 同步、保存防抖、撤销栈、AI 改动摘要、导出状态 |
 | `src/components/` | TopBar、ProjectMenu（切换工程）、LeftPanel（素材 / 镜头 / 文字 / 效果 / 批注各一个面板）、PreviewCanvas、Inspector（只管选中片段，控件在 `fields.tsx`）、Timeline 与各弹窗 |
-| `src/utils/` | 时间轴纯函数；字幕样式与动画公式（`captionPresets.ts`、`captionStyle.ts`、`textAnimation.ts`，服务端也引用） |
+| `src/utils/` | 时间轴纯函数；关键帧取值与编辑（`keyframes.ts`）、切片段（`clipSlice.ts`）；字幕样式与动画公式（`captionPresets.ts`、`captionStyle.ts`、`textAnimation.ts`，服务端也引用） |
 | `server/index.ts` | HTTP + `/ws`、工程与素材监听、本机访问守卫、挂载功能路由 |
 | `server/recent.ts` | 最近工程列表：封面、改名、复制 |
 | `server/routes/` | `record.ts`、`scenes.ts`、`ai.ts`，约定见 `context.ts` |
 | `server/project-ops.ts` | 编辑纯函数（CLI / MCP / HTTP 共用） |
-| `server/ffmpeg.ts`、`export-manager.ts` | 滤镜图与导出；异步任务与取消 |
+| `server/ffmpeg.ts`、`keyframe-expr.ts`、`export-manager.ts` | 滤镜图与导出；逐帧动画的表达式；异步任务与取消 |
 | `server/render-frame.ts`、`validate.ts` | 单帧与联系表；工程体检 |
 | `server/text-render.ts` | 字幕用无头浏览器画成透明图层再叠加 |
 | `server/scenes.ts`、`scene-host.ts`、`templates/scenes/` | 代码镜头引擎（虚拟时钟、缓存）、给镜头页面供文件的本机小服务、内置模板 |
@@ -148,7 +148,7 @@ powershell -ExecutionPolicy Bypass -File recorder/build.ps1    # Windows：app/J
 - **本机访问守卫**：服务只监听 127.0.0.1，并校验 `Host`、`Origin`（必须同端口）、`Sec-Fetch-Site`（`/ws` 同样）。新接口不要绕过它；用脚本请求时 Host 必须是本机名，带代理的环境记得对本机不走代理。
 - 写工程文件用 `writeFileAtomic`，避免监听方读到半截 JSON。
 - **FFmpeg 可能很旧**（Windows 附带版本约 2018 年）：不用 `xfade`、`amix normalize`、`-fps_mode` 这类新特性，用前先确认版本。
-- **预览与导出要一致**：字幕样式与动画两边共用 `src/utils/`；转场与 motion 的公式在 `PreviewCanvas.tsx` 和 `server/ffmpeg.ts` 各有一份，改一边必须改另一边。单帧、联系表与成片走同一个 `buildComposition`。
+- **预览与导出要一致**：字幕样式与动画两边共用 `src/utils/`；关键帧（和 motion）取值只在 `src/utils/keyframes.ts`，成片用 `server/keyframe-expr.ts` 把同一公式写成 FFmpeg 表达式，改一边必须改另一边；转场的公式在 `PreviewCanvas.tsx` 和 `server/ffmpeg.ts` 各有一份，同理。单帧、联系表与成片走同一个 `buildComposition`。
 - **字幕回退**：没有可用浏览器时改用 FFmpeg `drawtext`，圆角、对齐等与预览有差异。
 - **代码镜头不可信**：打开工程就会运行里面的 HTML，工程可能来自别人。页面只经 `scene-host.ts` 取文件（工程目录、HTML 所在目录，别处只放行图片、音视频与字体）；不要改回 `file://` 或给浏览器加放宽文件访问的参数。
 - **代码镜头**：时间只由渲染器推进；`window.seek(t)` 会被多页并行、跳帧调用，必须是纯函数。渲染行为变化时递增 `ENGINE_VERSION` 让缓存失效。

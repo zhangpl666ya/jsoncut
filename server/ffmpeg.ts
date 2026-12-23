@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
+import { bakeMotion, keyframesOf, paramAt, transformAt } from '../src/utils/keyframes.ts';
+import { isMoving, movingFilter, paramExpr } from './keyframe-expr.ts';
 import { getDataDir } from './paths.ts';
 import {
   TIME_EPS,
@@ -179,6 +181,8 @@ export interface MediaInfo {
   duration: number;
   /** 视频帧率；拿不到为 0 */
   fps: number;
+  width?: number;
+  height?: number;
 }
 
 const mediaInfoCache = new Map<string, { stamp: string; info: Promise<MediaInfo> }>();
@@ -207,7 +211,12 @@ export function probeMedia(filePath: string): Promise<MediaInfo> {
       if (fps % 1 !== 0 && Math.abs(fps * 1.001 - Math.round(fps * 1.001)) < 0.005) {
         fps = Math.round(fps * 1.001) / 1.001;
       }
-      resolve({ duration: d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0, fps });
+      const size = video.match(/,\s*(\d{2,5})x(\d{2,5})/);
+      resolve({
+        duration: d ? Number(d[1]) * 3600 + Number(d[2]) * 60 + Number(d[3]) : 0,
+        fps,
+        ...(size && { width: Number(size[1]), height: Number(size[2]) }),
+      });
     });
   });
   mediaInfoCache.set(filePath, { stamp, info });
@@ -1016,7 +1025,9 @@ export async function buildComposition(
   );
 
   // 1. 视频与图片轨（含视频自带声音）
-  for (const { track, clip, holdUntil } of videoClips) {
+  for (const { track, clip: source, holdUntil } of videoClips) {
+    // 旧写法 motion 换成等价的关键帧，后面只有一条路径
+    const clip = bakeMotion(source);
     throwIfAborted();
     if (!clip.assetId) continue;
     const asset = project.assets[clip.assetId];
@@ -1043,7 +1054,8 @@ export async function buildComposition(
       let length = clip.duration;
       if (isFrame) {
         firstLocal = Math.floor(offset * fps + 1e-6) / fps;
-        length = 2 / fps;
+        // fps 滤镜会吞掉最后一帧，多给两帧
+        length = 4 / fps;
         timing = `setpts=PTS-STARTPTS+${firstLocal.toFixed(6)}/TB`;
       }
       graph.inputs.push('-loop', '1', '-framerate', String(fps), '-t', length.toFixed(3), '-i', inputPath(absSrc));
@@ -1074,52 +1086,45 @@ export async function buildComposition(
       );
     }
 
-    const baseScale = clip.transform?.scale ?? 1;
-    const baseX = (clip.transform?.x ?? 0) * scaleFactorX;
-    const baseY = (clip.transform?.y ?? 0) * scaleFactorY;
-    const motionFromScale = clip.motion?.from?.scale ?? baseScale;
-    const motionToScale = clip.motion?.to?.scale ?? motionFromScale;
-    const motionFromX = ((clip.motion?.from?.x ?? 0) * scaleFactorX) + baseX;
-    const motionToX = ((clip.motion?.to?.x ?? (clip.motion?.from?.x ?? 0)) * scaleFactorX) + baseX;
-    const motionFromY = ((clip.motion?.from?.y ?? 0) * scaleFactorY) + baseY;
-    const motionToY = ((clip.motion?.to?.y ?? (clip.motion?.from?.y ?? 0)) * scaleFactorY) + baseY;
-    const hasScaleAnim = Math.abs(motionToScale - motionFromScale) > 0.002;
-    const hasPanAnim =
-      Math.abs(motionToX - motionFromX) > 0.5 || Math.abs(motionToY - motionFromY) > 0.5;
-    const useEase = (clip.motion?.easing ?? 'easeInOut') === 'easeInOut';
-
-    const staticScale = hasScaleAnim ? Math.min(motionFromScale, motionToScale) : motionFromScale;
-    const scaledW = evenSize(width * staticScale);
-    const scaledH = evenSize(height * staticScale);
-    const opacity = clip.transform?.opacity ?? 1;
-    const rotationDeg = clip.transform?.rotation ?? 0;
-    const normDeg = ((rotationDeg % 360) + 360) % 360;
-    const hasRotation = normDeg > 0.01 && normDeg < 359.99;
-    const rotationRad = (rotationDeg * Math.PI) / 180;
-    const rotateFilter = hasRotation
-      ? `,rotate=a=${rotationRad.toFixed(6)}:ow='rotw(${rotationRad.toFixed(6)})':oh='roth(${rotationRad.toFixed(6)})':fillcolor=0x00000000`
-      : '';
-
-    const n = graph.seq++;
     const speedPart = Math.abs(speed - 1) > 0.005 ? `,setpts=PTS/${speed.toFixed(4)}` : '';
     const extraFilter = clip.ffmpegFilter?.trim() ? `,${clip.ffmpegFilter.trim()}` : '';
-    const alphaFilter =
-      opacity < 0.999 ? `,format=rgba,colorchannelmixer=aa=${opacity.toFixed(2)}` : ',format=rgba';
+    const n = graph.seq++;
+    const firstFrame = Math.round(firstLocal * fps);
+    // 逐帧变化的片段先对齐到帧网格，第 k 帧就是片段内第 k/fps 秒
+    const onGrid = `,fps=${fps}:start_time=${(firstFrame / fps).toFixed(6)}`;
+    const moving = (['x', 'y', 'scale', 'rotation'] as const).some((p) => isMoving(clip, p));
+    const fading = isMoving(clip, 'opacity');
+    const { x, y, scale, rotation, opacity } = transformAt(clip, 0);
 
-    let scaleOrZoomPart = `,scale=${scaledW}:${scaledH}:force_original_aspect_ratio=decrease`;
-    if (hasScaleAnim) {
-      const totalFrames = Math.max(2, Math.round(clip.duration * fps));
-      const z0 = Math.max(1, motionFromScale / Math.max(0.1, staticScale));
-      const z1 = Math.max(1, motionToScale / Math.max(0.1, staticScale));
-      const firstFrame = Math.round(firstLocal * fps);
-      const pExpr = `min(max((in+${firstFrame})/${totalFrames},0),1)`;
-      const eExpr = useEase ? `(${pExpr}*${pExpr}*(3-2*${pExpr}))` : pExpr;
-      const zExpr = `${z0.toFixed(4)}+(${(z1 - z0).toFixed(4)})*${eExpr}`;
-      const upW = evenSize(scaledW * 2);
-      const upH = evenSize(scaledH * 2);
-      // zoompan 会把时间戳归零，之后要补回片段内时间
-      scaleOrZoomPart = `,fps=${fps},scale=${upW}:${upH}:force_original_aspect_ratio=decrease,pad=${upW}:${upH}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,zoompan=z='${zExpr}':x='iw/2-(iw/zoom/2)':y='ih/2-(ih/zoom/2)':d=1:s=${scaledW}x${scaledH}:fps=${fps},setpts=PTS+${(firstFrame / fps).toFixed(6)}/TB`;
+    let shape: string;
+    let overlayX = '(W-w)/2';
+    let overlayY = '(H-h)/2';
+    if (moving) {
+      const scales = keyframesOf(clip, 'scale')?.map((k) => k.v) ?? [scale];
+      const maxScale = Math.max(...scales);
+      // 放大时保留素材自己多出来的清晰度，不做无用的提前放大
+      const info = await probeMedia(absSrc);
+      const spare = info.width && info.height ? Math.max(info.width / width, info.height / height) : 1;
+      const pictureScale = Math.max(0.01, Math.min(maxScale, Math.max(1, Math.min(2, spare))));
+      const frameW = evenSize(width * Math.max(1, pictureScale)) + 4;
+      const frameH = evenSize(height * Math.max(1, pictureScale)) + 4;
+      // 四周留一圈透明边：perspective 会把最外一圈像素拖成长条
+      shape =
+        `${onGrid},scale=${evenSize(width * pictureScale)}:${evenSize(height * pictureScale)}:force_original_aspect_ratio=decrease,format=yuva420p` +
+        `,pad=${frameW}:${frameH}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,` +
+        movingFilter(clip, { pictureScale, kx: scaleFactorX, ky: scaleFactorY, fps, firstFrame });
+    } else {
+      const normDeg = ((rotation % 360) + 360) % 360;
+      const rad = ((rotation * Math.PI) / 180).toFixed(6);
+      shape =
+        `${fading ? onGrid : ''},scale=${evenSize(width * scale)}:${evenSize(height * scale)}:force_original_aspect_ratio=decrease,format=rgba` +
+        (normDeg > 0.01 && normDeg < 359.99
+          ? `,rotate=a=${rad}:ow='rotw(${rad})':oh='roth(${rad})':fillcolor=0x00000000`
+          : '');
+      overlayX += `+(${Math.round(x * scaleFactorX)})`;
+      overlayY += `+(${Math.round(y * scaleFactorY)})`;
     }
+    if (!fading && opacity < 0.999) shape += `,format=rgba,colorchannelmixer=aa=${opacity.toFixed(2)}`;
 
     const vFades: string[] = [];
     const transType = clip.transitionIn?.type ?? 'none';
@@ -1139,24 +1144,23 @@ export async function buildComposition(
     }
     const vFadeStr = vFades.length ? `,${vFades.join(',')}` : '';
 
-    let overlayXExpr = `(W-w)/2+(${Math.round(motionFromX)})`;
-    let overlayYExpr = `(H-h)/2+(${Math.round(motionFromY)})`;
-    if (hasPanAnim) {
-      const durSafe = Math.max(0.05, clip.duration).toFixed(3);
-      const pT = `clip((t-${clip.start.toFixed(3)})/${durSafe},0,1)`;
-      const eT = useEase ? `(${pT}*${pT}*(3-2*${pT}))` : pT;
-      overlayXExpr = `'(W-w)/2+(${motionFromX.toFixed(1)}+(${(motionToX - motionFromX).toFixed(1)})*${eT})'`;
-      overlayYExpr = `'(H-h)/2+(${motionFromY.toFixed(1)}+(${(motionToY - motionFromY).toFixed(1)})*${eT})'`;
-    }
-
     // 要停在末帧的片段先截到自身时长，免得多解码出来的画面继续走
     const holdTrim = holdUntil ? `,trim=end=${(clip.duration - TIME_EPS).toFixed(4)}` : '';
     // 整体提前 0.1 毫秒：时间戳取整误差不能让正好落在帧点上的画面晚一帧
+    let picture = `[${inputIndex}:v]settb=AVTB,${timing}${speedPart}${extraFilter}${shape}`;
+    if (fading) {
+      const seconds = (isFrame ? offset - firstLocal : clip.duration) + 1;
+      picture = multiplyAlpha(graph, picture, `alpha${n}`, {
+        // 早两帧开始，配对时不会缺第一帧
+        source: `color=c=black:s=16x16:r=${fps}:d=${seconds.toFixed(3)},setpts=PTS+(${firstFrame - 2}),format=gray,geq=lum='255*${paramExpr(clip, 'opacity', 'T')}'`,
+        flags: 'neighbor',
+      });
+    }
     graph.filters.push(
-      `[${inputIndex}:v]settb=AVTB,${timing}${speedPart}${extraFilter}${scaleOrZoomPart}${alphaFilter}${rotateFilter}${vFadeStr}${holdTrim},settb=AVTB,setpts=PTS+${(clip.start - 0.0001).toFixed(6)}/TB[vc${n}]`
+      `${picture}${vFadeStr}${holdTrim},settb=AVTB,setpts=PTS+${(clip.start - 0.0001).toFixed(6)}/TB[vc${n}]`
     );
     graph.filters.push(
-      `[${graph.video}][vc${n}]overlay=x=${overlayXExpr}:y=${overlayYExpr}${during(clip.start, holdUntil || clip.start + clip.duration)}:eof_action=${holdUntil ? 'repeat' : 'pass'}[vout${n}]`
+      `[${graph.video}][vc${n}]overlay=x=${overlayX}:y=${overlayY}${during(clip.start, holdUntil || clip.start + clip.duration)}:eof_action=${holdUntil ? 'repeat' : 'pass'}[vout${n}]`
     );
     graph.video = `vout${n}`;
 
@@ -1171,7 +1175,7 @@ export async function buildComposition(
       graph.video = `vfl${f}`;
     }
 
-    if (!isFrame && asset.type === 'video' && !isGif && !track.muted && (clip.volume ?? 1) > 0.001) {
+    if (!isFrame && asset.type === 'video' && !isGif && !track.muted && isAudible(clip)) {
       throwIfAborted();
       const hasAudio = await probeHasAudio(absSrc, signal);
       throwIfAborted();
@@ -1225,6 +1229,19 @@ export async function buildComposition(
   return { inputs: graph.inputs, filters: graph.filters, videoLabel: '[vfinal]', audioLabels, totalDuration };
 }
 
+const isAudible = (clip: Clip) => isMoving(clip, 'volume') || paramAt(clip, 'volume', 0) > 0.001;
+
+/** 把画面已有的透明度乘上一张灰度图（素材自带的透明部分要保留）。返回未收尾的滤镜链 */
+function multiplyAlpha(graph: FilterGraph, picture: string, id: string, mask: { source: string; flags: string }): string {
+  graph.filters.push(`${picture},format=yuva420p,split[${id}a][${id}b]`);
+  graph.filters.push(`[${id}b]alphaextract,format=gray[${id}c]`);
+  // scale2ref 让灰度图跟上画面的实际尺寸
+  graph.filters.push(`${mask.source}[${id}m]`);
+  graph.filters.push(`[${id}m][${id}c]scale2ref=flags=${mask.flags}[${id}n][${id}d]`);
+  graph.filters.push(`[${id}d][${id}n]blend=all_mode=multiply:shortest=1[${id}e]`);
+  return `[${id}a][${id}e]alphamerge`;
+}
+
 function audioChain(graph: FilterGraph, inputIndex: number, clip: Clip, speed: number): string {
   const delayMs = Math.max(0, Math.round(clip.start * 1000));
   const label = `ac${graph.seq++}`;
@@ -1238,8 +1255,12 @@ function audioChain(graph: FilterGraph, inputIndex: number, clip: Clip, speed: n
     fades.push(`afade=t=out:st=${outStart.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}`);
   }
   const fadeStr = fades.length ? `,${fades.join(',')}` : '';
+  // 音量逐块计算，块切小一点听不出台阶
+  const volumePart = isMoving(clip, 'volume')
+    ? `asetnsamples=n=256:p=0,volume=volume='${paramExpr(clip, 'volume', 't')}':eval=frame`
+    : `volume=${paramAt(clip, 'volume', 0).toFixed(3)}`;
   graph.filters.push(
-    `[${inputIndex}:a]atrim=end=${(clip.duration * speed).toFixed(3)},asetpts=PTS-STARTPTS${tempoPart},volume=${(clip.volume ?? 1).toFixed(3)}${fadeStr},adelay=${delayMs}|${delayMs}[${label}]`
+    `[${inputIndex}:a]atrim=end=${(clip.duration * speed).toFixed(3)},asetpts=PTS-STARTPTS${tempoPart},${volumePart}${fadeStr},adelay=${delayMs}|${delayMs}[${label}]`
   );
   return `[${label}]`;
 }
@@ -1261,13 +1282,16 @@ function appendDrawtext(
     const n = graph.seq++;
     const fontSize = Math.max(
       1,
-      Math.round((clip.style?.fontSize ?? 42) * (clip.transform?.scale ?? 1) * scaleFactorY)
+      Math.round((clip.style?.fontSize ?? 42) * paramAt(clip, 'scale', 0) * scaleFactorY)
     );
     const fontColor = parseColorToFfmpeg(clip.style?.color, '0x111827');
     const boxColor = parseColorToFfmpeg(clip.style?.backgroundColor, '0xFFFFFF@0.88');
     const boxBorder = Math.round((clip.style?.padding ?? 14) * scaleFactorY);
-    const xOffset = Math.round((clip.transform?.x ?? 0) * scaleFactorX);
-    const yOffset = Math.round((clip.transform?.y ?? 0) * scaleFactorY);
+    const local = `(t-${clip.start.toFixed(4)})`;
+    const place = (param: 'x' | 'y', factor: number) =>
+      isMoving(clip, param)
+        ? `(${paramExpr(clip, param, local)})*${factor.toFixed(5)}`
+        : String(Math.round(paramAt(clip, param, 0) * factor));
     const fontPart = fontFile ? `fontfile='${fontFile}':` : '';
     const hasBg = clip.style?.backgroundColor !== 'transparent';
     // 文字走文件且关闭展开：引号、百分号、换行都不用转义
@@ -1283,13 +1307,13 @@ function appendDrawtext(
     const anim = animationTerms(clip, 't');
     const move = (terms: Term[], factor: number) =>
       terms.length ? `+${termTree(terms, 't')}*${factor.toFixed(5)}` : '';
-    const opacity = clip.transform?.opacity ?? 1;
+    const opacity = isMoving(clip, 'opacity') ? `(${paramExpr(clip, 'opacity', local)})` : paramAt(clip, 'opacity', 0);
     const alphaPart =
-      anim.fade.length || opacity < 0.999
+      anim.fade.length || typeof opacity === 'string' || opacity < 0.999
         ? `:alpha='${opacity}*(1-${termTree(anim.fade, 't')})'`
         : '';
     graph.filters.push(
-      `[${graph.video}]drawtext=${fontPart}textfile='${filterPath(textFile)}':expansion=none:fontsize=${fontSize}:fontcolor=${fontColor}${boxPart}${strokePart}${alphaPart}:x='(w-text_w)/2+(${xOffset})${move(anim.dx, scaleFactorX)}':y='(h-text_h)/2+(${yOffset})${move(anim.dy, scaleFactorY)}':enable='${between(clip.start, clip.start + clip.duration)}'[vdt${n}]`
+      `[${graph.video}]drawtext=${fontPart}textfile='${filterPath(textFile)}':expansion=none:fontsize=${fontSize}:fontcolor=${fontColor}${boxPart}${strokePart}${alphaPart}:x='(w-text_w)/2+(${place('x', scaleFactorX)})${move(anim.dx, scaleFactorX)}':y='(h-text_h)/2+(${place('y', scaleFactorY)})${move(anim.dy, scaleFactorY)}':enable='${between(clip.start, clip.start + clip.duration)}'[vdt${n}]`
     );
     graph.video = `vdt${n}`;
   }

@@ -16,6 +16,8 @@ interface Window {
 declare module 'lucide-react' {
   import type { ComponentType, SVGProps } from 'react';
   const Icon: ComponentType<SVGProps<SVGSVGElement>>;
+  export const ChevronLeft: typeof Icon;
+  export const ChevronRight: typeof Icon;
   export const Ellipsis: typeof Icon;
   export const FolderSearch: typeof Icon;
   export const ListX: typeof Icon;
