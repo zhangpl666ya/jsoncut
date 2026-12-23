@@ -27,6 +27,7 @@ function cloneClip(clip: Clip): Clip {
         }
       : undefined,
     keyframes: clip.keyframes ? structuredClone(clip.keyframes) : undefined,
+    mask: clip.mask ? { ...clip.mask } : undefined,
   };
 }
 

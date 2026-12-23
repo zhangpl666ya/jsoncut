@@ -2,7 +2,8 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { parseColorToFfmpeg, probeMedia } from './ffmpeg.ts';
 import { ROOT_DIR } from './paths.ts';
-import { parseKeyframes } from '../src/utils/keyframes.ts';
+import { MASK_PARAMS, parseKeyframes } from '../src/utils/keyframes.ts';
+import { assertMask } from '../src/utils/mask.ts';
 import type { ProjectData, ProjectIssue } from './types.ts';
 
 type Obj = Record<string, unknown>;
@@ -171,6 +172,19 @@ async function inspect(project: unknown, projectDir: string, add: Add): Promise<
         if (outside.length) {
           add('info', 'keyframe-outside', `片段「${id}」的 ${outside.join('、')} 关键帧排到了片段结束之后，动画放不完`, `t 从片段开头算起，不是时间线时间；这个片段只有 ${sec(clip.duration)}`, at);
         }
+      }
+      if (clip.mask !== undefined) {
+        if (track.type !== 'video') {
+          add('warn', 'mask-ignored', `片段「${id}」的蒙版不起作用`, '蒙版只能加在视频和图片上，删掉 mask', at);
+        } else {
+          try {
+            assertMask(clip.mask);
+          } catch (err) {
+            add('error', 'mask-invalid', `片段「${id}」的蒙版有误：${(err as Error).message}`, '按 SPEC.md「mask」一节改正', at);
+          }
+        }
+      } else if (isObj(clip.keyframes) && MASK_PARAMS.some((p) => p in (clip.keyframes as object))) {
+        add('warn', 'mask-missing', `片段「${id}」有蒙版关键帧，但没有蒙版`, '补上 mask，或删掉 keyframes 里 mask 开头的项', at);
       }
       if (isNum(clip.speed) && (clip.speed < 0.25 || clip.speed > 4)) {
         add('warn', 'speed-out-of-range', `片段「${id}」倍速 ${clip.speed} 超出 0.25～4`, '改到范围内，导出时会被截断', at);

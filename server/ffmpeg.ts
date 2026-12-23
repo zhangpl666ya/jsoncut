@@ -5,8 +5,9 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
-import { bakeMotion, keyframesOf, paramAt, transformAt } from '../src/utils/keyframes.ts';
+import { bakeMotion, keyframesOf, MASK_PARAMS, paramAt, transformAt } from '../src/utils/keyframes.ts';
 import { isMoving, movingFilter, paramExpr } from './keyframe-expr.ts';
+import { drawMask } from './mask-image.ts';
 import { getDataDir } from './paths.ts';
 import {
   TIME_EPS,
@@ -1094,9 +1095,14 @@ export async function buildComposition(
     const onGrid = `,fps=${fps}:start_time=${(firstFrame / fps).toFixed(6)}`;
     const moving = (['x', 'y', 'scale', 'rotation'] as const).some((p) => isMoving(clip, p));
     const fading = isMoving(clip, 'opacity');
+    const maskMoving = MASK_PARAMS.some((p) => isMoving(clip, p));
     const { x, y, scale, rotation, opacity } = transformAt(clip, 0);
 
-    let shape: string;
+    /** 缩放到位、还没移动和旋转的画面；蒙版在这一步盖上去 */
+    let fit: string;
+    /** 之后的移动、旋转、透明度 */
+    let place = '';
+    let box: { width: number; height: number; scale: number };
     let overlayX = '(W-w)/2';
     let overlayY = '(H-h)/2';
     if (moving) {
@@ -1109,22 +1115,23 @@ export async function buildComposition(
       const frameW = evenSize(width * Math.max(1, pictureScale)) + 4;
       const frameH = evenSize(height * Math.max(1, pictureScale)) + 4;
       // 四周留一圈透明边：perspective 会把最外一圈像素拖成长条
-      shape =
+      fit =
         `${onGrid},scale=${evenSize(width * pictureScale)}:${evenSize(height * pictureScale)}:force_original_aspect_ratio=decrease,format=yuva420p` +
-        `,pad=${frameW}:${frameH}:(ow-iw)/2:(oh-ih)/2:color=0x00000000,` +
-        movingFilter(clip, { pictureScale, kx: scaleFactorX, ky: scaleFactorY, fps, firstFrame });
+        `,pad=${frameW}:${frameH}:(ow-iw)/2:(oh-ih)/2:color=0x00000000`;
+      place = `,${movingFilter(clip, { pictureScale, kx: scaleFactorX, ky: scaleFactorY, fps, firstFrame })}`;
+      box = { width: frameW, height: frameH, scale: pictureScale * scaleFactorX };
     } else {
       const normDeg = ((rotation % 360) + 360) % 360;
       const rad = ((rotation * Math.PI) / 180).toFixed(6);
-      shape =
-        `${fading ? onGrid : ''},scale=${evenSize(width * scale)}:${evenSize(height * scale)}:force_original_aspect_ratio=decrease,format=rgba` +
-        (normDeg > 0.01 && normDeg < 359.99
-          ? `,rotate=a=${rad}:ow='rotw(${rad})':oh='roth(${rad})':fillcolor=0x00000000`
-          : '');
+      box = { width: evenSize(width * scale), height: evenSize(height * scale), scale: scale * scaleFactorX };
+      fit =
+        `${fading || maskMoving ? onGrid : ''},scale=${box.width}:${box.height}:force_original_aspect_ratio=decrease,format=rgba` +
+        (clip.mask ? `,pad=${box.width}:${box.height}:(ow-iw)/2:(oh-ih)/2:color=0x00000000` : '');
+      if (normDeg > 0.01 && normDeg < 359.99) place = `,rotate=a=${rad}:ow='rotw(${rad})':oh='roth(${rad})':fillcolor=0x00000000`;
       overlayX += `+(${Math.round(x * scaleFactorX)})`;
       overlayY += `+(${Math.round(y * scaleFactorY)})`;
     }
-    if (!fading && opacity < 0.999) shape += `,format=rgba,colorchannelmixer=aa=${opacity.toFixed(2)}`;
+    if (!fading && opacity < 0.999) place += `,format=rgba,colorchannelmixer=aa=${opacity.toFixed(2)}`;
 
     const vFades: string[] = [];
     const transType = clip.transitionIn?.type ?? 'none';
@@ -1147,7 +1154,24 @@ export async function buildComposition(
     // 要停在末帧的片段先截到自身时长，免得多解码出来的画面继续走
     const holdTrim = holdUntil ? `,trim=end=${(clip.duration - TIME_EPS).toFixed(4)}` : '';
     // 整体提前 0.1 毫秒：时间戳取整误差不能让正好落在帧点上的画面晚一帧
-    let picture = `[${inputIndex}:v]settb=AVTB,${timing}${speedPart}${extraFilter}${shape}`;
+    let picture = `[${inputIndex}:v]settb=AVTB,${timing}${speedPart}${extraFilter}${fit}`;
+    const mask = await drawMask(clip, {
+      ...box,
+      fps,
+      at: isFrame ? Math.floor(offset * fps + 1e-6) / fps : undefined,
+      output: path.join(opts.workDir, `mask${n}`),
+      ffmpeg: getFfmpegPath(),
+      signal,
+    });
+    if (mask) {
+      const maskIndex = graph.inputCount++;
+      graph.inputs.push('-i', mask.file);
+      picture = multiplyAlpha(graph, picture, `mask${n}`, {
+        // 蒙版早四分之一帧，时间戳取整后也不会配到前一帧；只有一张图时一直沿用
+        source: `[${maskIndex}:v]${mask.animated ? `settb=1/${fps * 4},setpts=N*4-1,` : ''}format=gray`,
+      });
+    }
+    picture += place;
     if (fading) {
       const seconds = (isFrame ? offset - firstLocal : clip.duration) + 1;
       picture = multiplyAlpha(graph, picture, `alpha${n}`, {
@@ -1232,13 +1256,17 @@ export async function buildComposition(
 const isAudible = (clip: Clip) => isMoving(clip, 'volume') || paramAt(clip, 'volume', 0) > 0.001;
 
 /** 把画面已有的透明度乘上一张灰度图（素材自带的透明部分要保留）。返回未收尾的滤镜链 */
-function multiplyAlpha(graph: FilterGraph, picture: string, id: string, mask: { source: string; flags: string }): string {
+function multiplyAlpha(graph: FilterGraph, picture: string, id: string, mask: { source: string; flags?: string }): string {
   graph.filters.push(`${picture},format=yuva420p,split[${id}a][${id}b]`);
   graph.filters.push(`[${id}b]alphaextract,format=gray[${id}c]`);
-  // scale2ref 让灰度图跟上画面的实际尺寸
   graph.filters.push(`${mask.source}[${id}m]`);
-  graph.filters.push(`[${id}m][${id}c]scale2ref=flags=${mask.flags}[${id}n][${id}d]`);
-  graph.filters.push(`[${id}d][${id}n]blend=all_mode=multiply:shortest=1[${id}e]`);
+  if (mask.flags) {
+    // scale2ref 让灰度图跟上画面的实际尺寸
+    graph.filters.push(`[${id}m][${id}c]scale2ref=flags=${mask.flags}[${id}n][${id}d]`);
+    graph.filters.push(`[${id}d][${id}n]blend=all_mode=multiply:shortest=1[${id}e]`);
+  } else {
+    graph.filters.push(`[${id}c][${id}m]blend=all_mode=multiply[${id}e]`);
+  }
   return `[${id}a][${id}e]alphamerge`;
 }
 

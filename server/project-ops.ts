@@ -10,6 +10,7 @@ import {
 } from '../src/utils/captionPresets.ts';
 import { sliceClip } from '../src/utils/clipSlice.ts';
 import { hasKeyframes, KEYFRAME_PARAMS, parseKeyframes, transformKeyframes } from '../src/utils/keyframes.ts';
+import { assertMask, defaultMask, MASK_TYPES, pictureSize, withMask } from '../src/utils/mask.ts';
 import { resolveNonOverlappingStart } from '../src/utils/timeline.ts';
 import { getFfmpegPath, probeDurationSeconds } from './ffmpeg.ts';
 import type { Asset, Clip, ProjectData, TextAnimation, TextStyle, Track } from './types.ts';
@@ -562,6 +563,11 @@ export function updateClip(project: ProjectData, clipId: string, patch: Partial<
     if (value === null) {
       if (key === 'start' || key === 'duration' || key === 'id') throw new Error(`${key} 不能清空。`);
       delete target[key];
+      if (key === 'mask' && clip.keyframes) {
+        const { keyframes } = withMask(clip, undefined);
+        if (keyframes) clip.keyframes = keyframes;
+        else delete clip.keyframes;
+      }
     } else if (key === 'keyframes') {
       if (typeof value !== 'object' || Array.isArray(value)) throw new Error('keyframes 要写成 { 参数名: 关键帧列表 }。');
       const merged = { ...clip.keyframes } as Record<string, unknown>;
@@ -572,6 +578,14 @@ export function updateClip(project: ProjectData, clipId: string, patch: Partial<
       }
       if (Object.keys(merged).length) target[key] = merged;
       else delete target[key];
+    } else if (key === 'mask') {
+      if (track.type !== 'video') throw new Error('蒙版只能加在视频和图片上。');
+      if (typeof value !== 'object' || Array.isArray(value)) throw new Error('mask 要写成 { type, x, y, width, height, ... }。');
+      const merged = { ...clip.mask, ...value } as Record<string, unknown>;
+      for (const k of Object.keys(merged)) if (merged[k] == null) delete merged[k];
+      assertMask(merged);
+      const picture = pictureSize(next.meta, clip.assetId ? next.assets[clip.assetId] : undefined);
+      target[key] = defaultMask(merged.type, picture, merged);
     } else if ((key === 'transform' || key === 'style') && typeof value === 'object') {
       target[key] = { ...(target[key] as object | undefined), ...value };
     } else {
@@ -903,8 +917,23 @@ export function reframe(project: ProjectData, size: { width: number; height: num
           if (point.y !== undefined) point.y = Math.round(point.y * ky);
         }
         clip.transform = { ...t, x: Math.round(t.x * kx), y: Math.round(t.y * ky), scale };
+        // 蒙版跟着画面自己的大小变
+        const source = known ? asset : { width: oldW, height: oldH };
+        const shrunk = rerenders ? null : pictureSize(size, source!).width / pictureSize({ width: oldW, height: oldH }, source!).width;
+        const mx = shrunk ?? kx;
+        const my = shrunk ?? ky;
+        const both = Math.min(mx, my);
+        if (clip.mask) {
+          const factor = { x: mx, y: my, width: mx, height: my, feather: both, radius: both };
+          for (const key of Object.keys(factor) as Array<keyof typeof factor>) {
+            const v = clip.mask[key];
+            if (v !== undefined) clip.mask[key] = Math.round(v * factor[key] * 10) / 10;
+          }
+        }
         if (clip.keyframes) {
-          const factor: Partial<Record<string, number>> = { x: kx, y: ky, scale: ratio };
+          const factor: Partial<Record<string, number>> = {
+            x: kx, y: ky, scale: ratio, maskX: mx, maskY: my, maskWidth: mx, maskHeight: my, maskFeather: both,
+          };
           clip.keyframes = transformKeyframes(clip, (k, param) => ({ ...k, v: k.v * (factor[param] ?? 1) })).keyframes;
         }
       } else {
@@ -968,6 +997,7 @@ function describeClip(project: ProjectData, clip: Clip): string {
   if (clip.animation) attrs.push(`动画=${clip.animation.in ?? 'none'}/${clip.animation.out ?? 'none'}`);
   if (clip.motion) attrs.push('运镜');
   if (hasKeyframes(clip)) attrs.push(`关键帧=${KEYFRAME_PARAMS.filter((p) => clip.keyframes?.[p]?.length).map((p) => `${p}×${clip.keyframes![p]!.length}`).join(',')}`);
+  if (clip.mask) attrs.push(`蒙版=${MASK_TYPES.find((m) => m.value === clip.mask!.type)?.label ?? clip.mask.type}`);
   if (clip.ffmpegFilter) attrs.push('滤镜');
   return `  ${clip.id}  ${clip.start.toFixed(2)}-${clipEnd(clip).toFixed(2)}  ${label}  ${attrs.join(' ')}`.trimEnd();
 }

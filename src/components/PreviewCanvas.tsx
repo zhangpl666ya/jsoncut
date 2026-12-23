@@ -20,6 +20,8 @@ import {
   resolveAnimationDurations,
 } from '../utils/textAnimation.ts';
 
+import { ClipMaskSvg, maskUrl, type MaskPainter } from './ClipMaskSvg.tsx';
+import { MaskBox } from './MaskBox.tsx';
 import { TransformBox } from './TransformBox.tsx';
 
 interface PreviewCanvasProps {
@@ -31,6 +33,8 @@ interface PreviewCanvasProps {
   isPlaying: boolean;
   playbackRate: number;
   selectedClipId: string | null;
+  /** 右栏停在「蒙版」页：画面上的拖动只改选中片段的蒙版 */
+  maskMode: boolean;
   pinMode: boolean;
   onTogglePinMode: () => void;
   onAddSpatialAnnotation: (payload: { x: number; y: number; text: string; time?: number }) => void;
@@ -393,6 +397,7 @@ export function PreviewCanvas({
   isPlaying,
   playbackRate,
   selectedClipId,
+  maskMode,
   pinMode,
   onTogglePinMode,
   onAddSpatialAnnotation,
@@ -544,6 +549,11 @@ export function PreviewCanvas({
   }, [mediaClips]);
 
   const boxSyncRef = useRef<(() => void) | null>(null);
+  const maskPaintersRef = useRef<Map<string, MaskPainter>>(new Map());
+  const registerMask = useCallback((clipId: string, painter: MaskPainter | null) => {
+    if (painter) maskPaintersRef.current.set(clipId, painter);
+    else maskPaintersRef.current.delete(clipId);
+  }, []);
   const projectRef = useRef(project);
   projectRef.current = project;
 
@@ -873,6 +883,10 @@ export function PreviewCanvas({
             layerEl.style.opacity = vis.isVisible ? String(vis.opacity) : '0';
             layerEl.style.pointerEvents = vis.isActive ? 'auto' : 'none';
             layerEl.style.cursor = vis.isActive ? 'move' : 'default';
+            if (clip.mask && vis.isVisible) {
+              const localT = isUnderlay ? clip.duration : Math.max(0, t - clip.start);
+              maskPaintersRef.current.get(clip.id)?.paint(clip, localT, { width: layerEl.offsetWidth, height: layerEl.offsetHeight }, curScale);
+            }
           }
           const blackEl = blackDipRefs.current.get(clip.id);
           if (blackEl) {
@@ -1103,13 +1117,20 @@ export function PreviewCanvas({
     const startClientX = e.clientX;
     const startClientY = e.clientY;
     const at = grabClip(clip);
-    const origX = paramAt(clip, 'x', at);
-    const origY = paramAt(clip, 'y', at);
+    const onMask = clip.id === maskClip?.id;
+    const from = transformAt(clip, at);
+    const origX = onMask ? paramAt(clip, 'maskX', at) : from.x;
+    const origY = onMask ? paramAt(clip, 'maskY', at) : from.y;
+    // 蒙版的坐标在画面自己身上，画面缩放、旋转过要换算回去
+    const zoom = stageScale * (onMask ? from.scale : 1);
+    const turn = onMask ? (from.rotation * Math.PI) / 180 : 0;
     let moved = false;
 
     const onMove = (ev: PointerEvent) => {
-      const dx = (ev.clientX - startClientX) / stageScale;
-      const dy = (ev.clientY - startClientY) / stageScale;
+      const sx = (ev.clientX - startClientX) / zoom;
+      const sy = (ev.clientY - startClientY) / zoom;
+      const dx = sx * Math.cos(turn) + sy * Math.sin(turn);
+      const dy = sy * Math.cos(turn) - sx * Math.sin(turn);
       if (!moved && Math.hypot(dx, dy) < 2) return;
       const isFirstMove = !moved;
       moved = true;
@@ -1121,11 +1142,11 @@ export function PreviewCanvas({
       const snapY = Math.abs(nextY) < 12;
       if (snapX) nextX = 0;
       if (snapY) nextY = 0;
-      setSnapGuide({ x: snapX, y: snapY });
+      if (!onMask) setSnapGuide({ x: snapX, y: snapY });
 
       onUpdateClip(
         clip.id,
-        (c) => setParams(c, { x: nextX, y: nextY }, at, project.meta.fps),
+        (c) => setParams(c, onMask ? { maskX: nextX, maskY: nextY } : { x: nextX, y: nextY }, at, project.meta.fps),
         { recordHistory: isFirstMove }
       );
     };
@@ -1154,6 +1175,7 @@ export function PreviewCanvas({
     if (!track || track.type === 'audio' || track.hidden) return undefined;
     return track.clips.find((c) => c.id === selectedClipId);
   }, [project, selectedClipId, pinMode]);
+  const maskClip = maskMode && boxClip?.mask ? boxClip : undefined;
   const getBoxLayer = useCallback(() => {
     if (!boxClip) return undefined;
     return textLayerRefs.current.get(boxClip.id) ?? videoLayerRefs.current.get(boxClip.id);
@@ -1299,8 +1321,10 @@ export function PreviewCanvas({
                       opacity: vis.isVisible ? vis.opacity : 0,
                       pointerEvents: vis.isActive ? 'auto' : 'none',
                       cursor: vis.isActive ? 'move' : 'default',
+                      mask: clip.mask ? maskUrl(clip.id) : undefined,
                     }}
                   >
+                    {clip.mask && <ClipMaskSvg clipId={clip.id} register={registerMask} />}
                     {assetType === 'image' ? (
                       <img
                         src={src}
@@ -1554,7 +1578,19 @@ export function PreviewCanvas({
             </div>
           )}
         </div>
-        {boxClip && editingTextId !== boxClip.id && (
+        {maskClip && (
+          <MaskBox
+            clip={maskClip}
+            fps={project.meta.fps}
+            stageScale={stageScale}
+            getLayer={getBoxLayer}
+            getTime={() => clock.getTime() - maskClip.start}
+            syncRef={boxSyncRef}
+            onGrab={() => grabClip(maskClip)}
+            onChange={(updater, first) => onUpdateClip(maskClip.id, updater, { recordHistory: first })}
+          />
+        )}
+        {boxClip && !maskClip && editingTextId !== boxClip.id && (
           <TransformBox
             clip={boxClip}
             fps={project.meta.fps}

@@ -50,6 +50,7 @@ jsoncut set <id> transform.scale=1.2 transform.x=-200
 jsoncut set <id> transitionIn.type=dissolve transitionIn.duration=0.4
 jsoncut set <id> keyframes.scale="0:1 4:1.12"            # 慢推；秒从片段开头算，不是时间线时间
 jsoncut set <id> keyframes.scale="2:1 2.6:1.8 6:1.8 6.6:1" keyframes.x="2:0 2.6:-400 6:-400 6.6:0"  # 推近看细节再拉回
+jsoncut set <id> mask.type=circle mask.width=600 mask.height=600 mask.feather=40   # 圆形画中画；mask=null 去掉
 jsoncut set <id> ffmpegFilter="eq=contrast=1.1:saturation=1.15"
 jsoncut split <id> 6.5                 # 时间线上的绝对秒数
 jsoncut rm <id> --ripple               # 删掉并让后面的前移
@@ -74,6 +75,7 @@ jsoncut reframe 9:16 -o vertical.json  # 另存竖版；不带 -o 会改当前�
 - `transform {x,y,scale,rotation,opacity}`：视频 `scale:1` 是完整放进画布。
 - `transitionIn {type: dissolve|flash|fadeblack, duration}`。
 - `keyframes {scale:[{t,v,ease}], x, y, rotation, opacity, volume}`：`t` 是片段内的秒，`ease` 说的是怎么走到这个点（`easeInOut` 默认、`linear`、`hold` 突变）。写了关键帧的参数不再看 `transform` / `volume`。放大到 k 倍并让画面里 (px,py) 处居中：`x=-px*k`，`y=-py*k`。
+- `mask {type: linear|mirror|circle|rect, x, y, width, height, rotation, feather, radius, invert}`：只露出画面的一部分，坐标从片段自己的画面中心算起；关键帧参数名是 `maskX maskY maskWidth maskHeight maskRotation maskFeather`。
 - `motion {from:{scale,x,y}, to:{...}, easing}`：整段从头推到尾的简写，会随片段时长伸缩。
 - 字幕：`text`、`style {fontSize,fontWeight,color,backgroundColor,strokeColor,strokeWidth,padding,borderRadius,align,fontFamily}`。
 - 字幕动画：`animation {in,out,duration}`，取值 `none fade rise drop slide-left slide-right pop`。

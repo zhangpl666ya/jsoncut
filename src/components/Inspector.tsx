@@ -27,9 +27,11 @@ import {
   TRANSFORM_PARAMS,
   transformAt,
 } from '../utils/keyframes.ts';
+import { pictureSize } from '../utils/mask.ts';
 import { CaptionAnimation, CaptionPresets } from './CaptionControls.tsx';
 import { ColorField, NumField, Pills, Row, Section, Slider } from './fields.tsx';
 import { EaseRow, KeyframeButton, type KeyframeEditing } from './KeyframeControls.tsx';
+import { MaskSection } from './MaskSection.tsx';
 import { SceneSection } from './SceneSection.tsx';
 import { SilenceMessage, SilenceSection, type SilenceResult } from './SilenceSection.tsx';
 
@@ -98,21 +100,22 @@ function formatBgColor(hex: string, alpha: number): string {
 }
 
 type Kind = 'video' | 'image' | 'scene' | 'audio' | 'text';
-type Tab = 'scene' | 'text' | 'picture' | 'anim' | 'sound' | 'speed';
+export type InspectorTab = 'scene' | 'text' | 'picture' | 'mask' | 'anim' | 'sound' | 'speed';
 
-const TAB_LABEL: Record<Tab, string> = {
+const TAB_LABEL: Record<InspectorTab, string> = {
   scene: '镜头',
   text: '文字',
   picture: '画面',
+  mask: '蒙版',
   anim: '动画',
   sound: '声音',
   speed: '速度',
 };
 
-const TABS: Record<Kind, Tab[]> = {
-  video: ['picture', 'sound', 'speed'],
-  image: ['picture'],
-  scene: ['scene', 'picture', 'speed'],
+const TABS: Record<Kind, InspectorTab[]> = {
+  video: ['picture', 'mask', 'sound', 'speed'],
+  image: ['picture', 'mask'],
+  scene: ['scene', 'picture', 'mask', 'speed'],
   text: ['text', 'picture', 'anim'],
   audio: ['sound', 'speed'],
 };
@@ -128,6 +131,8 @@ interface InspectorProps {
   projectPath: string;
   totalDuration: number;
   selectedClipId: string | null;
+  tab: InspectorTab;
+  onTabChange: (tab: InspectorTab) => void;
   clock: PlaybackClock;
   onSeek: (time: number) => void;
   onUpdateClip: UpdateClip;
@@ -143,6 +148,8 @@ export function Inspector({
   projectPath,
   totalDuration,
   selectedClipId,
+  tab: lastTab,
+  onTabChange,
   clock,
   onSeek,
   onUpdateClip,
@@ -151,7 +158,6 @@ export function Inspector({
   onOpenInJsonSound,
   onOpenProjectSettings,
 }: InspectorProps) {
-  const [lastTab, setLastTab] = useState<Tab>('picture');
   const [openingJsonSound, setOpeningJsonSound] = useState(false);
   // 剪静音后原片段可能被拆分换号，结果要留在属性栏层面才看得到
   const [silence, setSilence] = useState<{ clipId: string; result: SilenceResult } | null>(null);
@@ -453,12 +459,13 @@ export function Inspector({
               key={id}
               role="tab"
               aria-selected={tab === id}
-              onClick={() => setLastTab(id)}
+              onClick={() => onTabChange(id)}
               className={`h-9 -mb-px border-b-2 text-xs transition-colors cursor-pointer ${
                 tab === id ? 'border-gray-900 text-gray-900 font-semibold' : 'border-transparent text-gray-600 hover:text-gray-900'
               }`}
             >
               {TAB_LABEL[id]}
+              {id === 'mask' && clip.mask && <span aria-hidden className="inline-block w-1.5 h-1.5 ml-1 mb-0.5 rounded-full bg-blue-600" />}
             </button>
           ))}
         </div>
@@ -468,6 +475,18 @@ export function Inspector({
         {tab === 'scene' && <SceneSection key={clip.assetId} assetId={clip.assetId!} asset={asset!} projectPath={projectPath} />}
         {tab === 'text' && text}
         {tab === 'picture' && picture}
+        {tab === 'mask' && (
+          <MaskSection
+            clip={clip}
+            picture={pictureSize(project.meta, asset)}
+            keyframes={keyframes}
+            setParam={setParam}
+            update={update}
+            onUpdateClip={onUpdateClip}
+            startDrag={startDrag}
+            end={end}
+          />
+        )}
         {tab === 'anim' && <CaptionAnimation clip={clip} onUpdateClip={onUpdateClip} />}
         {tab === 'sound' && sound}
         {tab === 'speed' && speed}

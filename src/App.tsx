@@ -3,7 +3,7 @@ import { AlertCircle, CheckCircle2, Info, Sparkles, Undo2, X } from 'lucide-reac
 import { TopBar } from './components/TopBar.tsx';
 import { PreviewCanvas } from './components/PreviewCanvas.tsx';
 import { Timeline } from './components/Timeline.tsx';
-import { Inspector } from './components/Inspector.tsx';
+import { Inspector, type InspectorTab } from './components/Inspector.tsx';
 import { AiSoundModal } from './components/AiSoundModal.tsx';
 import { ProjectMenu } from './components/ProjectMenu.tsx';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal.tsx';
@@ -93,6 +93,7 @@ export default function App() {
     const s = urlParams.get('select');
     return s ? new Set([s]) : new Set();
   });
+  const [inspectorTab, setInspectorTab] = useState<InspectorTab>('picture');
   const [leftTab, setLeftTabState] = useState<LeftTab | null>(() => {
     if (urlParams.get('tab') === 'notes') return 'notes';
     const saved = localStorage.getItem('jsoncut.leftTab');
@@ -891,8 +892,9 @@ export default function App() {
         setIsPlaying(false);
         setPlaybackRate(1);
         const frames = e.shiftKey ? 10 : 1;
-        const delta = (e.key === 'ArrowRight' ? 1 : -1) * (frames / fps);
-        clock.seek(Math.max(0, Math.min(totalDuration, Number((clock.getTime() + delta).toFixed(3)))));
+        // 按帧号走：累加秒数会越按越偏
+        const frame = Math.round(clock.getTime() * fps) + (e.key === 'ArrowRight' ? frames : -frames);
+        clock.seek(Math.max(0, Math.min(totalDuration, frame / fps)));
       } else if (!e.ctrlKey && !e.metaKey && e.key.toLowerCase() === 'k') {
         e.preventDefault();
         setIsPlaying(false);
@@ -1125,6 +1127,7 @@ export default function App() {
             isPlaying={isPlaying}
             playbackRate={playbackRate}
             selectedClipId={primarySelectedClipId}
+            maskMode={inspectorTab === 'mask'}
             pinMode={pinMode}
             onTogglePinMode={() => setPinMode((p) => !p)}
             onAddSpatialAnnotation={handleAddSpatialAnnotation}
@@ -1151,6 +1154,8 @@ export default function App() {
           projectPath={projectPath}
           totalDuration={totalDuration}
           selectedClipId={primarySelectedClipId}
+          tab={inspectorTab}
+          onTabChange={setInspectorTab}
           clock={clock}
           onSeek={handleSeek}
           onUpdateClip={handleUpdateClip}

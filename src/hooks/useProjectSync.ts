@@ -39,6 +39,7 @@ function diffClipFields(a: Clip, b: Clip): string[] {
   if (JSON.stringify(a.keyframes ?? null) !== JSON.stringify(b.keyframes ?? null)) {
     fields.push('关键帧');
   }
+  if (JSON.stringify(a.mask ?? null) !== JSON.stringify(b.mask ?? null)) fields.push('蒙版');
   if ((a.fadeIn ?? 0) !== (b.fadeIn ?? 0) || (a.fadeOut ?? 0) !== (b.fadeOut ?? 0)) {
     fields.push('淡入淡出');
   }

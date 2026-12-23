@@ -82,6 +82,7 @@
 | `ffmpegFilter` | 视频 | FFmpeg 滤镜串 |
 | `transitionIn` | 视频 | `{ type, duration }` |
 | `keyframes` | 全部 | 关键帧动画 |
+| `mask` | 视频 | 蒙版，只露出画面的一部分 |
 | `motion` | 视频 | 整段推拉摇移的简写 |
 | `text` | 字幕 | 内容，`\n` 换行 |
 | `style` | 字幕 | 见下 |
@@ -110,12 +111,25 @@
 }
 ```
 
-- 可加关键帧的参数：`x`、`y`、`scale`、`rotation`、`opacity`（视频、图片、字幕）和 `volume`（视频、音频）。取值含义与 `transform`、`volume` 相同。
+- 可加关键帧的参数：`x`、`y`、`scale`、`rotation`、`opacity`（视频、图片、字幕），`volume`（视频、音频），`maskX`、`maskY`、`maskWidth`、`maskHeight`、`maskRotation`、`maskFeather`（带蒙版的视频、图片）。取值含义与 `transform`、`volume`、`mask` 里的同名项相同。
 - `t` 是**从片段开头算起**的秒数，不是时间线时间。第一个之前、最后一个之后保持不变。
 - `ease` 写在后一个关键帧上，表示从上一个点怎么走到这里：`easeInOut`（默认）| `linear` | `hold`（到点直接跳变）。
-- 某个参数有了关键帧，`transform` / `volume` / `motion` 里的同名值就不再起作用。
+- 某个参数有了关键帧，`transform` / `volume` / `motion` / `mask` 里的同名值就不再起作用。
 - 切开片段会在边界外各留一个关键帧（`t` 为负或超过时长），用来保持画面连续，不用清理。
 - 命令行简写：`jsoncut set <id> keyframes.scale="0:1 1.2:1.6 3:1.6 3.6:1:linear"`。
+
+### `mask`
+
+```json
+"mask": { "type": "circle", "x": 0, "y": -40, "width": 600, "height": 600, "feather": 60 }
+```
+
+- `type`：`linear`（一条线，不转时留上方）| `mirror`（两条平行线，留中间）| `circle`（圆或椭圆）| `rect`（矩形）。
+- `x` / `y`：蒙版中心。原点是**片段自己的画面中心**，单位是画面 100% 大小时的工程像素；画面移动、缩放、旋转时蒙版跟着走。
+- `width` / `height`：圆形和矩形的宽高；`mirror` 只看 `height`（两条线的间距）；`linear` 都不看。
+- `rotation`（角度，顺时针）、`feather`（边缘过渡的宽度，像素）、`radius`（矩形圆角）、`invert`（`true` = 只留外面），都可省略。
+- 每个片段一个蒙版，只能加在视频和图片上。
+- 命令行：`jsoncut set <id> mask.type=circle mask.feather=60`（宽高省略时按画面大小给），`mask=null` 去掉。
 
 ### `ffmpegFilter`
 

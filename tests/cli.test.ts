@@ -102,6 +102,17 @@ describe('jsoncut 命令行', () => {
     assert.equal(clips('audio').length, 1);
   });
 
+  test('set mask：补全大小、改单项、去掉', () => {
+    const id = clips('video')[0].id;
+    ok(['set', id, 'mask.type=rect', 'mask.radius=12', 'mask.invert=true', 'keyframes.maskX=0:0 1:50']);
+    assert.deepEqual(clips('video')[0].mask, { x: 0, y: 0, width: 192, height: 108, type: 'rect', radius: 12, invert: true });
+    ok(['set', id, 'mask.invert=null', 'mask.x=5']);
+    assert.deepEqual(clips('video')[0].mask, { x: 5, y: 0, width: 192, height: 108, type: 'rect', radius: 12 });
+    ok(['set', id, 'mask=null']);
+    assert.equal(clips('video')[0].mask, undefined);
+    assert.equal(clips('video')[0].keyframes, undefined);
+  });
+
   test('再次 open 复用工程；素材变长后同步铺满全长的片段', () => {
     const data = read();
     data.meta.title = '手改过';
@@ -129,6 +140,7 @@ describe('jsoncut 命令行', () => {
     ok(['set', id, 'keyframes.x=null']);
     assert.deepEqual(Object.keys(clips('text')[0].keyframes!), ['scale']);
     assert.match(cli(['set', id, 'keyframes.scale=0:big']).err, /缺少数字 t 或 v/);
+    assert.match(cli(['set', id, 'mask.type=circle']).err, /只能加在视频和图片上/);
     ok(['set', id, 'keyframes=null']);
     assert.equal(clips('text')[0].keyframes, undefined);
     clip = clips('text')[0];

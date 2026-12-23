@@ -2,10 +2,23 @@
  * 关键帧：预览、属性栏、编辑命令、成片与剪映草稿都从这里取值，保证各处看到的是同一个画面。
  * t 是相对片段起点的时间线秒；切开或拖短片段后，允许有关键帧落在片段之外，它们仍参与插值。
  */
-import type { Clip, ClipKeyframes, Keyframe, KeyframeEase, KeyframeParam, Transform } from '../types.ts';
+import type { Clip, ClipKeyframes, ClipMask, Keyframe, KeyframeEase, KeyframeParam, Transform } from '../types.ts';
 
 export const TRANSFORM_PARAMS = ['x', 'y', 'scale', 'rotation', 'opacity'] as const satisfies readonly KeyframeParam[];
-export const KEYFRAME_PARAMS: readonly KeyframeParam[] = [...TRANSFORM_PARAMS, 'volume'];
+const MASK_KEYS = {
+  maskX: 'x',
+  maskY: 'y',
+  maskWidth: 'width',
+  maskHeight: 'height',
+  maskRotation: 'rotation',
+  maskFeather: 'feather',
+} as const satisfies Partial<Record<KeyframeParam, keyof ClipMask>>;
+type MaskParam = keyof typeof MASK_KEYS;
+const isMaskParam = (p: KeyframeParam): p is MaskParam => Object.hasOwn(MASK_KEYS, p);
+export const MASK_PARAMS = Object.keys(MASK_KEYS) as MaskParam[];
+/** 没写宽高的蒙版按这个大小 */
+export const MASK_SIZE = 400;
+export const KEYFRAME_PARAMS: readonly KeyframeParam[] = [...TRANSFORM_PARAMS, 'volume', ...MASK_PARAMS];
 export const EASES: ReadonlyArray<{ value: KeyframeEase; label: string; title: string }> = [
   { value: 'linear', label: '匀速', title: '从上一个关键帧匀速变到这里' },
   { value: 'easeInOut', label: '缓动', title: '起步和停下时放慢' },
@@ -19,6 +32,12 @@ const LIMITS: Record<KeyframeParam, { min: number; max: number; digits: number }
   rotation: { min: -36000, max: 36000, digits: 1 },
   opacity: { min: 0, max: 1, digits: 3 },
   volume: { min: 0, max: 1.5, digits: 3 },
+  maskX: { min: -100000, max: 100000, digits: 1 },
+  maskY: { min: -100000, max: 100000, digits: 1 },
+  maskWidth: { min: 1, max: 100000, digits: 1 },
+  maskHeight: { min: 1, max: 100000, digits: 1 },
+  maskRotation: { min: -36000, max: 36000, digits: 1 },
+  maskFeather: { min: 0, max: 5000, digits: 1 },
 };
 
 const round = (v: number, digits: number) => Number(v.toFixed(digits));
@@ -78,6 +97,7 @@ function motionValue(clip: Clip, key: 'x' | 'y' | 'scale', t: number): number | 
 
 function staticValue(clip: Clip, param: KeyframeParam): number {
   if (param === 'volume') return clip.volume ?? 1;
+  if (isMaskParam(param)) return clip.mask?.[MASK_KEYS[param]] ?? (param === 'maskWidth' || param === 'maskHeight' ? MASK_SIZE : 0);
   return clip.transform?.[param] ?? (param === 'scale' || param === 'opacity' ? 1 : 0);
 }
 
@@ -116,6 +136,7 @@ function withKeyframes(clip: Clip, patch: Partial<Record<KeyframeParam, Keyframe
 
 function withStatic(clip: Clip, param: KeyframeParam, v: number): Clip {
   if (param === 'volume') return { ...clip, volume: v };
+  if (isMaskParam(param)) return clip.mask ? { ...clip, mask: { ...clip.mask, [MASK_KEYS[param]]: v } } : clip;
   return { ...clip, transform: { x: 0, y: 0, scale: 1, ...clip.transform, [param]: v } };
 }
 

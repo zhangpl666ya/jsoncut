@@ -102,7 +102,39 @@ export interface ClipMotion {
   easing?: 'linear' | 'easeInOut';
 }
 
-export type KeyframeParam = 'x' | 'y' | 'scale' | 'rotation' | 'opacity' | 'volume';
+export type MaskType = 'linear' | 'mirror' | 'circle' | 'rect';
+
+/** 蒙版：坐标以片段画面中心为原点，单位是画面 100% 大小时的工程像素，随画面一起移动缩放 */
+export interface ClipMask {
+  type: MaskType;
+  x?: number;
+  y?: number;
+  /** 圆形、矩形的宽 */
+  width?: number;
+  /** 圆形、矩形的高；镜面是两条线的间距 */
+  height?: number;
+  rotation?: number;
+  /** 边缘过渡的宽度，默认 0 */
+  feather?: number;
+  /** 矩形圆角 */
+  radius?: number;
+  /** 反过来，只留外面 */
+  invert?: boolean;
+}
+
+export type KeyframeParam =
+  | 'x'
+  | 'y'
+  | 'scale'
+  | 'rotation'
+  | 'opacity'
+  | 'volume'
+  | 'maskX'
+  | 'maskY'
+  | 'maskWidth'
+  | 'maskHeight'
+  | 'maskRotation'
+  | 'maskFeather';
 
 /** linear 匀速；easeInOut 缓动（默认）；hold 到点直接跳变 */
 export type KeyframeEase = 'linear' | 'easeInOut' | 'hold';
@@ -115,7 +147,7 @@ export interface Keyframe {
   ease?: KeyframeEase;
 }
 
-/** 有关键帧的参数以关键帧为准，transform / motion / volume 里的同名值不再起作用 */
+/** 有关键帧的参数以关键帧为准，transform / motion / volume / mask 里的同名值不再起作用 */
 export type ClipKeyframes = Partial<Record<KeyframeParam, Keyframe[]>>;
 
 export type TextAnimationType =
@@ -153,6 +185,7 @@ export interface Clip {
   transitionIn?: ClipTransition;
   motion?: ClipMotion;
   keyframes?: ClipKeyframes;
+  mask?: ClipMask;
   animation?: TextAnimation;
 }
 

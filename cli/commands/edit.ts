@@ -124,15 +124,16 @@ const NUMBER_KEYS = [
   'transform.x', 'transform.y', 'transform.scale', 'transform.rotation', 'transform.opacity',
   'style.fontSize', 'style.strokeWidth', 'style.padding', 'style.borderRadius',
   'animation.duration', 'transitionIn.duration',
+  'mask.x', 'mask.y', 'mask.width', 'mask.height', 'mask.rotation', 'mask.feather', 'mask.radius',
   'motion.from.scale', 'motion.from.x', 'motion.from.y', 'motion.to.scale', 'motion.to.x', 'motion.to.y',
 ];
 const STRING_KEYS = [
   'text', 'name', 'assetId', 'ffmpegFilter',
   'style.fontFamily', 'style.color', 'style.backgroundColor', 'style.strokeColor', 'style.align',
-  'animation.in', 'animation.out', 'transitionIn.type', 'motion.easing',
+  'animation.in', 'animation.out', 'transitionIn.type', 'motion.easing', 'mask.type',
 ];
 const KEYFRAME_KEYS = KEYFRAME_PARAMS.map((p) => `keyframes.${p}`);
-const OTHER_KEYS = ['style.fontWeight', 'transform', 'style', 'animation', 'transitionIn', 'motion', 'keyframes', ...KEYFRAME_KEYS];
+const OTHER_KEYS = ['style.fontWeight', 'transform', 'style', 'animation', 'transitionIn', 'motion', 'mask', 'mask.invert', 'keyframes', ...KEYFRAME_KEYS];
 const SET_KEYS = [...NUMBER_KEYS, ...STRING_KEYS, ...OTHER_KEYS];
 
 function parseAssignment(arg: string): { key: string; value: unknown } {
@@ -182,7 +183,8 @@ export const set: Command = async (input) => {
     for (const part of parts.slice(1, -1)) node = node[part] ??= {};
     const last = parts[parts.length - 1];
     // updateClip 按层合并对象，删键要显式写 undefined 才能盖掉原值
-    node[last] = value === null ? undefined : value;
+    // 蒙版整体提交时会自己去掉空项
+    node[last] = value === null ? (top === 'mask' ? null : undefined) : value;
   }
   const result = updateClip(loaded.project, clipId, patch as Partial<Clip>, { ripple: bool(input, 'ripple') });
   saveProject(loaded.path, result.project);
