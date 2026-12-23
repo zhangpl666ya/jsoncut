@@ -10,7 +10,9 @@ import { buildComposition, exportProjectToMp4, filterArgs, getFfmpegPath, makeWo
 import { renderContactSheet, renderProjectFrame } from '../server/render-frame.ts';
 import { handleAiRoutes } from '../server/routes/ai.ts';
 import { validateProject } from '../server/validate.ts';
+import { computeClipEffectiveGain } from '../src/hooks/usePlaybackClock.ts';
 import type { Clip, ProjectData, Track } from '../src/types.ts';
+import { fadeLevel, fadesOf, pictureFadesOf } from '../src/utils/fades.ts';
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'jsoncut-render-test-'));
 process.env.JSONCUT_DATA_DIR = path.join(dir, 'data');
@@ -136,6 +138,44 @@ test('相接片段叠化时垫着上一段末帧，单独片段仍从背景淡�
   near(pixel(videoFrame(out, 81), 100, 90), [0, 0, 127], 20, '没有相接片段时从背景淡入');
 });
 
+test('淡入淡出比片段还长时按片段时长算：成片的画面、预览的画面和声音走同一条线', async () => {
+  ffmpeg(['-f', 'lavfi', '-i', `color=white:s=${W}x${H}:r=30:d=2`, '-pix_fmt', 'yuv420p', 'white.mp4']);
+  // 接在一起导出一次，每段 2 秒，之间留 1 秒空，叠化才不会叠到上一段
+  const cases: Array<Partial<Clip>> = [
+    { fadeIn: 5 },
+    { fadeOut: 5 },
+    { fadeIn: 5, fadeOut: 0.5 },
+    // 开头有叠化时由它代替淡入
+    { fadeIn: 5, transitionIn: { type: 'dissolve', duration: 0.4 } },
+  ];
+  const v = track('video', cases.map((extra, i) => clip(`w${i}`, i * 3, 2, { assetId: 'white', ...extra })));
+  const p = project([v]);
+  p.assets.white = { type: 'video', src: './white.mp4' };
+  const out = await exportTo(p, 'long-fades.mp4');
+  for (const c of v.clips) {
+    for (const frame of [15, 30, 45, 59]) {
+      const t = frame / 30;
+      const want = fadeLevel(pictureFadesOf(c), c.duration, t) * 255;
+      near(pixel(videoFrame(out, c.start * 30 + frame), 100, 90), [want, want, want], 10, `${c.id} 第 ${t.toFixed(2)} 秒`);
+      const { gain } = computeClipEffectiveGain(c, v, c.start + t, new Set());
+      assert.ok(Math.abs(gain - fadeLevel(fadesOf(c), c.duration, t)) < 1e-9, `${c.id} 的预览音量`);
+    }
+  }
+  assert.equal(fadeLevel(fadesOf(v.clips[0]), 2, 2), 1, '片段结束前要完全出现');
+});
+
+test('黑场从全黑里浮现，不会先透出下面的底色', async () => {
+  const fade = { transitionIn: { type: 'fadeblack' as const, duration: 0.4 } };
+  // 后一段带运镜，走的是另一条滤镜路径
+  const p = project([track('video', [clip('r', 0, 1, { assetId: 'red', ...fade }), clip('m', 1, 1, { assetId: 'red', keyframes: { x: [{ t: 0, v: 0 }, { t: 1, v: 20 }] }, ...fade })])], '#FFFFFF');
+  const out = await exportTo(p, 'fadeblack.mp4');
+  for (const start of [0, 1]) {
+    near(pixel(videoFrame(out, start * 30), 100, 90), [0, 0, 0], 12, `${start} 秒：第一帧是黑的`);
+    near(pixel(videoFrame(out, start * 30 + 6), 100, 90), [127, 0, 0], 16, `${start} 秒：中点一半亮`);
+    near(pixel(rgb(await renderProjectFrame(p, dir, start + 0.2)), 100, 90), [127, 0, 0], 16, `${start} 秒：单帧也一样`);
+  }
+});
+
 test('字幕 PNG：圆角、对齐背景、动画起止与成片一致', { skip: needsBrowser }, async () => {
   const sub = (id: string, start: number, animation: Clip['animation'], y = 0) =>
     clip(id, start, 2, {
@@ -199,11 +239,11 @@ test('超长滤镜图写入文件，几百条字幕可导出', async () => {
 });
 
 test('颜色写法：三位简写、带透明度的十六进制、颜色名都能导出，认不出的给体检提示', async () => {
-  for (const [background, rgbValue] of [['#f00', [255, 0, 0]], ['#0000ffff', [0, 0, 255]], ['lime', [0, 255, 0]], ['hsl(0 0% 0%)', [255, 255, 255]]] as const) {
+  for (const [background, rgbValue] of [['#f00', [255, 0, 0]], ['#0000ffff', [0, 0, 255]], ['lime', [0, 255, 0]], ['hsl(240 100% 50%)', [0, 0, 255]], ['linear-gradient(red, blue)', [255, 255, 255]]] as const) {
     const p = project([track('text', [clip('t', 0, 0.2, { text: '字', transform: { x: 0, y: 60, scale: 0.4 } })])], background);
     near(pixel(videoFrame(await exportTo(p, 'color.mp4'), 0), 5, 5), [...rgbValue], 12, background);
     const flagged = (await validateProject(p, dir)).some((i) => i.code === 'invalid-background');
-    assert.equal(flagged, background.startsWith('hsl'), background);
+    assert.equal(flagged, background.startsWith('linear'), background);
   }
 });
 

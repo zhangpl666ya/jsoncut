@@ -9,7 +9,7 @@ import {
   type CaptionPreset,
 } from '../src/utils/captionPresets.ts';
 import { sliceClip } from '../src/utils/clipSlice.ts';
-import { hasKeyframes, KEYFRAME_PARAMS, parseKeyframes, transformKeyframes } from '../src/utils/keyframes.ts';
+import { hasKeyframes, KEYFRAME_PARAMS, parseKeyframes, transformKeyframes, withSpeed } from '../src/utils/keyframes.ts';
 import { assertMask, defaultMask, MASK_TYPES, pictureSize, withMask } from '../src/utils/mask.ts';
 import { resolveNonOverlappingStart } from '../src/utils/timeline.ts';
 import { getFfmpegPath, probeDurationSeconds } from './ffmpeg.ts';
@@ -556,7 +556,10 @@ export function updateClip(project: ProjectData, clipId: string, patch: Partial<
   assertUnlocked(track);
   if (patch.id !== undefined && patch.id !== clipId) throw new Error('片段 id 不能修改。');
 
-  const before = { end: clipEnd(clip), source: clip.duration * (clip.speed ?? 1) };
+  const before = { end: clipEnd(clip), duration: clip.duration, source: clip.duration * (clip.speed ?? 1) };
+  // 改速度时长和关键帧一起缩放；同一次里写了 duration 或 keyframes 的，下面照写的来
+  const speed = patch.speed === null ? 1 : patch.speed;
+  if (speed !== undefined && speed >= 0.25 && speed <= 4 && speed !== (clip.speed ?? 1)) Object.assign(clip, withSpeed(clip, speed));
   const target = clip as unknown as Record<string, unknown>;
   for (const [key, value] of Object.entries(patch)) {
     if (value === undefined) continue;
@@ -603,6 +606,7 @@ export function updateClip(project: ProjectData, clipId: string, patch: Partial<
   clip.duration = r2(clip.duration);
 
   const notes: string[] = [];
+  if (patch.speed !== undefined && patch.duration === undefined && clip.duration !== before.duration) notes.push(`时长随速度变为 ${clip.duration} 秒`);
   const asset = clip.assetId ? next.assets[clip.assetId] : undefined;
   if (clip.assetId && !asset) throw new Error(`素材「${clip.assetId}」不存在。`);
   if (asset?.scene && patch.duration !== undefined) {

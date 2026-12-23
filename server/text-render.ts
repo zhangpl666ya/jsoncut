@@ -21,6 +21,8 @@ import { getDataDir } from './paths.ts';
 import type { Clip, TextAnimationType, TextStyle } from './types.ts';
 
 const RENDER_VERSION = 1;
+/** 字幕底框最宽占画面宽度的比例，与预览一致 */
+export const CAPTION_MAX_WIDTH = 0.88;
 /** 时间边界统一提前半毫秒，避免浮点误差让某一帧多出或缺失 */
 export const TIME_EPS = 0.0005;
 
@@ -254,31 +256,127 @@ class Pages {
   }
 }
 
-async function measure(looks: Look[], pages: Pages): Promise<Array<[number, number]>> {
+/** 在页面里量每条字幕，结果按 ext 分开缓存。read 是页面里的函数：(外层元素, look) => 可序列化的结果 */
+async function measureWith<T>(looks: Look[], pages: Pages, ext: string, read: string): Promise<T[]> {
   const dir = cacheDir();
-  const files = looks.map((l) => path.join(dir, `${hashOf(l)}.size`));
-  const sizes = files.map((f) => {
+  const files = looks.map((l) => path.join(dir, `${hashOf(l)}.${ext}`));
+  const results = files.map((f) => {
     try {
-      return JSON.parse(fs.readFileSync(f, 'utf-8')) as [number, number];
+      return JSON.parse(fs.readFileSync(f, 'utf-8')) as T;
     } catch {
       return null;
     }
   });
-  const missing = sizes.map((s, i) => (s ? -1 : i)).filter((i) => i >= 0);
+  const missing = results.map((r, i) => (r ? -1 : i)).filter((i) => i >= 0);
   if (missing.length) {
     const page = await pages.get();
-    const got = await page.evaluate<Array<[number, number]>>(`(() => {
-      const els = ${JSON.stringify(missing.map((i) => looks[i]))}.map((l) => document.body.appendChild(window.__make(l)));
-      const out = els.map((el) => { const r = el.firstChild.getBoundingClientRect(); return [r.width, r.height]; });
+    const got = await page.evaluate<T[]>(`(() => {
+      const looks = ${JSON.stringify(missing.map((i) => looks[i]))};
+      const els = looks.map((l) => document.body.appendChild(window.__make(l)));
+      const out = els.map((el, i) => (${read})(el, looks[i]));
       els.forEach((el) => el.remove());
       return out;
     })()`);
     missing.forEach((i, n) => {
-      sizes[i] = got[n];
+      results[i] = got[n];
       writeCacheFile(files[i], JSON.stringify(got[n]));
     });
   }
-  return sizes as Array<[number, number]>;
+  return results as T[];
+}
+
+function measure(looks: Look[], pages: Pages): Promise<Array<[number, number]>> {
+  return measureWith(looks, pages, 'size', '(el) => { const r = el.firstChild.getBoundingClientRect(); return [r.width, r.height]; }');
+}
+
+/** 一条字幕实际排出来的样子，单位是工程像素，不含片段的缩放和旋转 */
+export interface CaptionLayout {
+  /** 整个底框，含内边距。折行后宽度总是最大宽度，不贴着文字 */
+  width: number;
+  height: number;
+  lines: string[];
+  /** 最宽一行的字宽合计 */
+  textWidth: number;
+  /** 第一行基线相对底框中心，向下为正 */
+  baseline: number;
+  /** 第一行笔画最高处到基线、最后一行笔画最低处到基线的距离 */
+  inkTop: number;
+  inkBottom: number;
+}
+
+/** 改了 READ_LAYOUT 的结果就换扩展名，旧缓存自然作废 */
+const LAYOUT_EXT = 'layout2';
+
+/**
+ * 逐字量位置还原断行。基线靠零尺寸的行内块，它的下边就落在基线上；
+ * 要跟在首行文字后面单独量：放进原文会多出断行机会，独占一行时又没有行高。
+ */
+const READ_LAYOUT = `(el, look) => {
+  const b = el.firstChild;
+  const span = b.firstChild;
+  const box = b.getBoundingClientRect();
+  const lines = [''];
+  let textWidth = 0;
+  const node = span.firstChild;
+  if (node) {
+    const range = document.createRange();
+    let top = null, left = 0, right = 0, inked = 0, at = 0;
+    const end = (edge) => { if (top !== null) textWidth = Math.max(textWidth, edge - left); top = null; };
+    for (const { segment } of new Intl.Segmenter('zh', { granularity: 'grapheme' }).segment(look.text)) {
+      const from = at;
+      at += segment.length;
+      if (segment === '\\n' || segment === '\\r\\n') { end(right); lines.push(''); continue; }
+      range.setStart(node, from);
+      range.setEnd(node, at);
+      const r = range.getBoundingClientRect();
+      if (r.width || r.height) {
+        if (top !== null && r.top - top > look.box.fontSize / 2) {
+          end(inked);
+          lines[lines.length - 1] = lines[lines.length - 1].trimEnd();
+          lines.push('');
+        }
+        if (top === null) { top = r.top; left = r.left; right = inked = r.left; }
+        right = Math.max(right, r.right);
+        if (segment.trim()) inked = right;
+      }
+      lines[lines.length - 1] += segment;
+    }
+    end(right);
+    // 末尾的换行不另起一行
+    if (lines.length > 1 && /\\n$/.test(look.text)) lines.pop();
+  }
+  const probe = document.createElement('i');
+  probe.style.cssText = 'display:inline-block;width:0;height:0';
+  b.style.maxWidth = 'none';
+  span.textContent = lines[0] || 'x';
+  span.appendChild(probe);
+  const baseline = probe.getBoundingClientRect().bottom - b.getBoundingClientRect().top - box.height / 2;
+  // 用大字号量再缩回来，免得外框被取整
+  const css = getComputedStyle(span);
+  const pen = document.createElement('canvas').getContext('2d');
+  pen.font = css.fontWeight + ' 1000px ' + css.fontFamily;
+  const ink = (line, side) => Math.max(0, pen.measureText(line)[side]) * look.box.fontSize / 1000;
+  const inkTop = ink(lines[0], 'actualBoundingBoxAscent');
+  const inkBottom = ink(lines[lines.length - 1], 'actualBoundingBoxDescent');
+  return { width: box.width, height: box.height, lines, textWidth, baseline, inkTop, inkBottom };
+}`;
+
+/** 量出每条字幕的断行、尺寸和基线，与成片用的排版相同。没有可用浏览器或测量失败时返回 null */
+export async function measureCaptions(
+  items: ReadonlyArray<{ text?: string; style?: TextStyle }>,
+  projectWidth: number
+): Promise<CaptionLayout[] | null> {
+  if (!items.length) return [];
+  if (!findBrowser()) return null;
+  const pages = new Pages();
+  try {
+    const looks = items.map((i) => lookOf(i.text ?? '', i.style, projectWidth * CAPTION_MAX_WIDTH));
+    return await measureWith<CaptionLayout>(looks, pages, LAYOUT_EXT, READ_LAYOUT);
+  } catch {
+    return null;
+  } finally {
+    await pages.close();
+  }
 }
 
 function pngPath(p: Placed, rect: Rect): string {
@@ -586,7 +684,7 @@ export async function appendSubtitleLayers(
   }
   const pages = new Pages();
   try {
-    const looks = items.map((i) => lookOf(i.clip.text ?? '', i.clip.style, opts.projectWidth * 0.88));
+    const looks = items.map((i) => lookOf(i.clip.text ?? '', i.clip.style, opts.projectWidth * CAPTION_MAX_WIDTH));
     const placed = place(items, await measure(looks, pages), looks, opts);
     checkAbort(opts.signal);
     if (opts.frameTime !== undefined) {

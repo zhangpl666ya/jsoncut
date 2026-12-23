@@ -54,6 +54,7 @@ export default function App() {
     aiDiff,
     toast,
     syncError,
+    fileProblems,
     exportJob,
     exportProgress,
     lastExportPath,
@@ -1073,6 +1074,16 @@ export default function App() {
           >
             <X className="w-3.5 h-3.5" />
           </button>
+        </div>
+      )}
+
+      {fileProblems.length > 0 && (
+        <div role="alert" className="shrink-0 bg-amber-50 border-b border-amber-200 px-4 py-2 flex items-start gap-2 text-xs leading-5 text-amber-900">
+          <AlertCircle className="w-4 h-4 mt-0.5 text-amber-600 shrink-0" />
+          <span className="min-w-0 break-words">
+            工程文件里有 {fileProblems.length} 处写法不对，没能读进来：{fileProblems.slice(0, 3).join('；')}
+            {fileProblems.length > 3 && ' 等'}。在这里改动并保存时，会先把原文件另存为 .bak。
+          </span>
         </div>
       )}
 

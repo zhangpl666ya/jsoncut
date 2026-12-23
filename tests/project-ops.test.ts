@@ -23,6 +23,7 @@ import {
 } from '../server/project-ops.ts';
 import { getFfmpegPath } from '../server/ffmpeg.ts';
 import type { Clip, ProjectData } from '../src/types.ts';
+import { withSpeed } from '../src/utils/keyframes.ts';
 
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'jsoncut-ops-'));
 test.after(() => fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
@@ -158,6 +159,29 @@ test('代码镜头：改片段时长即改镜头时长；改画幅后产物不�
   const vertical = reframe(p, parseSize('9:16')).project;
   assert.equal(vertical.assets.sc.src, './.jsoncut/scenes/sc_1080x1920.mp4');
   assert.equal(reframe(vertical, parseSize('1:1')).project.assets.sc.src, './.jsoncut/scenes/sc_1080x1080.mp4');
+});
+
+test('改速度：时长和关键帧一起缩放，和界面里改速度一样', () => {
+  const p = sample();
+  const zoom = { scale: [{ t: 0, v: 1 }, { t: 4, v: 2 }] };
+  p.tracks[0].clips = [{ id: 'c1', assetId: 'v', start: 0, duration: 4, keyframes: zoom }, { id: 'c2', assetId: 'v', start: 4, duration: 2 }];
+  const times = (c: Clip) => c.keyframes?.scale?.map((k) => k.t);
+  const fast = updateClip(p, 'c1', { speed: 2 });
+  assert.deepEqual([byId(fast.project, 'c1').duration, times(byId(fast.project, 'c1'))], [2, [0, 2]]);
+  assert.deepEqual(byId(fast.project, 'c1'), withSpeed(p.tracks[0].clips[0], 2), '和界面用的是同一个函数');
+  assert.match(fast.summary, /时长随速度变为 2 秒/);
+  assert.equal(byId(updateClip(p, 'c1', { speed: 2 }, { ripple: true }).project, 'c2').start, 2, '后面的跟着挪');
+
+  // 改回原速就回到原样
+  assert.deepEqual(byId(updateClip(fast.project, 'c1', { speed: null } as never).project, 'c1'), p.tracks[0].clips[0]);
+  // 放慢后压到后一段要提示
+  assert.match(updateClip(p, 'c1', { speed: 0.5 }).summary, /与同轨片段「c2」时间重叠/);
+  // 同时写明的时长、关键帧照写的来；只写时长时关键帧仍跟着画面
+  assert.deepEqual([byId(updateClip(p, 'c1', { speed: 2, duration: 3 }).project, 'c1')].map((c) => [c.duration, times(c)]), [[3, [0, 2]]]);
+  const own = byId(updateClip(p, 'c1', { speed: 2, keyframes: { scale: [{ t: 1.5, v: 3 }] } }).project, 'c1');
+  assert.deepEqual([own.duration, times(own)], [2, [1.5]]);
+  assert.deepEqual(byId(updateClip(p, 'c1', { speed: 1 }).project, 'c1').duration, 4);
+  assert.throws(() => updateClip(p, 'c1', { speed: 0 }), /speed/);
 });
 
 test('splitClip / updateClip / removeClips', () => {

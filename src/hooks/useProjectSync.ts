@@ -9,6 +9,31 @@ import type {
   SceneRenderState,
   TimelineMarker,
 } from '../types.ts';
+import { ProjectSaver, type DiskProject, type PutResult } from '../utils/projectSaver.ts';
+
+/** 服务端给的整份工程 */
+interface ProjectPayload extends DiskProject {
+  path: string;
+  /** 文件里写错、没读进来的地方 */
+  problems?: string[];
+  mediaVersions?: Record<string, number>;
+  autoScores?: Record<string, string>;
+  sheetMarkers?: Record<string, TimelineMarker[]>;
+}
+
+const fileName = (file: string) => file.split(/[\\/]/).pop() ?? file;
+
+async function putProject(path: string, project: ProjectData, base: string): Promise<PutResult> {
+  const res = await fetch(`/api/project?path=${encodeURIComponent(path)}&base=${encodeURIComponent(base)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(project),
+  });
+  const data = await res.json().catch(() => null);
+  if (res.status === 409 && data?.project) return { newer: { project: data.project, version: data.version } };
+  if (!res.ok || !data?.version) throw new Error(data?.error || `HTTP ${res.status}`);
+  return { version: data.version };
+}
 
 function collectClipsMap(project: ProjectData | null): Map<string, Clip> {
   const map = new Map<string, Clip>();
@@ -151,6 +176,7 @@ export function useProjectSync() {
   const [aiDiff, setAiDiff] = useState<AiDiffSummary | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [syncError, setSyncError] = useState<string | null>(null);
+  const [fileProblems, setFileProblems] = useState<string[]>([]);
   const [exportJob, setExportJob] = useState<ExportJobState | null>(null);
   const [lastExportPath, setLastExportPath] = useState<string | null>(null);
 
@@ -161,10 +187,7 @@ export function useProjectSync() {
 
   const historyRef = useRef<ProjectData[]>([]);
   const futureRef = useRef<ProjectData[]>([]);
-  const projectRef = useRef<ProjectData | null>(null);
-  const projectPathRef = useRef<string>('');
   const lastAiBeforeRef = useRef<ProjectData | null>(null);
-  const saveTimerRef = useRef<number | null>(null);
   const toastTimerRef = useRef<number | null>(null);
   const aiDiffTimerRef = useRef<number | null>(null);
   const exportJobRef = useRef<ExportJobState | null>(null);
@@ -173,7 +196,6 @@ export function useProjectSync() {
   const exportClearTimerRef = useRef<number | null>(null);
   const lastTerminalExportIdRef = useRef<string | null>(null);
   const localMarksRef = useRef<number[]>([]);
-  const pendingSaveRef = useRef<(() => Promise<void>) | null>(null);
 
   const scheduleAiDiffDismiss = useCallback((ms = 6000) => {
     if (aiDiffTimerRef.current) window.clearTimeout(aiDiffTimerRef.current);
@@ -197,51 +219,76 @@ export function useProjectSync() {
     setSyncError(null);
   }, []);
 
-  const persistProject = useCallback((next: ProjectData, immediate = false) => {
-    const owner = projectPathRef.current;
-    const doSave = async () => {
-      setSaving(true);
-      try {
-        const res = await fetch(`/api/project?path=${encodeURIComponent(owner)}`, {
-          method: 'PUT',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(next),
-        });
-        if (!res.ok) {
-          const errData = await res.json().catch(() => null);
-          throw new Error(errData?.error || `HTTP ${res.status}`);
-        }
-        setSyncError(null);
-      } catch (err) {
-        const msg = (err as Error).message || '无法写入工程文件';
-        console.error('Failed to save project:', err);
-        setSyncError(`保存工程失败：${msg}`);
-      } finally {
-        setSaving(false);
-      }
-    };
+  /** 别处的改动并进来之后：更新画面、记进撤销历史，并说明 AI 改了什么 */
+  const onMerged = useCallback(
+    (merged: ProjectData, before: ProjectData) => {
+      const { summary, changedIds } = computeAiDiff(before, merged);
+      const now = Date.now();
+      localMarksRef.current = localMarksRef.current.filter((expiry) => expiry > now);
+      const isLocal = localMarksRef.current.shift() !== undefined || (summary !== null && isRecordingImport(summary, before, merged));
 
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    if (immediate) {
-      pendingSaveRef.current = null;
-      void doSave();
-    } else {
-      pendingSaveRef.current = doSave;
-      saveTimerRef.current = window.setTimeout(() => {
-        pendingSaveRef.current = null;
-        void doSave();
-      }, 180);
-    }
-  }, []);
+      historyRef.current = [...historyRef.current.slice(-49), before];
+      futureRef.current = [];
+      if (isLocal) {
+        // 旧摘要里的「撤销此次同步」会连这次自己的操作一起撤掉，收起它
+        setAiDiff(null);
+      } else if (summary) {
+        lastAiBeforeRef.current = before;
+        setAiDiff(summary);
+        scheduleAiDiffDismiss(6000);
+      } else {
+        showToast('已自动同步外部工程改动');
+      }
+      setProject(merged);
+      if (changedIds.size > 0) {
+        setChangedClipIds(changedIds);
+        window.setTimeout(() => setChangedClipIds(new Set()), 2500);
+      }
+    },
+    [scheduleAiDiffDismiss, showToast]
+  );
+
+  // 界面上的工程以 saver.current 为准，React 的 state 只管画出来
+  const saverRef = useRef<ProjectSaver | null>(null);
+  const mergedRef = useRef(onMerged);
+  mergedRef.current = onMerged;
+  const saver = (saverRef.current ??= new ProjectSaver({
+    put: putProject,
+    onMerged: (merged, before) => mergedRef.current(merged, before),
+    onSaving: setSaving,
+    onResult: (err) => {
+      if (err) console.error('Failed to save project:', err);
+      setSyncError(err ? `保存工程失败：${err.message || '无法写入工程文件'}` : null);
+    },
+  }));
 
   /** 让服务端在改工程之前拿到界面上还没落盘的编辑，否则会被覆盖掉 */
-  const flushSave = useCallback(async () => {
-    const save = pendingSaveRef.current;
-    if (!save) return;
-    pendingSaveRef.current = null;
-    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
-    await save();
+  const flushSave = useCallback(() => saver.flush(), [saver]);
+
+  const applyMedia = useCallback((data: Partial<ProjectPayload>) => {
+    if (data.mediaVersions) setMediaVersions(data.mediaVersions);
+    if (data.autoScores) setAutoScores(data.autoScores);
+    if (data.sheetMarkers) setSheetMarkers(data.sheetMarkers);
   }, []);
+
+  /** 换成另一个工程文件，或第一次读入 */
+  const showProject = useCallback(
+    (data: ProjectPayload) => {
+      // 打开工程时接口的回应和广播会各来一次，后到的那次不能冲掉刚做的改动
+      if (saver.path === data.path && saver.version === data.version) return applyMedia(data);
+      saver.open(data.path, data);
+      // 撤销历史是上一个工程的，留着会把它的内容写进这个文件
+      historyRef.current = [];
+      futureRef.current = [];
+      lastAiBeforeRef.current = null;
+      setAiDiff(null);
+      setProject(data.project);
+      setProjectPath(data.path);
+      setFileProblems(data.problems ?? []);
+      applyMedia(data);
+    },
+    [saver, applyMedia]
+  );
 
   /** 下一条 project:external-update 是本窗口自己触发的：能撤销，但不弹「AI 改动」摘要 */
   const markLocalAction = useCallback(() => {
@@ -329,54 +376,52 @@ export function useProjectSync() {
 
   const updateProject = useCallback(
     (updater: (prev: ProjectData) => ProjectData, options?: { recordHistory?: boolean; immediate?: boolean }) => {
-      const recordHistory = options?.recordHistory ?? true;
-      setProject((prev) => {
-        if (!prev) return prev;
-        const next = updater(prev);
-        if (recordHistory) {
-          historyRef.current = [...historyRef.current.slice(-49), prev];
-          futureRef.current = [];
-        }
-        projectRef.current = next;
-        persistProject(next, options?.immediate ?? false);
-        return next;
-      });
+      const prev = saver.current;
+      if (!prev) return;
+      const next = updater(prev);
+      if (next === prev) return;
+      if (options?.recordHistory ?? true) {
+        historyRef.current = [...historyRef.current.slice(-49), prev];
+        futureRef.current = [];
+      }
+      setProject(next);
+      saver.change(next, options?.immediate ?? false);
     },
-    [persistProject]
+    [saver]
   );
 
   const undo = useCallback(() => {
-    const prev = historyRef.current.pop();
-    if (!prev || !projectRef.current) return;
-    futureRef.current.push(projectRef.current);
-    projectRef.current = prev;
+    const current = saver.current;
+    const prev = current && historyRef.current.pop();
+    if (!prev) return;
+    futureRef.current.push(current);
     setProject(prev);
-    persistProject(prev, true);
+    saver.change(prev, true);
     showToast('已撤销', 1200);
-  }, [persistProject, showToast]);
+  }, [saver, showToast]);
 
   const redo = useCallback(() => {
-    const next = futureRef.current.pop();
-    if (!next || !projectRef.current) return;
-    historyRef.current.push(projectRef.current);
-    projectRef.current = next;
+    const current = saver.current;
+    const next = current && futureRef.current.pop();
+    if (!next) return;
+    historyRef.current.push(current);
     setProject(next);
-    persistProject(next, true);
+    saver.change(next, true);
     showToast('已重做', 1200);
-  }, [persistProject, showToast]);
+  }, [saver, showToast]);
 
   const revertLastAiEdit = useCallback(() => {
     const snapshot = lastAiBeforeRef.current;
-    if (!snapshot || !projectRef.current) return;
+    const current = saver.current;
+    if (!snapshot || !current) return;
     if (aiDiffTimerRef.current) window.clearTimeout(aiDiffTimerRef.current);
-    futureRef.current.push(projectRef.current);
-    projectRef.current = snapshot;
+    futureRef.current.push(current);
     lastAiBeforeRef.current = null;
     setProject(snapshot);
     setAiDiff(null);
-    persistProject(snapshot, true);
+    saver.change(snapshot, true);
     showToast('已撤销刚才的外部同步修改', 2200);
-  }, [persistProject, showToast]);
+  }, [saver, showToast]);
 
   const dismissAiDiff = useCallback(() => {
     if (aiDiffTimerRef.current) window.clearTimeout(aiDiffTimerRef.current);
@@ -396,21 +441,11 @@ export function useProjectSync() {
         showToast(data.error || '打开文件失败', 3500);
         return false;
       }
-      historyRef.current = [];
-      futureRef.current = [];
-      lastAiBeforeRef.current = null;
-      setAiDiff(null);
       setSyncError(null);
-      projectRef.current = data.project;
-      projectPathRef.current = data.path;
-      setProject(data.project);
-      setProjectPath(data.path);
-      if (data.mediaVersions) setMediaVersions(data.mediaVersions);
-      if (data.autoScores) setAutoScores(data.autoScores);
-      if (data.sheetMarkers) setSheetMarkers(data.sheetMarkers);
+      showProject(data);
       return true;
     },
-    [showToast, flushSave]
+    [showToast, flushSave, showProject]
   );
 
   const stopExportPolling = useCallback(() => {
@@ -604,7 +639,7 @@ export function useProjectSync() {
   const exportCapCut = useCallback(
     async (target: 'capcut' | 'jianying') => {
       try {
-        showToast('正在生成草稿（含滤镜片段代理）...', 2400);
+        showToast('正在生成草稿，会先等代码镜头和滤镜渲染完…', 120000);
         const res = await fetch('/api/capcut/export', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
@@ -664,13 +699,7 @@ export function useProjectSync() {
       })
       .then((data) => {
         setSyncError(null);
-        projectRef.current = data.project;
-        projectPathRef.current = data.path;
-        setProject(data.project);
-        setProjectPath(data.path);
-        if (data.mediaVersions) setMediaVersions(data.mediaVersions);
-        if (data.autoScores) setAutoScores(data.autoScores);
-        if (data.sheetMarkers) setSheetMarkers(data.sheetMarkers);
+        showProject(data);
       })
       .catch((err) => {
         console.error('Failed to load initial project:', err);
@@ -685,7 +714,7 @@ export function useProjectSync() {
         }
       })
       .catch(() => {});
-  }, [applyExportJobUpdate]);
+  }, [applyExportJobUpdate, showProject]);
 
   useEffect(() => {
     let ws: WebSocket | null = null;
@@ -707,53 +736,19 @@ export function useProjectSync() {
         try {
           const msg = JSON.parse(event.data);
           if (msg.type === 'project:external-update') {
-            const currentPath = projectPathRef.current;
-            const sameFile =
-              !currentPath ||
-              !msg.path ||
-              msg.path.toLowerCase() === currentPath.toLowerCase();
-
-            const prevProject = sameFile ? projectRef.current : null;
-            const { summary, changedIds } = computeAiDiff(prevProject, msg.project);
-
-            let isLocal = false;
-            if (sameFile) {
-              const now = Date.now();
-              localMarksRef.current = localMarksRef.current.filter((expiry) => expiry > now);
-              isLocal = localMarksRef.current.shift() !== undefined;
-              if (!isLocal && summary && prevProject) {
-                isLocal = isRecordingImport(summary, prevProject, msg.project);
-              }
-            }
-
-            if (prevProject) {
-              historyRef.current = [...historyRef.current.slice(-49), prevProject];
-              futureRef.current = [];
-              if (isLocal) {
-                // 旧摘要里的「撤销此次同步」会连这次自己的操作一起撤掉，收起它
-                setAiDiff(null);
-              } else if (summary) {
-                lastAiBeforeRef.current = prevProject;
-                setAiDiff(summary);
-                scheduleAiDiffDismiss(6000);
-              }
-            }
-            projectRef.current = msg.project;
-            projectPathRef.current = msg.path;
+            const data = msg as ProjectPayload;
             setSyncError(null);
-            setProject(msg.project);
-            setProjectPath(msg.path);
-            if (msg.mediaVersions) setMediaVersions(msg.mediaVersions);
-            if (msg.autoScores) setAutoScores(msg.autoScores);
-            if (msg.sheetMarkers) setSheetMarkers(msg.sheetMarkers);
-
-            if (changedIds.size > 0) {
-              setChangedClipIds(changedIds);
-              window.setTimeout(() => setChangedClipIds(new Set()), 2500);
+            if (saver.path.toLowerCase() === data.path.toLowerCase()) {
+              // 自己刚并过的版本不用再来一遍
+              if (!saver.receive(data)) localMarksRef.current.shift();
+              setFileProblems(data.problems ?? []);
+              applyMedia(data);
+            } else {
+              showProject(data);
             }
-            if (!summary && !isLocal) {
-              showToast('已自动同步外部工程改动');
-            }
+          } else if (msg.type === 'project:backup') {
+            setFileProblems([]);
+            showToast(`原来的 ${fileName(msg.path)} 有写错的内容，保存前已另存为 ${fileName(msg.backup)}`, 12000);
           } else if (msg.type === 'media:updated') {
             if (msg.mediaVersions) setMediaVersions(msg.mediaVersions);
             if (msg.autoScores) setAutoScores(msg.autoScores);
@@ -800,7 +795,7 @@ export function useProjectSync() {
       stopExportPolling();
       ws?.close();
     };
-  }, [showToast, scheduleAiDiffDismiss, applyExportJobUpdate, stopExportPolling, setRecordState, applySceneStates, refreshLiveStates]);
+  }, [showToast, saver, applyMedia, showProject, applyExportJobUpdate, stopExportPolling, setRecordState, applySceneStates, refreshLiveStates]);
 
   return {
     project,
@@ -814,6 +809,7 @@ export function useProjectSync() {
     aiDiff,
     toast,
     syncError,
+    fileProblems,
     exportJob,
     exportProgress,
     lastExportPath,

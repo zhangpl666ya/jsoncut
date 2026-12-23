@@ -1,6 +1,7 @@
 /**
  * 读工程给界面用：AI 直接改文件难免写错字段，不能因此整个窗口打不开。
  * 只补会让界面出错的地方，写对的原样保留；哪里写错由体检（validate.ts）报给 AI。
+ * 写错的内容读不进来，界面一保存就会从文件里消失，所以把它们列在 problems 里，由 project-store.ts 在覆盖前备份。
  */
 import type { ProjectData } from './types.ts';
 
@@ -25,6 +26,51 @@ function maybe(o: unknown, keys: string[]) {
 
 function text(o: Obj, key: string, fallback: string) {
   if (typeof o[key] !== 'string') o[key] = o[key] === undefined || o[key] === null || typeof o[key] === 'object' ? fallback : String(o[key]);
+}
+
+export interface LoadedProject {
+  project: ProjectData;
+  /** 文件里有、但没能读进来的内容，一条一句话 */
+  problems: string[];
+}
+
+const SHAPES: Array<[RegExp, string]> = [
+  [/^assets$/, 'assets 要是对象，写成 { "id": { "type", "src" } }'],
+  [/^annotations$/, 'annotations（批注）要是数组'],
+  [/^markers$/, 'markers 要是数组'],
+  [/^meta$/, 'meta 要是对象'],
+  [/^tracks\[\d+\]\.clips$/, 'clips 要是数组'],
+];
+
+const empty = (v: unknown) => v === undefined || v === null || v === '' || (typeof v === 'object' && Object.keys(v as object).length === 0);
+
+/** 原文 before 里有、读进来的 after 里没有的内容；at 是它在文件里的位置 */
+function dropped(before: unknown, after: unknown, at = ''): string[] {
+  if (empty(before)) return [];
+  if (Array.isArray(before) && Array.isArray(after)) {
+    // 列表里只会整项去掉不是对象的
+    const whole = before.length === after.length;
+    const rest = whole ? before : before.filter(isObj);
+    const gone = whole ? [] : before.flatMap((v, i) => (isObj(v) || empty(v) ? [] : [`${at}[${i}]`]));
+    return [...gone, ...rest.flatMap((v) => dropped(v, after[rest.indexOf(v)], `${at}[${before.indexOf(v)}]`))];
+  }
+  if (isObj(before) && isObj(after)) {
+    // id 重复时会改名，不算丢
+    return Object.keys(before).flatMap((k) => (k === 'id' && !empty(after.id) ? [] : dropped(before[k], after[k], at ? `${at}.${k}` : k)));
+  }
+  if (typeof before === 'object' || typeof after === 'object') return [at];
+  return before === after || String(before).trim() === String(after) || Number(before) === after ? [] : [at];
+}
+
+export function readProject(raw: string): LoadedProject {
+  const project = parseProject(raw);
+  const before = JSON.parse(raw.replace(/^\uFEFF/, '')) as Obj;
+  const problems = dropped(before, project).map((at) => {
+    const shape = SHAPES.find(([where]) => where.test(at))?.[1];
+    if (!shape) return `${at} 写法不对`;
+    return at.includes('.') ? `${at.slice(0, at.lastIndexOf('.'))} 的 ${shape}` : shape;
+  });
+  return { project, problems };
 }
 
 export function parseProject(raw: string): ProjectData {

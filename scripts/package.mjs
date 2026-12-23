@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { deflateRawSync } from 'node:zlib';
+import { staleExes } from './exe-stamp.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const fail = (msg) => {
@@ -31,6 +32,11 @@ const ffmpegVersion = platforms[`@ffmpeg-installer/${opts.platform}`];
 if (!ffmpegVersion) fail(`FFmpeg 没有 ${opts.platform} 版本`);
 for (const need of ['dist/index.html', 'dist-server/index.mjs', 'dist-server/cli.mjs']) {
   if (!fs.existsSync(path.join(root, need))) fail(`缺少 ${need}，请先运行 npm run build:all`);
+}
+
+if (opts.platform.startsWith('win32')) {
+  const stale = staleExes(root);
+  if (stale.length) fail(stale.join('\n'));
 }
 
 const stage = path.join(opts.out, 'JsonCut');

@@ -8,6 +8,7 @@ import os from 'node:os';
 import path from 'node:path';
 import type { AddressInfo } from 'node:net';
 import { getFfmpegPath, probeDurationSeconds } from '../server/ffmpeg.ts';
+import { isBuiltFrom, staleExes, stampOf } from '../scripts/exe-stamp.mjs';
 import * as rec from '../server/recorder.ts';
 import { handleRecordRoutes, isRecordingActive, resumeRecording, setMediaAdder } from '../server/routes/record.ts';
 import type { RouteContext } from '../server/routes/context.ts';
@@ -186,6 +187,28 @@ test('救回成片时把已录下的声音一起合进去；声音文件坏了�
   assert.match(info(bad), /Video: h264/);
 });
 
+test('录到一半编码失败、但录像已经封装好：照常进素材库，并注明只有前几秒', async () => {
+  project = emptyProject();
+  const outputPath = path.join(path.dirname(projectPath), 'recordings', 'diskfull.mp4');
+  fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+  // 录屏器在磁盘写满时留下的样子：成片在，残片已删，状态是出错
+  execFileSync(getFfmpegPath(), ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=s=160x120:r=10:d=2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', outputPath]);
+  const s = writeSession({ autoImport: true, projectPath, outputPath, startedAt: Date.now() - 3000 });
+  fs.writeFileSync(statusFile(s.recordingId), JSON.stringify({ status: 'error', error: 'FFmpeg 编码失败：No space left on device' }));
+  const { status, data } = await post('stop', {});
+  assert.equal(status, 200, data.error);
+  assert.equal(data.state.status, 'done');
+  assert.match(data.state.note, /录制中断，只有前 2 秒（FFmpeg 编码失败：No space left on device）/);
+  assert.deepEqual(Object.values(project.assets).map((a) => a.src), ['./recordings/diskfull.mp4']);
+
+  // 早先录的同名文件不能冒充这一场
+  const old = new Date(Date.now() - 60000);
+  fs.utimesSync(outputPath, old, old);
+  const next = writeSession({ outputPath, startedAt: Date.now() - 3000 });
+  fs.writeFileSync(statusFile(next.recordingId), '{"status":"error","error":"磁盘满了"}');
+  assert.deepEqual([(await rec.salvageRecording()).status, rec.getRecordingState().error], ['error', '磁盘满了']);
+});
+
 test('暂停和继续：等录制器生效后才返回；声音与提示透传给界面', async () => {
   assert.equal((await post('pause')).status, 409);
   const s = writeSession({ note: '会话提示' });
@@ -301,6 +324,31 @@ test('上传的不是视频时报中文错误且不留垃圾文件', async () =>
   assert.equal(res.status, 400);
   assert.match(((await res.json()) as any).error, /没有可用的视频/);
   assert.equal(fs.readdirSync(dir).length, count);
+});
+
+// ---------------- 仓库里的 exe ----------------
+test('app/ 里的 exe 是用现在的源码编译的；改了源码忘记重编能查出来', () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  assert.deepEqual(staleExes(root), []);
+
+  const [exe, source] = [path.join(tmp, 'x.exe'), path.join(tmp, 'x.cs')];
+  fs.writeFileSync(source, 'class A {\n}\n');
+  fs.writeFileSync(exe, `MZ...${stampOf(source)}...`);
+  assert.equal(isBuiltFrom(exe, source), true);
+  fs.writeFileSync(source, 'class A {\r\n}\r\n');
+  assert.equal(isBuiltFrom(exe, source), true, '只是换行符不同');
+  fs.writeFileSync(source, 'class B {\n}\n');
+  assert.equal(isBuiltFrom(exe, source), false);
+});
+
+test('传给录屏器的参数它都认识', { skip: !fs.existsSync(path.resolve(import.meta.dirname, '..', 'app', 'JsonCutRec.exe')) && '没有 exe' }, () => {
+  const root = path.resolve(import.meta.dirname, '..');
+  const exe = fs.readFileSync(path.join(root, 'app', 'JsonCutRec.exe'));
+  const code = fs.readFileSync(path.join(root, 'server', 'recorder.ts'), 'utf-8');
+  const block = code.slice(code.indexOf("'record', ...(windowId"), code.indexOf("child = spawn(await getNativeRecorder()"));
+  const flags = [...new Set([...block.matchAll(/'(--[a-z-]+)'/g)].map((m) => m[1]))];
+  assert.ok(flags.length >= 12, flags.join());
+  assert.deepEqual(flags.filter((f) => !exe.includes(Buffer.from(f, 'utf16le'))), []);
 });
 
 // ---------------- 真 X11 ----------------

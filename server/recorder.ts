@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
+import { isBuiltFrom } from '../scripts/exe-stamp.mjs';
 import { getFfmpegPath, probeDurationSeconds } from './ffmpeg.ts';
 import { ROOT_DIR, getDataDir, writeFileAtomic } from './paths.ts';
 import type { RecordableWindow, RecorderSupport, RecordingState } from './types.ts';
@@ -183,8 +184,9 @@ const CSC_DIR = () => path.join(process.env.WINDIR || 'C:\\Windows', 'Microsoft.
 
 async function getNativeRecorder(): Promise<string> {
   const shipped = path.join(ROOT_DIR, 'app', 'JsonCutRec.exe');
-  if (fs.existsSync(shipped)) return shipped;
   const source = path.join(ROOT_DIR, 'recorder', 'JsonCutRec.cs');
+  // 旧的 exe 会悄悄忽略它不认识的参数（录不到声音、不能暂停），所以和源码对不上就现场编译
+  if (fs.existsSync(shipped) && (!fs.existsSync(source) || isBuiltFrom(shipped, source))) return shipped;
   const hash = crypto.createHash('md5').update(fs.readFileSync(source)).digest('hex').slice(0, 10);
   const exe = path.join(getDataDir(), 'bin', `JsonCutRec-${hash}.exe`);
   if (fs.existsSync(exe)) return exe;
@@ -686,13 +688,27 @@ export function getRecordingState(): RecordingState {
   }
 }
 
-/** 录制进程被强杀（例如关掉 JsonCut 窗口）时，把已经录下的分片救成可用的 MP4 */
+/** 录制进程自己把残片封装好了才报错（例如磁盘写满）时，成片已经在那里；早先的同名文件不算 */
+const finishedBeforeFailing = (s: RecordingSession) => fs.existsSync(s.outputPath) && fs.statSync(s.outputPath).mtimeMs >= s.startedAt;
+
+/** 录制中断（被强杀、编码失败）时，把已经录下的救成可用的 MP4，当作录完了，并注明只有前面一段 */
 export async function salvageRecording(): Promise<RecordingState> {
   const state = getRecordingState();
   const s = getRecordingSession();
   if (!s || state.status !== 'error') return state;
+  const durationSec = (await remuxPart(s)) || (finishedBeforeFailing(s) ? await probeDurationSeconds(s.outputPath) : 0);
+  if (!durationSec) return state;
+  const reason = state.error ? `（${state.error.replace(/\s+/g, ' ').slice(0, 120)}）` : '';
+  const note = [state.note, `录制中断，只有前 ${Number(durationSec.toFixed(1))} 秒${reason}`].filter(Boolean).join('；');
+  const done: RecordingState = { ...baseState(s, 'done'), elapsedSec: durationSec, durationSec, note };
+  saveSession({ ...s, final: done });
+  return done;
+}
+
+/** 把残片封装成成片，返回时长；没有残片或封装不了返回 0 */
+async function remuxPart(s: RecordingSession): Promise<number> {
   const part = partFile(s.outputPath);
-  if (!fs.existsSync(part) || fs.statSync(part).size < 1024) return state;
+  if (!fs.existsSync(part) || fs.statSync(part).size < 1024) return 0;
   const audio = audioPartFile(s.outputPath);
   const remux = (sound: string[]) =>
     run(getFfmpegPath(), ['-nostdin', '-y', '-loglevel', 'error', '-i', part, ...sound, '-c', 'copy', '-movflags', '+faststart', s.outputPath], 120000);
@@ -702,12 +718,10 @@ export async function salvageRecording(): Promise<RecordingState> {
   }
   if (!res.ok) res = await remux([]);
   const durationSec = res.ok ? await probeDurationSeconds(s.outputPath) : 0;
-  if (!durationSec) return state;
+  if (!durationSec) return 0;
   fs.rmSync(part, { force: true });
   fs.rmSync(audio, { force: true });
-  const done: RecordingState = { ...baseState(s, 'done'), elapsedSec: durationSec, durationSec };
-  saveSession({ ...s, final: done });
-  return done;
+  return durationSec;
 }
 
 async function waitUntilEnded(timeoutMs: number, onTick?: (state: RecordingState) => void): Promise<RecordingState> {

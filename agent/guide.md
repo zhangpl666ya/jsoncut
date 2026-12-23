@@ -71,7 +71,7 @@ jsoncut reframe 9:16 -o vertical.json  # 另存竖版；不带 -o 会改当前�
 - 时间单位秒；坐标以画布中心为 (0,0)，y 向下，单位是工程像素。
 - 结构：`meta{title,width,height,fps,background}`、`assets{id:{type,src,duration}}`、`tracks[{id,type,name,clips[]}]`、`annotations[]`。
 - 轨道 `type`：`video`（视频和图片）、`text`、`audio`。多条视频轨后者盖前者，字幕在最上层。
-- 片段：`id start duration`，素材类另有 `assetId trimStart speed(0.25-4) volume(0-1.5) fadeIn fadeOut`。
+- 片段：`id start duration`，素材类另有 `assetId trimStart speed(0.25-4) volume(0-1.5) fadeIn fadeOut`。用 `jsoncut set` 改 `speed` 时，时长和关键帧跟着缩放；直接改文件要自己算。
 - `transform {x,y,scale,rotation,opacity}`：视频 `scale:1` 是完整放进画布。
 - `transitionIn {type: dissolve|flash|fadeblack, duration}`。
 - `keyframes {scale:[{t,v,ease}], x, y, rotation, opacity, volume}`：`t` 是片段内的秒，`ease` 说的是怎么走到这个点（`easeInOut` 默认、`linear`、`hold` 突变）。写了关键帧的参数不再看 `transform` / `volume`。放大到 k 倍并让画面里 (px,py) 处居中：`x=-px*k`，`y=-py*k`。

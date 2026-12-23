@@ -91,11 +91,11 @@ jsoncut doctor
 | `src/types.ts` | 工程与接口的全部类型 |
 | `src/App.tsx` | 顶层状态、播放驱动、全局快捷键、桌面壳消息 |
 | `src/hooks/usePlaybackClock.ts` | ref + 订阅时钟、±10s 挂载窗口、Web Audio 增益、A/V 纠偏 |
-| `src/hooks/useProjectSync.ts` | HTTP/WS 同步、保存防抖、撤销栈、AI 改动摘要、导出状态 |
+| `src/hooks/useProjectSync.ts` | HTTP/WS 同步、撤销栈、AI 改动摘要、导出状态；保存与合并在 `src/utils/projectSaver.ts`、`mergeProject.ts` |
 | `src/components/` | TopBar、ProjectMenu（切换工程）、LeftPanel（素材 / 镜头 / 文字 / 效果 / 批注各一个面板）、PreviewCanvas、Inspector（只管选中片段，控件在 `fields.tsx`）、Timeline 与各弹窗 |
-| `src/utils/` | 时间轴纯函数；关键帧取值与编辑（`keyframes.ts`）、蒙版形状（`mask.ts`）、切片段（`clipSlice.ts`）；字幕样式与动画公式（`captionPresets.ts`、`captionStyle.ts`、`textAnimation.ts`，服务端也引用） |
+| `src/utils/` | 时间轴纯函数；关键帧取值与编辑（`keyframes.ts`）、蒙版形状（`mask.ts`）、切片段（`clipSlice.ts`）；淡入淡出（`fades.ts`）；字幕样式与动画公式（`captionPresets.ts`、`captionStyle.ts`、`textAnimation.ts`）。服务端也引用 |
 | `server/index.ts` | HTTP + `/ws`、工程与素材监听、本机访问守卫、挂载功能路由 |
-| `server/load-project.ts` | 读工程给界面用：补好写坏的字段，免得窗口打不开 |
+| `server/load-project.ts`、`project-store.ts` | 读工程给界面用：补好写坏的字段，免得窗口打不开，并列出没读进来的内容；保存时的版本检查与备份 |
 | `server/recent.ts` | 最近工程列表：封面、改名、复制 |
 | `server/routes/` | `record.ts`、`scenes.ts`、`ai.ts`，约定见 `context.ts` |
 | `server/project-ops.ts` | 编辑纯函数（CLI / MCP / HTTP 共用） |
@@ -106,12 +106,14 @@ jsoncut doctor
 | `server/recorder.ts`、`recorder/` | 录屏接口；Windows 录屏器源码与构建脚本 |
 | `server/browser.ts`、`paths.ts` | 无头浏览器 CDP 客户端；目录、版本、`server.json` |
 | `server/aisound.ts`、`jsonsound-export.ts` | JsonSound 双向联动 |
-| `server/capcut.ts`、`draft-parts.ts` | 剪映 / CapCut 草稿；其中的关键帧、蒙版、转场 |
+| `server/capcut.ts`、`draft-parts.ts`、`draft-text.ts` | 剪映 / CapCut 草稿；其中的关键帧、蒙版、转场；字幕。字段对应和已知差别见 `docs/capcut-draft.md` |
+| `server/color.ts` | CSS 颜色解析，成片和草稿共用 |
 | `cli/index.ts`、`commands/`、`help.ts` | 命令解析、各命令、帮助文案 |
 | `cli/mcp.ts`、`client.ts`、`project-file.ts` | MCP stdio 服务；连接/拉起服务与开窗；找工程与读写 |
 | `cli/agents.ts`、`agent/` | 写入各 AI 记忆；`memory.md`、`SKILL.md`、`guide.md` |
 | `app/JsonCut.cs`、`build-app.ps1` | WinForms + WebView2 桌面壳 |
 | `install.ps1`、`install.sh`、`scripts/package.mjs` | 安装与发行打包 |
+| `scripts/exe-stamp.mjs`、`scripts/capcut-lab/` | 核对 `app/` 里的 exe 和源码是否一致；在 CapCut 里实测草稿的工具 |
 
 改命令时同步 `cli/help.ts`、`agent/guide.md`，常用命令变了还要改 `agent/memory.md`（保持 15 行内，它每次对话都占上下文）。
 
@@ -119,8 +121,9 @@ jsoncut doctor
 
 JSON，失败返回 4xx/5xx + `{ error }`。
 
-- WS `/ws`：`project:external-update`、`project:error`、`media:updated`、`export:progress`、`record:state`、`scene:state`
+- WS `/ws`：`project:external-update`、`project:error`、`project:backup`、`media:updated`、`export:progress`、`record:state`、`scene:state`
 - 工程：`GET /api/health`、`GET|PUT /api/project`、`POST /api/project/open|create`、`GET /api/projects/recent`、`POST /api/projects/recent/remove`、`POST /api/projects/rename|duplicate`、`GET /api/project/check`
+- 保存：`PUT /api/project?path=&base=<版本>`，磁盘上已经是别的版本时回 409 和最新的工程，由界面合并后重存；不带 `base` 就直接写。别处 3 秒内写回一份完全不含界面刚存改动的内容，按“它读的是旧文件”处理，界面的改动会补回去（`src/utils/projectSaver.ts` 的 `baseOf`）
 - 素材：`GET /api/media`、`GET /api/media/versions`、`POST /api/media/import`、`GET /api/frame|thumbnails|waveform`、`POST /api/proxy`、`GET /api/assets/status`、`POST /api/assets/prune`
 - 编辑：`POST /api/ops/subtitles|silence|reframe`、`GET /api/ops/srt`
 - 渲染自查：`GET /api/render/frame?t=&w=`、`GET /api/render/sheet?count=`
@@ -149,10 +152,11 @@ powershell -ExecutionPolicy Bypass -File recorder/build.ps1    # Windows：app/J
 - `bin/jsoncut.mjs` 与 `JsonCut.exe` 跑的是 `dist-server/`：改了 `server/` 或 `cli/` 要 `npm run build:server` 才生效。
 - **本机访问守卫**：服务只监听 127.0.0.1，并校验 `Host`、`Origin`（必须同端口）、`Sec-Fetch-Site`（`/ws` 同样）。新接口不要绕过它；用脚本请求时 Host 必须是本机名，带代理的环境记得对本机不走代理。
 - **工程可能写坏**：AI 会直接改文件。片段、素材上新增必填或会参与计算的字段时，在 `load-project.ts` 里补默认值，在 `validate.ts` 里报出来；界面最外层还有 `CrashGuard` 兜底。
-- 写工程文件用 `writeFileAtomic`，避免监听方读到半截 JSON。
+- 写工程文件用 `writeFileAtomic`，避免监听方读到半截 JSON。界面改工程只走 `useProjectSync`，不要另写保存：AI 可能正在改同一个文件。
+- **`app/` 里的 exe 是编译好放进仓库的**：改了 `app/JsonCut.cs` 或 `recorder/JsonCutRec.cs` 要重新编译并一起提交，否则测试和打包会报「对不上」。
 - **FFmpeg 可能很旧**（Windows 附带版本约 2018 年）：不用 `xfade`、`amix normalize`、`-fps_mode` 这类新特性，用前先确认版本。
-- **预览与导出要一致**：字幕样式与动画两边共用 `src/utils/`；关键帧（和 motion）取值只在 `src/utils/keyframes.ts`，成片用 `server/keyframe-expr.ts` 把同一公式写成 FFmpeg 表达式，改一边必须改另一边；蒙版两边都从 `src/utils/mask.ts` 的 `maskGeometry` 来；转场的公式在 `PreviewCanvas.tsx` 和 `server/ffmpeg.ts` 各有一份，同理。单帧、联系表与成片走同一个 `buildComposition`。
-- **剪映 / CapCut 草稿**：定位是「看和微调」，精修交给剪映，所以片段上新增任何属性都要考虑怎么带进草稿，带不过去的写进导出结果的 `notes`。格式没有官方文档，改之前先看 `draft-parts.ts` 开头的说明；拿不准的写法不要硬猜。
+- **预览与导出要一致**：字幕样式与动画两边共用 `src/utils/`；关键帧（和 motion）取值只在 `src/utils/keyframes.ts`，成片用 `server/keyframe-expr.ts` 把同一公式写成 FFmpeg 表达式，改一边必须改另一边；蒙版两边都从 `src/utils/mask.ts` 的 `maskGeometry` 来；淡入淡出只在 `fades.ts`；转场的公式在 `PreviewCanvas.tsx` 和 `server/ffmpeg.ts` 各有一份，同理。单帧、联系表与成片走同一个 `buildComposition`。
+- **剪映 / CapCut 草稿**：定位是「看和微调」，精修交给剪映，所以片段上新增任何属性都要考虑怎么带进草稿，带不过去的写进导出结果的 `notes`。格式没有官方文档，改之前先看 `docs/capcut-draft.md`；拿不准的写法用 `scripts/capcut-lab/` 在 CapCut 里量，不要硬猜。
 - **字幕回退**：没有可用浏览器时改用 FFmpeg `drawtext`，圆角、对齐等与预览有差异。
 - **代码镜头不可信**：打开工程就会运行里面的 HTML，工程可能来自别人。页面只经 `scene-host.ts` 取文件（工程目录、HTML 所在目录，别处只放行图片、音视频与字体）；不要改回 `file://` 或给浏览器加放宽文件访问的参数。
 - **代码镜头**：时间只由渲染器推进；`window.seek(t)` 会被多页并行、跳帧调用，必须是纯函数。渲染行为变化时递增 `ENGINE_VERSION` 让缓存失效。

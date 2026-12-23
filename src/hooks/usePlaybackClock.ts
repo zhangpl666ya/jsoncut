@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import type { Clip, Track } from '../types.ts';
+import { fadeLevel, fadesOf } from '../utils/fades.ts';
 import { paramAt } from '../utils/keyframes.ts';
 
 export interface PlaybackClock {
@@ -105,17 +106,8 @@ export function computeClipEffectiveGain(
   }
 
   const localT = timeSec - clip.start;
-  let gain = Math.max(0, Math.min(1.5, paramAt(clip as Clip, 'volume', localT)));
-
-  if (clip.fadeIn && clip.fadeIn > 0 && localT < clip.fadeIn) {
-    gain *= Math.max(0, Math.min(1, localT / clip.fadeIn));
-  }
-  if (clip.fadeOut && clip.fadeOut > 0 && clip.duration - localT < clip.fadeOut) {
-    gain *= Math.max(0, Math.min(1, (clip.duration - localT) / clip.fadeOut));
-  }
-
-  gain = Math.max(0, Math.min(1.5, gain));
-  return { gain, muted: false };
+  const volume = Math.max(0, Math.min(1.5, paramAt(clip as Clip, 'volume', localT)));
+  return { gain: volume * fadeLevel(fadesOf(clip), clip.duration, localT), muted: false };
 }
 
 /** 停住、拖动播放头时：差一点也要对准 */

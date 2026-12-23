@@ -10,6 +10,7 @@ import {
   type PlaybackClock,
 } from '../hooks/usePlaybackClock.ts';
 import { captionBoxStyle } from '../utils/captionStyle.ts';
+import { fadeLevel, pictureFadesOf } from '../utils/fades.ts';
 import { localTime, paramAt, setParams, transformAt } from '../utils/keyframes.ts';
 import { registerPlayhead } from '../utils/playhead.ts';
 import { isSceneBusy, useSceneStates } from '../utils/sceneStore.ts';
@@ -269,12 +270,8 @@ function computeClipVisualStyle(
       blackDipOpacity = Math.max(0, (1 - localT / transDur) * 0.9);
     } else if (transType === 'flash' && transDur > 0.01 && localT < transDur) {
       flashOpacity = Math.max(0, (1 - localT / transDur) * 0.85);
-    } else if (clip.fadeIn && clip.fadeIn > 0 && localT < clip.fadeIn) {
-      opacity *= Math.max(0, localT / clip.fadeIn);
     }
-    if (clip.fadeOut && clip.fadeOut > 0 && clip.duration - localT < clip.fadeOut) {
-      opacity *= Math.max(0, (clip.duration - localT) / clip.fadeOut);
-    }
+    opacity *= fadeLevel(pictureFadesOf(clip), clip.duration, localT);
   }
 
   return {

@@ -37,7 +37,7 @@ import {
   renameProjectFile,
   touchRecentProject,
 } from './recent.ts';
-import { parseProject } from './load-project.ts';
+import { loadStored, newerOnDisk, saveProject, type StoredProject } from './project-store.ts';
 import { addMedia, createProject } from './project-ops.ts';
 import type { RouteContext, RouteHandler } from './routes/context.ts';
 import { handleRecordRoutes, isRecordingActive, resumeRecording } from './routes/record.ts';
@@ -233,35 +233,34 @@ function broadcast(payload: unknown) {
   }
 }
 
-function readActiveProject(): ProjectData {
-  const raw = fs.readFileSync(activeProjectPath, 'utf-8');
-  return parseProject(raw);
-}
+const readActive = (): StoredProject => loadStored(fs.readFileSync(activeProjectPath, 'utf-8'));
+const readActiveProject = (): ProjectData => readActive().project;
 
-function writeActiveProject(data: ProjectData): string {
-  const formatted = JSON.stringify(data, null, 2) + '\n';
-  lastWrittenContent = formatted;
-  hasProjectParseError = false;
-  fs.writeFileSync(activeProjectPath, formatted, 'utf-8');
-  touchRecentProject(activeProjectPath);
-  return formatted;
-}
-
-function broadcastProject(project: ProjectData, mediaState = inspectProjectMedia(project)) {
-  broadcast({
-    type: 'project:external-update',
-    project,
-    path: activeProjectPath,
-    mediaVersions: mediaState.mediaVersions,
-    autoScores: mediaState.autoScores,
-    sheetMarkers: mediaState.sheetMarkers,
-    timestamp: Date.now(),
+function writeActiveProject(data: ProjectData): { version: string; backup: string | null } {
+  const { version, backup } = saveProject(activeProjectPath, data, (file, content) => {
+    lastWrittenContent = content;
+    hasProjectParseError = false;
+    fs.writeFileSync(file, content, 'utf-8');
   });
+  if (backup) broadcast({ type: 'project:backup', path: activeProjectPath, backup });
+  touchRecentProject(activeProjectPath);
+  return { version, backup };
+}
+
+/** 界面要的整份工程：内容、它的版本、没读进来的地方，以及素材状态 */
+function snapshot({ project, version, problems }: StoredProject) {
+  const { mediaVersions, autoScores, sheetMarkers } = inspectProjectMedia(project);
+  return { project, version, problems, path: activeProjectPath, mediaVersions, autoScores, sheetMarkers };
+}
+
+function broadcastProject(stored: StoredProject) {
+  broadcast({ type: 'project:external-update', ...snapshot(stored), timestamp: Date.now() });
 }
 
 function openProject(absPath: string) {
   const content = fs.readFileSync(absPath, 'utf-8');
-  const project = parseProject(content);
+  const stored = loadStored(content);
+  const { project } = stored;
   activeProjectPath = absPath;
   lastWrittenContent = content;
   hasProjectParseError = false;
@@ -269,9 +268,8 @@ function openProject(absPath: string) {
   attachWatcher();
   attachMediaWatchers(project);
   publishRuntimeInfo();
-  const mediaState = inspectProjectMedia(project);
-  broadcastProject(project, mediaState);
-  return { project, mediaState };
+  broadcastProject(stored);
+  return snapshot(stored);
 }
 
 let listeningPort = 0;
@@ -316,9 +314,9 @@ function attachWatcher() {
           }
           return;
         }
-        let project: ProjectData;
+        let stored: StoredProject;
         try {
-          project = parseProject(content);
+          stored = loadStored(content);
         } catch (parseErr) {
           hasProjectParseError = true;
           const message = (parseErr as Error).message || 'Invalid JSON';
@@ -333,18 +331,9 @@ function attachWatcher() {
         }
         hasProjectParseError = false;
         lastWrittenContent = content;
-        attachMediaWatchers(project);
-        const mediaState = inspectProjectMedia(project);
+        attachMediaWatchers(stored.project);
         console.log(`[JsonCut] External edit detected -> hot reloading ${targetName}`);
-        broadcast({
-          type: 'project:external-update',
-          project,
-          path: activeProjectPath,
-          mediaVersions: mediaState.mediaVersions,
-          autoScores: mediaState.autoScores,
-          sheetMarkers: mediaState.sheetMarkers,
-          timestamp: Date.now(),
-        });
+        broadcastProject(stored);
       } catch (err) {
         console.warn('[JsonCut] Watcher read error:', (err as Error).message);
       }
@@ -375,9 +364,9 @@ const routeContext: RouteContext = {
   getProjectPath: () => activeProjectPath,
   readProject: readActiveProject,
   commitProject(project) {
-    writeActiveProject(project);
+    const { version } = writeActiveProject(project);
     attachMediaWatchers(project);
-    broadcastProject(project);
+    broadcastProject({ project, version, problems: [] });
   },
   openProject(absPath) {
     openProject(absPath);
@@ -566,15 +555,7 @@ async function start() {
       }
 
       if (url.pathname === '/api/project' && req.method === 'GET') {
-        const project = readActiveProject();
-        const mediaState = inspectProjectMedia(project);
-        sendJson(res, 200, {
-          project,
-          path: activeProjectPath,
-          mediaVersions: mediaState.mediaVersions,
-          autoScores: mediaState.autoScores,
-          sheetMarkers: mediaState.sheetMarkers,
-        });
+        sendJson(res, 200, snapshot(readActive()));
         return;
       }
 
@@ -593,16 +574,18 @@ async function start() {
         const raw = await readBody(req);
         const parsed = JSON.parse(raw) as ProjectData;
         // 界面还没存完就切走了工程：改动要落回它原来的文件，不能写进新工程
-        const intended = url.searchParams.get('path');
-        if (intended && path.resolve(intended) !== path.resolve(activeProjectPath)) {
-          if (!isRecentProject(intended)) throw new Error('当前工程已切换，刚才的改动没有写入。');
-          writeFileAtomic(path.resolve(intended), JSON.stringify(parsed, null, 2) + '\n');
-          sendJson(res, 200, { ok: true, path: path.resolve(intended) });
+        const intended = path.resolve(url.searchParams.get('path') || activeProjectPath);
+        const active = intended === path.resolve(activeProjectPath);
+        if (!active && !isRecentProject(intended)) throw new Error('当前工程已切换，刚才的改动没有写入。');
+        // 界面这次改动是在旧版本上做的，直接写会盖掉别人刚写的内容：退回去让它并好再存
+        const newer = await newerOnDisk(intended, url.searchParams.get('base'));
+        if (newer) {
+          sendJson(res, 409, { error: '工程文件刚被别处改过', ...newer });
           return;
         }
-        writeActiveProject(parsed);
-        attachMediaWatchers(parsed);
-        sendJson(res, 200, { ok: true, path: activeProjectPath });
+        const { version, backup } = active ? writeActiveProject(parsed) : saveProject(intended, parsed, writeFileAtomic);
+        if (active) attachMediaWatchers(parsed);
+        sendJson(res, 200, { ok: true, path: intended, version, backup });
         return;
       }
 
@@ -614,14 +597,7 @@ async function start() {
           sendJson(res, 404, { error: `文件不存在: ${resolved}` });
           return;
         }
-        const { project, mediaState } = openProject(resolved);
-        sendJson(res, 200, {
-          project,
-          path: activeProjectPath,
-          mediaVersions: mediaState.mediaVersions,
-          autoScores: mediaState.autoScores,
-          sheetMarkers: mediaState.sheetMarkers,
-        });
+        sendJson(res, 200, openProject(resolved));
         return;
       }
 
@@ -643,7 +619,7 @@ async function start() {
           const renamed = renameProjectFile(target, body.title ?? '');
           if (target === path.resolve(activeProjectPath)) {
             writeActiveProject(renamed);
-            broadcastProject(renamed);
+            broadcastProject(readActive());
           }
         }
         sendJson(res, 200, { ok: true, items: listRecentProjects(activeProjectPath), created });
@@ -752,13 +728,7 @@ async function start() {
           else removed++;
         }
         const nextProject: ProjectData = { ...project, assets: nextAssets };
-        writeActiveProject(nextProject);
-        broadcast({
-          type: 'project:external-update',
-          project: nextProject,
-          path: activeProjectPath,
-          timestamp: Date.now(),
-        });
+        routeContext.commitProject(nextProject);
         sendJson(res, 200, { ok: true, removed, project: nextProject });
         return;
       }
@@ -774,18 +744,7 @@ async function start() {
         const opts = JSON.parse(raw);
         const current = readActiveProject();
         const result = await importJsonSoundIntoProject(current, opts);
-        writeActiveProject(result.project);
-        attachMediaWatchers(result.project);
-        const mediaState = inspectProjectMedia(result.project);
-        broadcast({
-          type: 'project:external-update',
-          project: result.project,
-          path: activeProjectPath,
-          mediaVersions: mediaState.mediaVersions,
-          autoScores: mediaState.autoScores,
-          sheetMarkers: mediaState.sheetMarkers,
-          timestamp: Date.now(),
-        });
+        routeContext.commitProject(result.project);
         sendJson(res, 200, {
           ok: true,
           project: result.project,
@@ -922,8 +881,13 @@ async function start() {
       if (url.pathname === '/api/capcut/export' && req.method === 'POST') {
         const raw = await readBody(req);
         const body = raw ? (JSON.parse(raw) as { target?: 'capcut' | 'jianying' }) : {};
-        const project = readActiveProject();
-        const projectDir = path.dirname(activeProjectPath);
+        const projectPath = activeProjectPath;
+        const projectDir = path.dirname(projectPath);
+        // 没渲好的代码镜头还没有文件，不等就会从草稿里消失；窗口关了就不等了
+        const abort = new AbortController();
+        res.on('close', () => abort.abort());
+        const project = await settleScenes(routeContext, abort.signal, () => {});
+        if (activeProjectPath !== projectPath) throw new Error('等代码镜头渲染时换了工程，没有导出，请重新导出');
         const result = await exportProjectToCapCutDraft(
           project,
           projectDir,

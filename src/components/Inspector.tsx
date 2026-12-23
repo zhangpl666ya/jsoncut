@@ -23,9 +23,9 @@ import {
   localTime,
   paramAt,
   setParams,
-  stretchKeyframes,
   TRANSFORM_PARAMS,
   transformAt,
+  withSpeed,
 } from '../utils/keyframes.ts';
 import { pictureSize } from '../utils/mask.ts';
 import { CaptionAnimation, CaptionPresets } from './CaptionControls.tsx';
@@ -252,11 +252,7 @@ export function Inspector({
   const setStyle = (patch: Partial<TextStyle>) =>
     update(`style.${Object.keys(patch).join()}`, (c) => ({ ...c, style: { ...c.style, ...patch } }));
 
-  const setSpeed = (speed: number) =>
-    update('speed', (c) => {
-      const duration = Math.max(0.2, Number((c.duration * ((c.speed ?? 1) / speed)).toFixed(2)));
-      return stretchKeyframes({ ...c, speed, duration }, duration / c.duration);
-    });
+  const setSpeed = (speed: number) => update('speed', (c) => withSpeed(c, speed));
 
   const picture = (
     <>

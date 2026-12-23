@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { parseColorToFfmpeg, probeMedia } from './ffmpeg.ts';
+import { parseColor } from './color.ts';
+import { probeMedia } from './ffmpeg.ts';
 import { ROOT_DIR } from './paths.ts';
 import { MASK_PARAMS, parseKeyframes } from '../src/utils/keyframes.ts';
 import { assertMask } from '../src/utils/mask.ts';
@@ -70,7 +71,7 @@ async function inspect(project: unknown, projectDir: string, add: Add): Promise<
   const height = isNum(meta.height) && meta.height > 0 ? meta.height : 1080;
   const fps = isNum(meta.fps) && meta.fps > 0 ? meta.fps : 30;
 
-  if (meta.background !== undefined && (typeof meta.background !== 'string' || !parseColorToFfmpeg(meta.background, ''))) {
+  if (meta.background !== undefined && (typeof meta.background !== 'string' || !parseColor(meta.background))) {
     add('warn', 'invalid-background', `画布背景色「${String(meta.background)}」无法识别，导出时会用白色`, '写成 "#0f172a" 这样的十六进制颜色');
   }
 

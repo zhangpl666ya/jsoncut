@@ -5,8 +5,10 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ffmpegInstaller from '@ffmpeg-installer/ffmpeg';
+import { fadesOf, pictureFadesOf } from '../src/utils/fades.ts';
 import { bakeMotion, keyframesOf, MASK_PARAMS, paramAt, transformAt } from '../src/utils/keyframes.ts';
 import { isMoving, movingFilter, paramExpr } from './keyframe-expr.ts';
+import { parseColorToFfmpeg } from './color.ts';
 import { drawMask } from './mask-image.ts';
 import { getDataDir } from './paths.ts';
 import {
@@ -903,24 +905,6 @@ function wrapDrawtextText(
   return resultLines.join('\n');
 }
 
-export function parseColorToFfmpeg(color: string | undefined, fallback = 'white'): string {
-  if (!color) return fallback;
-  if (color === 'transparent') return 'black@0.0';
-  const rgba = color.match(/rgba?\(\s*([\d.]+)\s*,\s*([\d.]+)\s*,\s*([\d.]+)(?:\s*,\s*([\d.]+))?\s*\)/i);
-  if (rgba) {
-    const hex = [rgba[1], rgba[2], rgba[3]]
-      .map((n) => Math.max(0, Math.min(255, Math.round(Number(n)))).toString(16).padStart(2, '0'))
-      .join('');
-    const alpha = rgba[4] !== undefined ? Number(rgba[4]) : 1;
-    return `0x${hex}@${alpha.toFixed(2)}`;
-  }
-  const hex = color.trim().match(/^#([0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})$/i)?.[1];
-  // FFmpeg 不认 #000 这样的简写
-  if (hex) return `0x${hex.length < 6 ? hex.replace(/./g, '$&$&') : hex}`;
-  // 剩下的只放行颜色名；渐变、hsl() 等写法交给 FFmpeg 会让整个导出失败
-  return /^[a-z]+$/i.test(color.trim()) ? color.trim() : fallback;
-}
-
 function findSystemFont(): string {
   const candidates = [
     'C:/Windows/Fonts/msyh.ttc',
@@ -1134,21 +1118,17 @@ export async function buildComposition(
     if (!fading && opacity < 0.999) place += `,format=rgba,colorchannelmixer=aa=${opacity.toFixed(2)}`;
 
     const vFades: string[] = [];
+    const fades = pictureFadesOf(clip);
     const transType = clip.transitionIn?.type ?? 'none';
     const transDur = Math.min(clip.duration, Math.max(0, clip.transitionIn?.duration ?? 0));
     if (transType === 'dissolve' && transDur > 0.01) {
       vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:alpha=1`);
     } else if (transType === 'fadeblack' && transDur > 0.01) {
-      vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:color=black`);
-    } else if (clip.fadeIn && clip.fadeIn > 0) {
-      vFades.push(`fade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}:alpha=1`);
+      // 写成纯黑时，FFmpeg 会把 RGBA 画面的透明度也一起淡掉，露出下面的底色；差一级的黑走另一条路，只变颜色
+      vFades.push(`fade=t=in:st=0:d=${transDur.toFixed(3)}:color=0x000001`);
     }
-    if (clip.fadeOut && clip.fadeOut > 0) {
-      const outSt = Math.max(0, clip.duration - clip.fadeOut);
-      vFades.push(
-        `fade=t=out:st=${outSt.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}:alpha=1`
-      );
-    }
+    if (fades.in > 0) vFades.push(`fade=t=in:st=0:d=${fades.in.toFixed(3)}:alpha=1`);
+    if (fades.out > 0) vFades.push(`fade=t=out:st=${(clip.duration - fades.out).toFixed(3)}:d=${fades.out.toFixed(3)}:alpha=1`);
     const vFadeStr = vFades.length ? `,${vFades.join(',')}` : '';
 
     // 要停在末帧的片段先截到自身时长，免得多解码出来的画面继续走
@@ -1275,13 +1255,9 @@ function audioChain(graph: FilterGraph, inputIndex: number, clip: Clip, speed: n
   const label = `ac${graph.seq++}`;
   const tempoPart = Math.abs(speed - 1) > 0.005 ? `,${buildAtempoChain(speed)}` : '';
   const fades: string[] = [];
-  if (clip.fadeIn && clip.fadeIn > 0) {
-    fades.push(`afade=t=in:st=0:d=${Math.min(clip.duration, clip.fadeIn).toFixed(3)}`);
-  }
-  if (clip.fadeOut && clip.fadeOut > 0) {
-    const outStart = Math.max(0, clip.duration - clip.fadeOut);
-    fades.push(`afade=t=out:st=${outStart.toFixed(3)}:d=${Math.min(clip.duration, clip.fadeOut).toFixed(3)}`);
-  }
+  const lengths = fadesOf(clip);
+  if (lengths.in > 0) fades.push(`afade=t=in:st=0:d=${lengths.in.toFixed(3)}`);
+  if (lengths.out > 0) fades.push(`afade=t=out:st=${(clip.duration - lengths.out).toFixed(3)}:d=${lengths.out.toFixed(3)}`);
   const fadeStr = fades.length ? `,${fades.join(',')}` : '';
   // 音量逐块计算，块切小一点听不出台阶
   const volumePart = isMoving(clip, 'volume')

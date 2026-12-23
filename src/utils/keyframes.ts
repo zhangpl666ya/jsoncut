@@ -298,6 +298,12 @@ export const shiftKeyframes = (clip: Clip, delta: number) => (delta ? transformK
 /** 变速后片段变长或变短，关键帧按比例跟上 */
 export const stretchKeyframes = (clip: Clip, ratio: number) => (ratio === 1 ? clip : transformKeyframes(clip, (k) => ({ ...k, t: k.t * ratio })));
 
+/** 改速度：播放的内容不变，片段变短或变长，关键帧跟着画面走。界面和命令行都用它 */
+export function withSpeed(clip: Clip, speed: number): Clip {
+  const duration = Math.max(0.2, Number((clip.duration * ((clip.speed ?? 1) / speed)).toFixed(2)));
+  return stretchKeyframes({ ...clip, speed, duration }, duration / clip.duration);
+}
+
 /** 只留下 [0, 片段时长] 用得到的：两侧各保留最近的一个，值不受影响 */
 export function pruneKeyframes(clip: Clip): Clip {
   if (!clip.keyframes) return clip;

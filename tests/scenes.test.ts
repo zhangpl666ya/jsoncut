@@ -225,11 +225,16 @@ test('服务：添加镜头自动渲染，改 HTML 后自动重渲，改时长�
   fs.writeFileSync(projectPath, JSON.stringify(empty));
   const page = (color: string) => `<body style="margin:0;background:${color}">`;
   fs.writeFileSync(path.join(work, 'shot.html'), page('#f00'));
+  // 假装装了 CapCut，草稿写到临时目录
+  const capcut = path.join(dir, 'local', 'CapCut');
+  fs.mkdirSync(path.join(capcut, 'User Data', 'Projects', 'com.lveditor.draft'), { recursive: true });
+  fs.mkdirSync(path.join(capcut, 'Apps'));
+  fs.writeFileSync(path.join(capcut, 'Apps', 'CapCut.exe'), '');
 
   const server = spawn(
     process.execPath,
     ['--experimental-strip-types', path.join(ROOT, 'server/index.ts'), '--port', '0', '--project', projectPath],
-    { env: { ...process.env, JSONCUT_DATA_DIR: path.join(dir, 'data') }, stdio: ['ignore', 'pipe', 'inherit'] }
+    { env: { ...process.env, JSONCUT_DATA_DIR: path.join(dir, 'data'), LOCALAPPDATA: path.join(dir, 'local') }, stdio: ['ignore', 'pipe', 'inherit'] }
   );
   t.after(async () => {
     // SIGTERM 让服务正常退出，顺带结束它拉起的浏览器
@@ -308,6 +313,38 @@ test('服务：添加镜头自动渲染，改 HTML 后自动重渲，改时长�
   }
   assert.equal(job.status, 'done', job.error);
   assertColor(rawFrame(outputPath, 0), 100, 100, [0, 255, 0], '成片');
+
+  // 加了镜头立刻导出草稿：等它渲完再写，不能少一段；文件丢了的素材要说出来
+  fs.writeFileSync(path.join(work, 'shot2.html'), page('#ff0'));
+  const second = (await post('add', { src: 'shot2.html', duration: 0.5 })).data;
+  const secondFile = path.join(work, read().assets[second.assetId].src);
+  assert.ok(!fs.existsSync(secondFile), '这时还没渲好');
+  const draft = async () => {
+    const res = await fetch(`${url}/api/capcut/export`, { method: 'POST', body: '{"target":"capcut"}' });
+    const body = (await res.json()) as any;
+    assert.equal(res.status, 200, body.error);
+    const content = JSON.parse(fs.readFileSync(path.join(body.draftPath, 'draft_content.json'), 'utf-8'));
+    return { notes: body.notes as string[], files: content.materials.videos.map((v: any) => path.basename(v.path)) as string[] };
+  };
+  const both = await draft();
+  assert.ok(both.files.includes(path.basename(secondFile)), both.files.join());
+  assert.ok(fs.existsSync(secondFile));
+  assert.ok(!both.notes.some((n) => n.includes('找不到')), both.notes.join());
+
+  const p = read();
+  p.assets.gone = { type: 'video', src: './没有这个文件.mp4', duration: 1 };
+  p.tracks[0].clips.push({ id: 'gone', name: '丢了的', assetId: 'gone', start: 5, duration: 1 });
+  assert.equal((await fetch(`${url}/api/project`, { method: 'PUT', body: JSON.stringify(p) })).status, 200);
+  const lost = await draft();
+  assert.ok(lost.notes.some((n) => /丢了的.*素材文件找不到，没有带过去/.test(n)), lost.notes.join());
+
+  // 镜头渲染不出来：不导出，并说明原因
+  fs.writeFileSync(path.join(work, 'shot3.html'), '<script>window.jsoncut = { seek() { throw new Error("画不出来") } }</script>');
+  await post('add', { src: 'shot3.html', duration: 0.2 });
+  fs.rmSync(path.join(work, 'shot3.html'));
+  const failed = await fetch(`${url}/api/capcut/export`, { method: 'POST', body: '{}' });
+  assert.equal(failed.status, 500);
+  assert.match(((await failed.json()) as any).error, /代码镜头渲染失败，未导出/);
 
   // 别的网页（包括跑在本机其他端口上的镜头页面）不能调接口，但可以整页打开首页
   const status = (headers: Record<string, string>, route = '/api/project') =>
