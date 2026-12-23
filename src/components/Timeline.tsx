@@ -22,6 +22,7 @@ import type { Annotation, Clip, ProjectData, TimelineMarker, Track } from '../ty
 import type { PlaybackClock } from '../hooks/usePlaybackClock.ts';
 import { ASSET_MIME, getDraggedAsset } from '../utils/assetDrag.ts';
 import { resolveNonOverlappingStart } from '../utils/timeline.ts';
+import { loadView, saveView } from '../utils/viewState.ts';
 import { isSceneBusy, refreshSceneStates, useSceneStates } from '../utils/sceneStore.ts';
 
 interface TimelineProps {
@@ -443,6 +444,7 @@ export function Timeline({
   const laneRefs = useRef<Map<string, HTMLDivElement>>(new Map());
   const userResizedRef = useRef(false);
   const lastAutoFitPathRef = useRef<string | null>(null);
+  const zoomedRef = useRef(false);
   const pendingZoomScrollRef = useRef<number | null>(null);
   const pxPerSecRef = useRef(pxPerSec);
   pxPerSecRef.current = pxPerSec;
@@ -471,14 +473,30 @@ export function Timeline({
     if (lastAutoFitPathRef.current === projectPath) return;
     const scroller = scrollRef.current;
     if (!scroller || totalDuration <= 0) return;
+    const saved = loadView(projectPath);
     const avail = Math.max(360, scroller.clientWidth - TRACK_HEADER_W - 44);
-    const idealPx = Math.max(24, Math.min(180, Math.floor(avail / Math.max(totalDuration + 0.5, 4))));
-    pendingZoomScrollRef.current = 0;
-    pxPerSecRef.current = idealPx;
-    setPxPerSec(idealPx);
-    scroller.scrollLeft = 0;
+    const px = saved?.pxPerSec ?? Math.max(24, Math.min(180, Math.floor(avail / Math.max(totalDuration + 0.5, 4))));
+    const scrollLeft = saved?.scrollLeft ?? 0;
+    pendingZoomScrollRef.current = scrollLeft;
+    pxPerSecRef.current = px;
+    setPxPerSec(px);
+    scroller.scrollLeft = scrollLeft;
     lastAutoFitPathRef.current = projectPath;
   }, [projectPath, totalDuration]);
+
+  // 离开这个工程（或关窗）时记住缩放和滚动位置；从没动过缩放的工程仍然自动适应窗口
+  useEffect(() => {
+    const save = () => {
+      if (lastAutoFitPathRef.current !== projectPath || !zoomedRef.current) return;
+      saveView(projectPath, { pxPerSec: pxPerSecRef.current, scrollLeft: Math.round(scrollRef.current?.scrollLeft ?? 0) });
+    };
+    zoomedRef.current = loadView(projectPath)?.pxPerSec !== undefined;
+    window.addEventListener('pagehide', save);
+    return () => {
+      window.removeEventListener('pagehide', save);
+      save();
+    };
+  }, [projectPath]);
 
   // Apply anchored zoom scrollLeft synchronously after DOM width reflects new pxPerSec
   useLayoutEffect(() => {
@@ -497,6 +515,7 @@ export function Timeline({
     const oldPx = pxPerSecRef.current;
     const newPx = Math.max(8, Math.min(240, Math.round(computeNextPx(oldPx))));
     if (newPx === oldPx) return;
+    zoomedRef.current = true;
     if (scroller) {
       const laneWidth = Math.max(100, scroller.clientWidth - TRACK_HEADER_W);
       const curScrollLeft =

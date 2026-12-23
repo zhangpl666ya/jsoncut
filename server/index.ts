@@ -28,7 +28,15 @@ import {
 } from './aisound.ts';
 import { detectCapCutTargets, exportProjectToCapCutDraft } from './capcut.ts';
 import { exportScorePackageToJsonSound } from './jsonsound-export.ts';
-import { ROOT_DIR, clearRuntimeInfo, getDataDir, getVersion, writeRuntimeInfo } from './paths.ts';
+import { ROOT_DIR, clearRuntimeInfo, getDataDir, getVersion, writeFileAtomic, writeRuntimeInfo } from './paths.ts';
+import {
+  duplicateProjectFile,
+  isRecentProject,
+  listRecentProjects,
+  removeRecentProject,
+  renameProjectFile,
+  touchRecentProject,
+} from './recent.ts';
 import { addMedia, createProject } from './project-ops.ts';
 import type { RouteContext, RouteHandler } from './routes/context.ts';
 import { handleRecordRoutes, isRecordingActive, resumeRecording } from './routes/record.ts';
@@ -42,7 +50,6 @@ const DIST_DIR = path.join(ROOT_DIR, 'dist');
 const DATA_DIR = getDataDir();
 const VERSION = getVersion();
 const STARTED_AT = Date.now();
-const RECENT_FILE = path.join(DATA_DIR, 'recent.json');
 
 // Parse CLI args: --port <num> [--project <path>] [--idle-exit <minutes>] or positional <path.json>
 let requestedPort = Number(process.env.PORT ?? 4173);
@@ -235,7 +242,7 @@ function writeActiveProject(data: ProjectData): string {
   lastWrittenContent = formatted;
   hasProjectParseError = false;
   fs.writeFileSync(activeProjectPath, formatted, 'utf-8');
-  touchRecentProject(activeProjectPath, data);
+  touchRecentProject(activeProjectPath);
   return formatted;
 }
 
@@ -257,7 +264,7 @@ function openProject(absPath: string) {
   activeProjectPath = absPath;
   lastWrittenContent = content;
   hasProjectParseError = false;
-  touchRecentProject(activeProjectPath, project);
+  touchRecentProject(activeProjectPath);
   attachWatcher();
   attachMediaWatchers(project);
   publishRuntimeInfo();
@@ -278,84 +285,6 @@ function publishRuntimeInfo() {
     projectPath: activeProjectPath,
     version: VERSION,
     startedAt: STARTED_AT,
-  });
-}
-
-function readRecentProjectsRaw(): Array<{ path: string; updatedAt: number }> {
-  try {
-    if (!fs.existsSync(RECENT_FILE)) return [];
-    const arr = JSON.parse(fs.readFileSync(RECENT_FILE, 'utf-8'));
-    return Array.isArray(arr) ? arr : [];
-  } catch {
-    return [];
-  }
-}
-
-function touchRecentProject(projectPath: string, _data?: ProjectData) {
-  try {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
-    const abs = path.resolve(projectPath);
-    const list = readRecentProjectsRaw().filter(
-      (x) => x.path.toLowerCase() !== abs.toLowerCase()
-    );
-    list.unshift({ path: abs, updatedAt: Date.now() });
-    fs.writeFileSync(RECENT_FILE, JSON.stringify(list.slice(0, 30), null, 2), 'utf-8');
-  } catch {
-    // non-fatal
-  }
-}
-
-function listRecentProjects(): RecentProjectItem[] {
-  const raw = readRecentProjectsRaw();
-  // Always ensure current active project is included
-  if (
-    activeProjectPath &&
-    !raw.some((r) => r.path.toLowerCase() === activeProjectPath.toLowerCase())
-  ) {
-    raw.unshift({ path: activeProjectPath, updatedAt: Date.now() });
-  }
-
-  return raw.map((item) => {
-    const exists = fs.existsSync(item.path);
-    if (!exists) {
-      return {
-        path: item.path,
-        title: path.basename(path.dirname(item.path)) || path.basename(item.path),
-        width: 1920,
-        height: 1080,
-        fps: 30,
-        clipCount: 0,
-        updatedAt: item.updatedAt,
-        exists: false,
-      };
-    }
-    try {
-      const p = JSON.parse(fs.readFileSync(item.path, 'utf-8')) as ProjectData;
-      const clipCount = Array.isArray(p.tracks)
-        ? p.tracks.reduce((acc, t) => acc + (t.clips?.length || 0), 0)
-        : 0;
-      return {
-        path: item.path,
-        title: p.meta?.title || path.basename(item.path, '.json'),
-        width: p.meta?.width || 1920,
-        height: p.meta?.height || 1080,
-        fps: p.meta?.fps || 30,
-        clipCount,
-        updatedAt: item.updatedAt,
-        exists: true,
-      };
-    } catch {
-      return {
-        path: item.path,
-        title: path.basename(item.path),
-        width: 1920,
-        height: 1080,
-        fps: 30,
-        clipCount: 0,
-        updatedAt: item.updatedAt,
-        exists: true,
-      };
-    }
   });
 }
 
@@ -662,6 +591,14 @@ async function start() {
       if (url.pathname === '/api/project' && req.method === 'PUT') {
         const raw = await readBody(req);
         const parsed = JSON.parse(raw) as ProjectData;
+        // 界面还没存完就切走了工程：改动要落回它原来的文件，不能写进新工程
+        const intended = url.searchParams.get('path');
+        if (intended && path.resolve(intended) !== path.resolve(activeProjectPath)) {
+          if (!isRecentProject(intended)) throw new Error('当前工程已切换，刚才的改动没有写入。');
+          writeFileAtomic(path.resolve(intended), JSON.stringify(parsed, null, 2) + '\n');
+          sendJson(res, 200, { ok: true, path: path.resolve(intended) });
+          return;
+        }
         writeActiveProject(parsed);
         attachMediaWatchers(parsed);
         sendJson(res, 200, { ok: true, path: activeProjectPath });
@@ -688,19 +625,27 @@ async function start() {
       }
 
       if (url.pathname === '/api/projects/recent' && req.method === 'GET') {
-        sendJson(res, 200, { items: listRecentProjects(), activePath: activeProjectPath });
+        sendJson(res, 200, { items: listRecentProjects(activeProjectPath), activePath: activeProjectPath });
         return;
       }
 
-      if (url.pathname === '/api/projects/recent/remove' && req.method === 'POST') {
-        const raw = await readBody(req);
-        const { path: targetPath } = JSON.parse(raw) as { path: string };
-        const filtered = readRecentProjectsRaw().filter(
-          (x) => x.path.toLowerCase() !== path.resolve(targetPath).toLowerCase()
-        );
-        fs.mkdirSync(DATA_DIR, { recursive: true });
-        fs.writeFileSync(RECENT_FILE, JSON.stringify(filtered, null, 2), 'utf-8');
-        sendJson(res, 200, { ok: true, items: listRecentProjects() });
+      const libraryAction = url.pathname.match(/^\/api\/projects\/(rename|duplicate|recent\/remove)$/)?.[1];
+      if (libraryAction && req.method === 'POST') {
+        const body = JSON.parse(await readBody(req)) as { path: string; title?: string };
+        const target = path.resolve(body.path);
+        let created: string | undefined;
+        if (libraryAction === 'recent/remove') removeRecentProject(target);
+        // 只动列表里的工程，不拿它当任意文件的读写口
+        else if (!isRecentProject(target)) throw new Error('这个工程不在最近列表里，请先打开它。');
+        else if (libraryAction === 'duplicate') created = duplicateProjectFile(target);
+        else {
+          const renamed = renameProjectFile(target, body.title ?? '');
+          if (target === path.resolve(activeProjectPath)) {
+            writeActiveProject(renamed);
+            broadcastProject(renamed);
+          }
+        }
+        sendJson(res, 200, { ok: true, items: listRecentProjects(activeProjectPath), created });
         return;
       }
 

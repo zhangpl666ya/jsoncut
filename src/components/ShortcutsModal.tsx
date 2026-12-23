@@ -55,7 +55,10 @@ const GROUPS: Array<{ title: string; rows: Row[] }> = [
   },
   {
     title: '其他',
-    rows: [['查看快捷键', '?']],
+    rows: [
+      ['切换工程', 'Ctrl+O'],
+      ['查看快捷键', '?'],
+    ],
   },
 ];
 

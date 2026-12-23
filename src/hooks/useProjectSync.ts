@@ -194,10 +194,11 @@ export function useProjectSync() {
   }, []);
 
   const persistProject = useCallback((next: ProjectData, immediate = false) => {
+    const owner = projectPathRef.current;
     const doSave = async () => {
       setSaving(true);
       try {
-        const res = await fetch('/api/project', {
+        const res = await fetch(`/api/project?path=${encodeURIComponent(owner)}`, {
           method: 'PUT',
           headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify(next),
@@ -380,6 +381,7 @@ export function useProjectSync() {
 
   const openProjectFile = useCallback(
     async (filePath: string) => {
+      await flushSave();
       const res = await fetch('/api/project/open', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
@@ -402,10 +404,9 @@ export function useProjectSync() {
       if (data.mediaVersions) setMediaVersions(data.mediaVersions);
       if (data.autoScores) setAutoScores(data.autoScores);
       if (data.sheetMarkers) setSheetMarkers(data.sheetMarkers);
-      showToast('已切换工程文件');
       return true;
     },
-    [showToast]
+    [showToast, flushSave]
   );
 
   const stopExportPolling = useCallback(() => {

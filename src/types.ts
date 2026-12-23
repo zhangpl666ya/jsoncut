@@ -206,8 +206,11 @@ export interface RecentProjectItem {
   height: number;
   fps: number;
   clipCount: number;
+  durationSec: number;
   updatedAt: number;
   exists: boolean;
+  /** 封面：绝对路径与取帧时刻 */
+  cover?: { src: string; t: number };
 }
 
 /** 可录制的窗口（id 为 Windows HWND / X11 window id 的十进制字符串） */

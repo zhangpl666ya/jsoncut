@@ -1,9 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import {
   AudioLines,
   Bot,
   Captions,
-  Check,
   ChevronDown,
   Download,
   ExternalLink,
@@ -37,13 +36,14 @@ interface TopBarProps {
   canUndo: boolean;
   canRedo: boolean;
   isMaximized?: boolean;
-  onOpenProjectHub: () => void;
+  projectMenuOpen: boolean;
+  onToggleProjectMenu: () => void;
+  /** 标题下拉的内容，打开时才有 */
+  projectMenu: ReactNode;
   onOpenProjectSettings: () => void;
   onOpenShortcuts?: () => void;
   onUndo: () => void;
   onRedo: () => void;
-  onOpenPath: (path: string) => Promise<boolean>;
-  onRequestNativeOpen?: () => void;
   onExportMp4: (preset: ExportPreset) => void;
   onCancelExport?: () => void;
   onExportCapCut: (target: 'capcut' | 'jianying') => void;
@@ -75,13 +75,13 @@ export function TopBar({
   canUndo,
   canRedo,
   isMaximized = false,
-  onOpenProjectHub,
+  projectMenuOpen,
+  onToggleProjectMenu,
+  projectMenu,
   onOpenProjectSettings,
   onOpenShortcuts,
   onUndo,
   onRedo,
-  onOpenPath,
-  onRequestNativeOpen,
   onExportMp4,
   onCancelExport,
   onExportCapCut,
@@ -95,15 +95,12 @@ export function TopBar({
   onOpenAgents,
   onExportSrt,
 }: TopBarProps) {
-  const [editingPath, setEditingPath] = useState(false);
-  const [pathDraft, setPathDraft] = useState(projectPath);
   const [exportMenuOpen, setExportMenuOpen] = useState(false);
   const [preset, setPreset] = useState<ExportPreset>('standard');
   const [capCutTargets, setCapCutTargets] = useState<CapCutTarget[]>([]);
   const exportMenuRef = useRef<HTMLDivElement>(null);
 
   const isDesktop = Boolean(window.chrome?.webview);
-  void onRequestNativeOpen;
 
   const isExporting = exportJob ? exportJob.status === 'running' : exportProgress !== null;
   const activePercent = Math.max(
@@ -134,15 +131,6 @@ export function TopBar({
     return () => window.removeEventListener('pointerdown', onOutside);
   }, [exportMenuOpen]);
 
-  const submitPath = async () => {
-    if (!pathDraft.trim()) {
-      setEditingPath(false);
-      return;
-    }
-    const ok = await onOpenPath(pathDraft.trim());
-    if (ok) setEditingPath(false);
-  };
-
   const handleTitlebarPointerDown = (e: React.PointerEvent<HTMLElement>) => {
     if (!isDesktop || e.button !== 0) return;
     const target = e.target as HTMLElement;
@@ -166,10 +154,12 @@ export function TopBar({
       {/* Left: Zen Brand + Project Switcher + Subtle Sync Dot */}
       <div className="flex items-center gap-2 min-w-0">
         <button
-          onClick={onOpenProjectHub}
-          aria-label="切换或管理工程"
+          onClick={onToggleProjectMenu}
+          data-project-menu-trigger
+          aria-label="切换工程"
+          aria-expanded={projectMenuOpen}
           className="flex items-center gap-2 px-2 py-1 rounded-lg hover:bg-gray-100/90 transition-colors min-w-0 cursor-pointer"
-          title={`切换或新建工程\n当前文件: ${projectPath}\n规格: ${project.meta.width}×${project.meta.height} · ${project.meta.fps}fps`}
+          title={`切换工程（Ctrl+O）\n${projectPath}`}
         >
           <img
             src="/icon.png"
@@ -199,37 +189,9 @@ export function TopBar({
             {project.meta.width}×{project.meta.height} · {project.meta.fps}fps
           </span>
         </button>
-
-        {editingPath && (
-          <div className="flex items-center gap-1.5" data-no-drag>
-            <input
-              value={pathDraft}
-              onChange={(e) => setPathDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === 'Enter') void submitPath();
-                if (e.key === 'Escape') setEditingPath(false);
-              }}
-              placeholder="输入本地 project.json 路径..."
-              autoFocus
-              className="w-72 text-xs font-mono-num px-2.5 py-1 rounded-md border border-blue-400 bg-white focus:outline-none focus:ring-2 focus:ring-blue-100"
-            />
-            <button
-              onClick={() => void submitPath()}
-              className="p-1 rounded-md bg-gray-900 text-white hover:bg-gray-800 cursor-pointer"
-              title="打开"
-            >
-              <Check className="w-3.5 h-3.5" />
-            </button>
-            <button
-              onClick={() => setEditingPath(false)}
-              className="p-1 rounded-md text-gray-500 hover:bg-gray-100 cursor-pointer"
-              title="取消"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
-          </div>
-        )}
       </div>
+
+      {projectMenu}
 
       {/* Center: Clean Draggable Whitespace（录制中显示状态条） */}
       <div className="flex-1 flex justify-center min-w-0">

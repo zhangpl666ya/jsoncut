@@ -92,9 +92,10 @@ jsoncut doctor
 | `src/App.tsx` | 顶层状态、播放驱动、全局快捷键、桌面壳消息 |
 | `src/hooks/usePlaybackClock.ts` | ref + 订阅时钟、±10s 挂载窗口、Web Audio 增益、A/V 纠偏 |
 | `src/hooks/useProjectSync.ts` | HTTP/WS 同步、保存防抖、撤销栈、AI 改动摘要、导出状态 |
-| `src/components/` | TopBar、Timeline、PreviewCanvas、Inspector、AssetsPanel 与各弹窗 |
+| `src/components/` | TopBar、ProjectMenu（切换工程）、LeftPanel（素材 / 镜头 / 文字 / 效果 / 批注各一个面板）、PreviewCanvas、Inspector（只管选中片段，控件在 `fields.tsx`）、Timeline 与各弹窗 |
 | `src/utils/` | 时间轴纯函数；字幕样式与动画公式（`captionPresets.ts`、`captionStyle.ts`、`textAnimation.ts`，服务端也引用） |
 | `server/index.ts` | HTTP + `/ws`、工程与素材监听、本机访问守卫、挂载功能路由 |
+| `server/recent.ts` | 最近工程列表：封面、改名、复制 |
 | `server/routes/` | `record.ts`、`scenes.ts`、`ai.ts`，约定见 `context.ts` |
 | `server/project-ops.ts` | 编辑纯函数（CLI / MCP / HTTP 共用） |
 | `server/ffmpeg.ts`、`export-manager.ts` | 滤镜图与导出；异步任务与取消 |
@@ -117,7 +118,7 @@ jsoncut doctor
 JSON，失败返回 4xx/5xx + `{ error }`。
 
 - WS `/ws`：`project:external-update`、`project:error`、`media:updated`、`export:progress`、`record:state`、`scene:state`
-- 工程：`GET /api/health`、`GET|PUT /api/project`、`POST /api/project/open|create`、`GET /api/projects/recent`、`POST /api/projects/recent/remove`、`GET /api/project/check`
+- 工程：`GET /api/health`、`GET|PUT /api/project`、`POST /api/project/open|create`、`GET /api/projects/recent`、`POST /api/projects/recent/remove`、`POST /api/projects/rename|duplicate`、`GET /api/project/check`
 - 素材：`GET /api/media`、`GET /api/media/versions`、`POST /api/media/import`、`GET /api/frame|thumbnails|waveform`、`POST /api/proxy`、`GET /api/assets/status`、`POST /api/assets/prune`
 - 编辑：`POST /api/ops/subtitles|silence|reframe`、`GET /api/ops/srt`
 - 渲染自查：`GET /api/render/frame?t=&w=`、`GET /api/render/sheet?count=`

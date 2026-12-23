@@ -5,7 +5,7 @@ import { PreviewCanvas } from './components/PreviewCanvas.tsx';
 import { Timeline } from './components/Timeline.tsx';
 import { Inspector } from './components/Inspector.tsx';
 import { AiSoundModal } from './components/AiSoundModal.tsx';
-import { ProjectHubModal } from './components/ProjectHubModal.tsx';
+import { ProjectMenu } from './components/ProjectMenu.tsx';
 import { ProjectSettingsModal } from './components/ProjectSettingsModal.tsx';
 import { ShortcutsModal } from './components/ShortcutsModal.tsx';
 import { AssetsPanel } from './components/AssetsPanel.tsx';
@@ -30,6 +30,7 @@ import {
   resolveNonOverlappingStart,
   type CopiedClipItem,
 } from './utils/timeline.ts';
+import { loadView, saveView } from './utils/viewState.ts';
 import { captionLayout, type CaptionPreset } from './utils/captionPresets.ts';
 
 function toastTone(msg: string): 'error' | 'success' | 'info' {
@@ -100,7 +101,8 @@ export default function App() {
     localStorage.setItem('jsoncut.leftTab', tab ?? '');
   }, []);
   const [jsonSoundOpen, setJsonSoundOpen] = useState(false);
-  const [projectHubOpen, setProjectHubOpen] = useState(false);
+  const [projectMenuOpen, setProjectMenuOpen] = useState(false);
+  const closeProjectMenu = useCallback(() => setProjectMenuOpen(false), []);
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   /** 刚录好的素材：素材库里标出来，用上或切换工程后消失 */
@@ -123,6 +125,7 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    setSelectedClipIds((prev) => (firstPathRef.current ? new Set() : prev));
     setSoloTrackIds(new Set());
     setFreshAssetId(null);
   }, [projectPath]);
@@ -148,6 +151,22 @@ export default function App() {
   }, [project, initialTime]);
 
   const clock = usePlaybackClock(initialTime, totalDuration);
+
+  // 每个工程记住自己的播放头；网址里指定了时间的那次打开听网址的
+  const firstPathRef = useRef('');
+  useEffect(() => {
+    if (!projectPath) return;
+    const fromUrl = !firstPathRef.current && urlParams.has('time');
+    firstPathRef.current = projectPath;
+    setIsPlaying(false);
+    if (!fromUrl) clock.seek(loadView(projectPath)?.time ?? 0);
+    const save = () => saveView(projectPath, { time: Number(clock.getTime().toFixed(2)) });
+    window.addEventListener('pagehide', save);
+    return () => {
+      window.removeEventListener('pagehide', save);
+      save();
+    };
+  }, [projectPath, clock, urlParams]);
 
   const handleSeek = useCallback(
     (t: number) => {
@@ -281,9 +300,7 @@ export default function App() {
       const targetPath = msg.path;
       if (msg.type === 'open-project') {
         enqueueTask(async () => {
-          setSelectedClipIds(new Set());
-          clock.seek(0);
-          setProjectHubOpen(false);
+          setProjectMenuOpen(false);
           setJsonSoundOpen(false);
           await openProjectFile(targetPath);
         });
@@ -833,7 +850,7 @@ export default function App() {
   );
 
   const anyModalOpen =
-    projectHubOpen ||
+    projectMenuOpen ||
     projectSettingsOpen ||
     jsonSoundOpen ||
     shortcutsOpen ||
@@ -855,6 +872,12 @@ export default function App() {
       // A dialog is on top: don't let Space / S / Delete act on the timeline hidden behind it
       // (Undo / redo still work, e.g. to step back a live change made in 工程设置.)
       if (anyModalOpen && !((e.ctrlKey || e.metaKey) && /^[zy]$/i.test(e.key))) return;
+
+      if ((e.ctrlKey || e.metaKey) && !e.shiftKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        setProjectMenuOpen(true);
+        return;
+      }
 
       if (e.key === '?' && !e.ctrlKey && !e.metaKey) {
         e.preventDefault();
@@ -1001,13 +1024,24 @@ export default function App() {
         canUndo={canUndo}
         canRedo={canRedo}
         isMaximized={isMaximized}
-        onOpenProjectHub={() => setProjectHubOpen(true)}
+        projectMenuOpen={projectMenuOpen}
+        onToggleProjectMenu={() => setProjectMenuOpen((o) => !o)}
+        projectMenu={
+          projectMenuOpen && (
+            <ProjectMenu
+              activePath={projectPath}
+              onClose={closeProjectMenu}
+              onOpenProject={openProjectFile}
+              onCreated={openProjectFile}
+              onRevealPath={(p) => void revealInExplorer(p)}
+              showToast={showToast}
+            />
+          )
+        }
         onOpenProjectSettings={() => setProjectSettingsOpen(true)}
         onOpenShortcuts={() => setShortcutsOpen(true)}
         onUndo={undo}
         onRedo={redo}
-        onOpenPath={openProjectFile}
-        onRequestNativeOpen={() => window.chrome?.webview?.postMessage({ type: 'pick-json' })}
         onExportMp4={(preset) => void exportMp4(preset)}
         onCancelExport={() => void cancelExport()}
         onExportCapCut={(target) => void exportCapCut(target)}
@@ -1170,19 +1204,6 @@ export default function App() {
             `已导入「${name}」${markerCount > 0 ? ` · 关联 ${markerCount} 个动态卡点` : ''}`,
             3200
           );
-        }}
-      />
-
-      <ProjectHubModal
-        open={projectHubOpen}
-        activePath={projectPath}
-        onClose={() => setProjectHubOpen(false)}
-        onOpenProject={openProjectFile}
-        onRequestNativeOpen={() => window.chrome?.webview?.postMessage({ type: 'pick-json' })}
-        onCreated={(name) => {
-          setSelectedClipIds(new Set());
-          clock.seek(0);
-          showToast(`已创建并打开工程「${name}」`);
         }}
       />
 
