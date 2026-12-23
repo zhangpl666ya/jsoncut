@@ -254,6 +254,22 @@ test('服务端录的场次自行结束后按 at 导入，晚到的 stop 拿到�
   assert.equal(isRecordingActive(), false);
 });
 
+test('没指定位置：只进素材库，不碰时间线，重复导入不重复登记', async () => {
+  adds.length = 0;
+  project = emptyProject();
+  const file = path.join(tmp, 'lib.webm');
+  execFileSync(getFfmpegPath(), ['-y', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc=s=160x120:r=10:d=1', '-c:v', 'libvpx', file]);
+  const res = await fetch(`${base}/upload?ext=webm&import=1`, { method: 'POST', body: fs.readFileSync(file) });
+  const data = (await res.json()) as any;
+  assert.equal(res.status, 200, data.error);
+  assert.equal(data.clipId, undefined);
+  assert.equal(adds.length, 0);
+  assert.deepEqual(project.tracks, []);
+  assert.deepEqual(Object.keys(project.assets), [data.assetId]);
+  assert.match(project.assets[data.assetId].src, /^\.\/recordings\//);
+  assert.ok(project.assets[data.assetId].duration! > 0.8);
+});
+
 test('上传浏览器录制：转成 30fps 恒定帧率 MP4、奇数尺寸取偶、按 at 导入', async () => {
   adds.length = 0;
   project = emptyProject();

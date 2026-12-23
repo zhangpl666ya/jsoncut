@@ -222,7 +222,7 @@ export function RecorderModal({
             </div>
             <div className="min-w-0">
               <div className="text-sm font-semibold text-gray-900">录屏</div>
-              <div className="text-xs text-gray-600 truncate">录完自动放进时间线</div>
+              <div className="text-xs text-gray-600 truncate">录完自动放进素材库</div>
             </div>
           </div>
           <button
@@ -360,18 +360,6 @@ export function RecorderModal({
                 items={[
                   { value: 30 as const, label: '30' },
                   { value: 60 as const, label: '60' },
-                ]}
-              />
-            </div>
-            <div className="flex items-center gap-2 text-xs text-gray-600">
-              录完放到
-              <Segmented
-                label="录完放到"
-                value={options.insertAt}
-                onChange={(insertAt) => onOptions({ insertAt })}
-                items={[
-                  { value: 'playhead' as const, label: '播放头' },
-                  { value: 'end' as const, label: '时间线末尾' },
                 ]}
               />
             </div>

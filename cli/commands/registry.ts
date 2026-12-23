@@ -35,7 +35,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   silence: { run: silence, values: ['threshold', 'min', 'padding'], bools: ['dry-run'], maxPos: 1 },
   reframe: { run: reframe, values: ['mode', 'output'], maxPos: 1 },
   windows: { run: windows, maxPos: 0 },
-  record: { run: record, values: ['window', 'for', 'output', 'fps'], bools: ['screen', 'no-import', 'no-cursor', 'no-audio', 'mic', 'no-ball'], maxPos: 1 },
+  record: { run: record, values: ['window', 'for', 'at', 'output', 'fps'], bools: ['screen', 'no-import', 'no-cursor', 'no-audio', 'mic', 'no-ball'], maxPos: 1 },
   export: { run: exportVideo, values: ['output', 'preset'], bools: ['force'] },
   setup: { run: setup, values: ['agent'], bools: ['dry-run', 'mcp'], maxPos: 0 },
   uninstall: { run: uninstall, values: ['agent'], bools: ['dry-run', 'mcp'], maxPos: 0 },

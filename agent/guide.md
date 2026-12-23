@@ -115,14 +115,15 @@ jsoncut scene render                      # 改完 HTML 后重渲（窗口开着
 
 ```sh
 jsoncut windows                             # 列出可录的窗口
-jsoncut record --window "记事本" --for 20   # 录 20 秒，自动加到时间线末尾
-jsoncut record --screen --for 10            # 整个屏幕
+jsoncut record --window "记事本" --for 20   # 录 20 秒，放进素材库
+jsoncut record --screen --for 10 --at end   # 整个屏幕；给了 --at 才同时放上时间线
 jsoncut record --window "Terminal"          # 不带 --for：后台开录
 jsoncut record pause                        # 暂停；resume 继续（仅 Windows）
-jsoncut record stop                         # 停止并导入
+jsoncut record stop                         # 停止并放进素材库
 ```
 
 `--window` 是标题的一部分，不区分大小写。Windows 上用户也可以用悬浮球或热键自己控制（Ctrl+Shift+F9 停止，Ctrl+Shift+F10 暂停 / 继续），停止之后仍运行一次 `jsoncut record stop` 完成导入。
+录完默认只进素材库，由用户挑着用；你要接着剪这段时用 `--at`，或录完再 `jsoncut add <文件> --at <秒>`。
 Windows 上默认录下系统正在播放的全部声音，不只是那个窗口的；不要声音用 `--no-audio`，要人声解说加 `--mic`；没加也行，用户录制中可以在悬浮球上随时开关麦克风。其他系统录出来没有声音。
 开录前跟用户说一声要录哪个窗口、录多久、录不录声音，里面可能有隐私内容。返回里的 `note` 是录制中的问题（例如麦克风没有权限），要转告用户。
 用户说录出来卡、点不动窗口时，看 `jsoncut record status`：「画面」有抓图方式、补帧数和耗时，「焦点」有开录前后的窗口切换。

@@ -6,7 +6,7 @@ import { pipeline } from 'node:stream/promises';
 import type { RouteContext, RouteHandler } from './context.ts';
 import { getFfmpegPath } from '../ffmpeg.ts';
 import { writeFileAtomic } from '../paths.ts';
-import { addMedia } from '../project-ops.ts';
+import { addMedia, registerAsset } from '../project-ops.ts';
 import {
   RecorderBusyError,
   captureWindowThumbnail,
@@ -24,10 +24,10 @@ import {
   startRecording,
   stopRecording,
 } from '../recorder.ts';
-import type { RecordingSession } from '../recorder.ts';
+import type { RecordingImport, RecordingSession } from '../recorder.ts';
 import type { ProjectData, RecordingState } from '../types.ts';
 
-type ClientState = RecordingState & { clipId?: string };
+type ClientState = RecordingState & RecordingImport;
 
 let mediaAdder: typeof addMedia = addMedia;
 /** 测试用：替换写时间线的实现 */
@@ -36,50 +36,47 @@ export function setMediaAdder(fn: typeof addMedia | null): void {
 }
 
 /** 进行中的导入，让热键收尾与 /stop 请求共用同一个结果 */
-const importing = new Map<string, Promise<{ clipId?: string; error?: string }>>();
+const importing = new Map<string, Promise<RecordingImport>>();
 /** 正由 /stop 请求收尾的录制，监视器不插手 */
 const stopping = new Set<string>();
 
-function findClipForFile(project: ProjectData, projectDir: string, file: string): string | undefined {
-  const ids = new Set(
-    Object.entries(project.assets)
-      .filter(([, a]) => a.src && path.resolve(projectDir, a.src) === file)
-      .map(([id]) => id)
-  );
-  for (const track of project.tracks) {
-    const clip = track.clips.find((c) => c.assetId && ids.has(c.assetId));
-    if (clip) return clip.id;
-  }
-  return undefined;
-}
-
-async function addToTimeline(ctx: RouteContext, file: string, projectPath: string, at?: number): Promise<string | undefined> {
+/** 默认只进素材库；指定了 at 才放上时间线 */
+async function addToProject(ctx: RouteContext, file: string, projectPath: string, at?: number | 'end'): Promise<RecordingImport> {
   const dir = path.dirname(projectPath);
   const read = (): ProjectData =>
     path.resolve(ctx.getProjectPath()) === projectPath ? ctx.readProject() : JSON.parse(fs.readFileSync(projectPath, 'utf-8'));
   for (let attempt = 0; ; attempt++) {
     const project = read();
-    const existing = findClipForFile(project, dir, file);
-    if (existing) return existing;
     const snapshot = JSON.stringify(project);
-    const result = await mediaAdder(project, { filePath: file, projectDir: dir, at: at ?? 'end', name: path.parse(file).name });
+    let next: ProjectData;
+    let clipId: string | undefined;
+    if (at === undefined) {
+      next = (await registerAsset(project, { filePath: file, projectDir: dir })).project;
+    } else {
+      const existing = Object.keys(project.assets).find((id) => path.resolve(dir, project.assets[id].src) === file);
+      const placed = existing && project.tracks.flatMap((t) => t.clips).find((c) => c.assetId === existing);
+      if (placed) return { assetId: existing, clipId: placed.id };
+      const result = await mediaAdder(project, { filePath: file, projectDir: dir, at, name: path.parse(file).name });
+      next = result.project;
+      clipId = result.clipIds[0];
+    }
+    const assetId = Object.keys(next.assets).find((id) => path.resolve(dir, next.assets[id].src) === file);
     // 读取素材时长期间工程被改过就重来，避免覆盖掉别人的编辑
     if (attempt < 3 && JSON.stringify(read()) !== snapshot) continue;
-    if (path.resolve(ctx.getProjectPath()) === projectPath) ctx.commitProject(result.project);
-    else writeFileAtomic(projectPath, JSON.stringify(result.project, null, 2));
-    return result.clipIds[0];
+    if (path.resolve(ctx.getProjectPath()) === projectPath) ctx.commitProject(next);
+    else writeFileAtomic(projectPath, JSON.stringify(next, null, 2));
+    return { assetId, clipId };
   }
 }
 
 /** 一场录制只导入一次：内存里合并并发请求，磁盘标记挡住其他进程和重启 */
-function importOnce(ctx: RouteContext, s: RecordingSession, at?: number): Promise<{ clipId?: string; error?: string }> {
+function importOnce(ctx: RouteContext, s: RecordingSession, at?: number | 'end'): Promise<RecordingImport> {
   const running = importing.get(s.recordingId);
   if (running) return running;
   if (!claimRecordingImport(s.recordingId)) return Promise.resolve(getRecordingImport(s.recordingId) ?? {});
   const projectPath = path.resolve(s.projectPath ?? ctx.getProjectPath());
-  const job = addToTimeline(ctx, s.outputPath, projectPath, at ?? s.at)
-    .then((clipId) => ({ clipId }))
-    .catch((err) => ({ error: `录好了，但加进时间线失败：${err instanceof Error ? err.message : err}。文件在 ${s.outputPath}` }))
+  const job: Promise<RecordingImport> = addToProject(ctx, s.outputPath, projectPath, at ?? s.at)
+    .catch((err) => ({ error: `录好了，但放进素材库失败：${err instanceof Error ? err.message : err}。文件在 ${s.outputPath}` }))
     .then((result) => {
       setRecordingImportResult(s.recordingId, result);
       importing.delete(s.recordingId);
@@ -89,7 +86,7 @@ function importOnce(ctx: RouteContext, s: RecordingSession, at?: number): Promis
   return job;
 }
 
-/** 录完但还没进时间线时，对界面仍算「收尾中」 */
+/** 录完但还没进素材库时，对界面仍算「收尾中」 */
 function clientState(): ClientState {
   const state = getRecordingState();
   const s = getRecordingSession();
@@ -110,7 +107,7 @@ let ticking = false;
 let externalStopSeenAt = 0;
 
 function publish(ctx: RouteContext, state: ClientState): void {
-  const key = `${state.recordingId}:${state.status}:${state.paused}:${Math.floor(state.elapsedSec ?? 0)}:${state.clipId ?? ''}`;
+  const key = `${state.recordingId}:${state.status}:${state.paused}:${Math.floor(state.elapsedSec ?? 0)}:${state.assetId ?? ''}`;
   if (key === lastSent) return;
   lastSent = key;
   ctx.broadcast({ type: 'record:state', state });
@@ -145,7 +142,7 @@ async function tick(ctx: RouteContext): Promise<void> {
   }
 }
 
-/** 录制被强杀（关掉 JsonCut 窗口会连带结束录屏器）但留下了残片，还没进时间线 */
+/** 录制被强杀（关掉 JsonCut 窗口会连带结束录屏器）但留下了残片，还没进素材库 */
 function hasUnfinishedImport(): boolean {
   const s = getRecordingSession();
   return Boolean(
@@ -246,19 +243,21 @@ async function handleUpload(req: http.IncomingMessage, res: http.ServerResponse,
     fs.rmSync(temp, { force: true });
   }
   if (url.searchParams.get('import') === '0') return ctx.sendJson(res, 200, { outputPath: output });
-  const at = url.searchParams.has('at') ? Number(url.searchParams.get('at')) : NaN;
   try {
-    const clipId = await addToTimeline(ctx, output, projectPath, at >= 0 ? at : undefined);
-    ctx.sendJson(res, 200, { outputPath: output, clipId });
+    const added = await addToProject(ctx, output, projectPath, position(url.searchParams.get('at') ?? undefined));
+    ctx.sendJson(res, 200, { outputPath: output, ...added });
   } catch (err) {
     ctx.sendJson(res, 500, {
-      error: `录好了，但加进时间线失败：${err instanceof Error ? err.message : err}。文件在 ${output}`,
+      error: `录好了，但放进素材库失败：${err instanceof Error ? err.message : err}。文件在 ${output}`,
       outputPath: output,
     });
   }
 }
 
 const seconds = (v: unknown): number | undefined => (typeof v === 'number' && Number.isFinite(v) && v >= 0 ? v : undefined);
+/** 时间线位置：秒或 'end'；其余一律当作没指定 */
+const position = (v: unknown): number | 'end' | undefined =>
+  v === 'end' ? 'end' : seconds(typeof v === 'string' && v.trim() ? Number(v) : v);
 
 export const handleRecordRoutes: RouteHandler = async (req, res, url, ctx) => {
   if (!url.pathname.startsWith('/api/record/')) return false;
@@ -284,7 +283,7 @@ export const handleRecordRoutes: RouteHandler = async (req, res, url, ctx) => {
     ctx.sendJson(res, 200, clientState());
   } else if (route === 'POST start') {
     const body = await ctx.readJson<Record<string, unknown>>(req);
-    // 上一场还没进时间线就先收尾，否则会被新的会话盖掉
+    // 上一场还没进素材库就先收尾，否则会被新的会话盖掉
     const prev = getRecordingSession();
     if (prev?.autoImport && getRecordingState().status === 'done') await importOnce(ctx, prev);
     const projectPath = path.resolve(ctx.getProjectPath());
@@ -302,7 +301,7 @@ export const handleRecordRoutes: RouteHandler = async (req, res, url, ctx) => {
         mic: body.mic === true,
         ball: body.ball !== false,
         autoImport: body.import !== false,
-        at: seconds(body.at),
+        at: position(body.at),
         projectPath,
       });
     } catch (err) {
@@ -325,7 +324,7 @@ export const handleRecordRoutes: RouteHandler = async (req, res, url, ctx) => {
       ctx.sendJson(res, 409, { error: err instanceof Error ? err.message : String(err), state: clientState() });
     }
   } else if (route === 'POST stop') {
-    const body = await ctx.readJson<{ import?: boolean; at?: number }>(req);
+    const body = await ctx.readJson<{ import?: boolean; at?: number | 'end' }>(req);
     const before = getRecordingState();
     const s = getRecordingSession();
     const wasActive = before.status === 'recording' || before.status === 'finishing';
@@ -334,21 +333,22 @@ export const handleRecordRoutes: RouteHandler = async (req, res, url, ctx) => {
     let error: string | undefined;
     try {
       const state = await stopRecording({ import: want });
-      let clipId: string | undefined;
+      let added: RecordingImport = {};
       // 闲置时点停止：只补导入本该自动导入的那场，不把很早以前的成片塞进当前工程
       if (s && state.status === 'done' && state.recordingId === s.recordingId) {
         if (want && (wasActive || s.autoImport)) {
           const prior = getRecordingImport(s.recordingId);
           if (prior?.error && !importing.has(s.recordingId)) releaseRecordingImport(s.recordingId);
-          ({ clipId, error } = await importOnce(ctx, s, seconds(body.at)));
+          ({ error, ...added } = await importOnce(ctx, s, position(body.at)));
         } else {
-          clipId = getRecordingImport(s.recordingId)?.clipId;
+          const { error: _, ...prior } = getRecordingImport(s.recordingId) ?? {};
+          added = prior;
         }
       }
       const shown = clientState();
       publish(ctx, shown);
       if (error) ctx.sendJson(res, 500, { error, state: shown });
-      else ctx.sendJson(res, 200, { state: shown, clipId });
+      else ctx.sendJson(res, 200, { state: shown, ...added });
     } catch (err) {
       ctx.sendJson(res, 500, { error: err instanceof Error ? err.message : String(err), state: clientState() });
     } finally {

@@ -4,7 +4,6 @@ import type { ProjectData, RecorderSupport, RecordingState } from '../types.ts';
 export interface RecordOptions {
   fps: 30 | 60;
   cursor: boolean;
-  insertAt: 'playhead' | 'end';
   systemAudio: boolean;
   mic: boolean;
   /** 录制时显示悬浮球（仅 Windows 窗口录制） */
@@ -29,7 +28,6 @@ const OPTIONS_KEY = 'jsoncut.recordOptions';
 const DEFAULT_OPTIONS: RecordOptions = {
   fps: 30,
   cursor: true,
-  insertAt: 'playhead',
   systemAudio: true,
   mic: false,
   ball: true,
@@ -43,24 +41,9 @@ function loadOptions(): RecordOptions {
   }
 }
 
-function clipsEnd(project: ProjectData | null): number {
-  let end = 0;
-  for (const track of project?.tracks ?? []) {
-    for (const clip of track.clips) end = Math.max(end, clip.start + clip.duration);
-  }
-  return Number(end.toFixed(2));
-}
-
-function findClipByFile(project: ProjectData, outputPath: string): string | null {
+function findAssetByFile(project: ProjectData, outputPath: string): string | undefined {
   const fileName = outputPath.split(/[\\/]/).pop();
-  if (!fileName) return null;
-  for (const track of project.tracks) {
-    for (const clip of track.clips) {
-      const src = clip.assetId ? project.assets[clip.assetId]?.src : undefined;
-      if (src?.split(/[\\/]/).pop() === fileName) return clip.id;
-    }
-  }
-  return null;
+  return Object.keys(project.assets).find((id) => project.assets[id].src.split(/[\\/]/).pop() === fileName);
 }
 
 let minimizedByRecorder = false;
@@ -92,17 +75,16 @@ interface UseRecorderDeps {
   project: ProjectData | null;
   serverState: RecordingState;
   setServerState: (state: RecordingState) => void;
-  getPlayhead: () => number;
   flushSave: () => Promise<void>;
   showToast: (msg: string, duration?: number) => void;
-  onImported: (clipId: string) => void;
+  /** 成片已进素材库 */
+  onImported: (assetId: string) => void;
 }
 
 export function useRecorder({
   project,
   serverState,
   setServerState,
-  getPlayhead,
   flushSave,
   showToast,
   onImported,
@@ -112,15 +94,12 @@ export function useRecorder({
   const [countdown, setCountdown] = useState<number | null>(null);
   const [starting, setStarting] = useState(false);
   const [browser, setBrowser] = useState<ActiveRecording | null>(null);
-  const [pending, setPending] = useState<{ clipId?: string; outputPath?: string } | null>(null);
+  const [pending, setPending] = useState<{ outputPath: string } | null>(null);
 
-  const projectRef = useRef(project);
-  projectRef.current = project;
   const optionsRef = useRef(options);
   optionsRef.current = options;
   const busyRef = useRef(false);
   const cancelCountdownRef = useRef<(() => void) | null>(null);
-  const insertAtRef = useRef<number | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const stoppingRef = useRef(false);
   const noteRef = useRef('');
@@ -178,17 +157,11 @@ export function useRecorder({
 
   const cancelCountdown = useCallback(() => cancelCountdownRef.current?.(), []);
 
-  const captureInsertPoint = () => {
-    insertAtRef.current = optionsRef.current.insertAt === 'playhead' ? Number(getPlayhead().toFixed(2)) : null;
-  };
-  const insertPoint = () => insertAtRef.current ?? clipsEnd(projectRef.current);
-
   const startNative = useCallback(
     async (target: RecordTarget) => {
       if (busyRef.current) return;
       busyRef.current = true;
       try {
-        captureInsertPoint();
         if (!(await runCountdown())) return;
         setStarting(true);
         const { fps, cursor, systemAudio, mic, ball } = optionsRef.current;
@@ -205,7 +178,6 @@ export function useRecorder({
           audio: systemAudio,
           mic,
           ball,
-          at: insertPoint(),
         });
         if (!res.ok) {
           if (data?.state) setServerState(data.state);
@@ -222,21 +194,21 @@ export function useRecorder({
         setStarting(false);
       }
     },
-    [runCountdown, setServerState, showToast, getPlayhead]
+    [runCountdown, setServerState, showToast]
   );
 
   const uploadBrowserRecording = useCallback(
     async (blob: Blob, ext: 'webm' | 'mp4') => {
       try {
         await flushSave();
-        const res = await fetch(`/api/record/upload?ext=${ext}&import=1&at=${insertPoint()}`, {
+        const res = await fetch(`/api/record/upload?ext=${ext}`, {
           method: 'POST',
           headers: { 'Content-Type': blob.type || 'video/webm' },
           body: blob,
         });
         const data = await res.json().catch(() => null);
         if (!res.ok) throw new Error(data?.error || `HTTP ${res.status}`);
-        setPending({ clipId: data.clipId, outputPath: data.outputPath });
+        setPending({ outputPath: data.outputPath });
       } catch (err) {
         // 录像只有这一份：保存失败时直接落到下载目录，别让用户白录
         const url = URL.createObjectURL(blob);
@@ -270,7 +242,6 @@ export function useRecorder({
     };
     try {
       const { fps, cursor, systemAudio, mic } = optionsRef.current;
-      captureInsertPoint();
       // 必须是点击后的第一个异步调用，否则浏览器会拒绝弹出选择器
       const display = await navigator.mediaDevices.getDisplayMedia({
         video: { frameRate: fps, cursor: cursor ? 'always' : 'never' } as MediaTrackConstraints,
@@ -344,7 +315,7 @@ export function useRecorder({
         showToast(`录屏启动失败：${(err as Error).message}`, 5000);
       }
     }
-  }, [runCountdown, uploadBrowserRecording, showToast, getPlayhead]);
+  }, [runCountdown, uploadBrowserRecording, showToast]);
 
   const togglePause = useCallback(async () => {
     const local = mediaRecorderRef.current;
@@ -375,16 +346,14 @@ export function useRecorder({
     stoppingRef.current = true;
     try {
       await flushSave();
-      // 别处（命令行 / AI）发起的录制没有记录插入点，交给服务端按默认位置放
-      const at = insertAtRef.current !== null || optionsRef.current.insertAt === 'end' ? insertPoint() : undefined;
-      const { res, data } = await postJson('/api/record/stop', { import: true, at });
+      const { res, data } = await postJson('/api/record/stop', { import: true });
       if (!res.ok) {
         showToast(`停止录屏失败：${data?.error || `HTTP ${res.status}`}`, 5000);
         return;
       }
       setServerState(data.state);
       if (data.state?.status === 'error') return;
-      setPending({ clipId: data.clipId, outputPath: data.state?.outputPath });
+      if (data.state?.outputPath) setPending({ outputPath: data.state.outputPath });
     } catch (err) {
       showToast(`停止录屏失败：${(err as Error).message}`, 5000);
     } finally {
@@ -402,33 +371,26 @@ export function useRecorder({
     if (serverState.status === 'error') {
       showToast(`录屏出错：${serverState.error || '原因未知，请重试'}`, 6000);
     } else if (serverState.status === 'done' && !stoppingRef.current) {
-      setPending((p) => p ?? { outputPath: serverState.outputPath });
+      const { outputPath } = serverState;
+      if (outputPath) setPending((p) => p ?? { outputPath });
     }
     // 录制时本窗口是收起来的，麦克风打不开之类的提示留到录完一起说
     noteRef.current = serverState.status === 'done' && serverState.note ? `。${serverState.note}` : '';
   }, [serverState, showToast]);
 
-  // 工程更新可能晚于停止接口返回，等片段真正出现再选中
+  // 工程更新可能晚于停止接口返回，等素材真正出现再提示
   useEffect(() => {
     if (!pending || !project) return;
-    const exists = (id: string) => project.tracks.some((t) => t.clips.some((c) => c.id === id));
-    const found =
-      pending.clipId && exists(pending.clipId)
-        ? pending.clipId
-        : pending.outputPath
-          ? findClipByFile(project, pending.outputPath)
-          : null;
+    const found = findAssetByFile(project, pending.outputPath);
     if (found) {
       onImported(found);
-      showToast(`录屏完成，已加入时间线${noteRef.current}`, noteRef.current ? 9000 : 3000);
+      showToast(`录屏完成，已放进素材库${noteRef.current}`, noteRef.current ? 9000 : 3000);
       setPending(null);
-      insertAtRef.current = null;
       return;
     }
     const timer = window.setTimeout(() => {
       showToast(`录屏完成，文件在工程目录的 recordings 文件夹${noteRef.current}`, noteRef.current ? 9000 : 4500);
       setPending(null);
-      insertAtRef.current = null;
     }, 5000);
     return () => window.clearTimeout(timer);
   }, [pending, project, onImported, showToast]);

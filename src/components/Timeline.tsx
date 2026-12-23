@@ -21,6 +21,7 @@ import {
 } from 'lucide-react';
 import type { Annotation, Clip, ProjectData, TimelineMarker, Track } from '../types.ts';
 import type { PlaybackClock } from '../hooks/usePlaybackClock.ts';
+import { ASSET_MIME, getDraggedAsset } from '../utils/assetDrag.ts';
 import { resolveNonOverlappingStart } from '../utils/timeline.ts';
 import { isSceneBusy, refreshSceneStates, useSceneStates } from '../utils/sceneStore.ts';
 
@@ -68,6 +69,8 @@ interface TimelineProps {
   onMarkersChange?: (markers: TimelineMarker[]) => void;
   onSelectAnnotation: (note: Annotation) => void;
   onOpenJsonSound: () => void;
+  /** 从素材库拖进来；没落在同类轨道上时不带 trackId */
+  onDropAsset: (assetId: string, time: number, trackId?: string) => void;
 }
 
 const TRACK_HEADER_W = 264;
@@ -407,6 +410,7 @@ export function Timeline({
   onMarkersChange,
   onSelectAnnotation,
   onOpenJsonSound,
+  onDropAsset,
 }: TimelineProps) {
   const [pxPerSec, setPxPerSec] = useState(96);
   const [hoverTime, setHoverTime] = useState<number | null>(null);
@@ -419,6 +423,7 @@ export function Timeline({
     label?: string;
   } | null>(null);
   const [hoverTrackId, setHoverTrackId] = useState<string | null>(null);
+  const [dropGhost, setDropGhost] = useState<{ trackId?: string; start: number; duration: number } | null>(null);
   const [addTrackMenuOpen, setAddTrackMenuOpen] = useState(false);
   const [sheetTickVersion, setSheetTickVersion] = useState(0);
   const [marquee, setMarquee] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
@@ -878,6 +883,47 @@ export function Timeline({
     return null;
   };
 
+  const assetDropTarget = (e: React.DragEvent) => {
+    const scroller = scrollRef.current;
+    const dragged = getDraggedAsset();
+    if (!scroller || !dragged) return null;
+    const x = e.clientX - scroller.getBoundingClientRect().left + scroller.scrollLeft - TRACK_HEADER_W;
+    const track = findTrackUnderPointer(e.clientY, dragged.type);
+    const wanted = applySnap(Math.max(0, x / pxPerSec), new Set(), e.altKey);
+    const start = track ? resolveNonOverlappingStart(track.clips, wanted, dragged.duration) : wanted;
+    if (start !== wanted) setSnapLine(null);
+    return { trackId: track?.id, start, duration: dragged.duration };
+  };
+
+  const endAssetDrag = () => {
+    setDropGhost(null);
+    setSnapLine(null);
+    setHoverTrackId(null);
+  };
+
+  const assetDropProps = {
+    onDragOver: (e: React.DragEvent) => {
+      if (!e.dataTransfer.types.includes(ASSET_MIME)) return;
+      e.preventDefault();
+      e.dataTransfer.dropEffect = 'copy';
+      const target = assetDropTarget(e);
+      setDropGhost(target);
+      setHoverTrackId(target?.trackId ?? null);
+    },
+    onDragLeave: (e: React.DragEvent) => {
+      if (!e.currentTarget.contains(e.relatedTarget as Node | null)) endAssetDrag();
+    },
+    onDrop: (e: React.DragEvent) => {
+      const assetId = e.dataTransfer.getData(ASSET_MIME);
+      if (!assetId) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const target = assetDropTarget(e);
+      endAssetDrag();
+      if (target) onDropAsset(assetId, target.start, target.trackId);
+    },
+  };
+
   const startClipDrag = (
     e: React.PointerEvent,
     track: Track,
@@ -1277,6 +1323,7 @@ export function Timeline({
       <div
         ref={scrollRef}
         className="flex-1 overflow-auto relative"
+        {...assetDropProps}
       >
         <div
           ref={tracksContainerRef}
@@ -1739,6 +1786,13 @@ export function Timeline({
                         </div>
                       );
                     })}
+
+                    {dropGhost?.trackId === track.id && (
+                      <div
+                        className="absolute top-1 bottom-1 rounded-lg border-2 border-dashed border-blue-500 bg-blue-500/12 z-20 pointer-events-none"
+                        style={{ left: dropGhost.start * pxPerSec, width: Math.max(26, dropGhost.duration * pxPerSec) }}
+                      />
+                    )}
 
                     {/* Rolling Edit Seam Handles between butt-joined adjacent clips */}
                     {(() => {

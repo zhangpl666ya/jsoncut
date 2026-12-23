@@ -12,7 +12,9 @@ import {
   Plus,
 } from 'lucide-react';
 import type { Asset, ProjectData } from '../types.ts';
+import { defaultClipDuration } from '../utils/timeline.ts';
 import { readPlayhead } from '../utils/playhead.ts';
+import { ASSET_MIME, setDraggedAsset } from '../utils/assetDrag.ts';
 import { postProjectAction } from '../utils/projectAction.ts';
 import { isSceneBusy, useSceneStates, useSceneTemplates } from '../utils/sceneStore.ts';
 
@@ -21,7 +23,9 @@ interface AssetsPanelProps {
   mediaVersions: Record<string, number>;
   onAddAssetToTimeline: (assetId: string, asset: Asset) => void;
   onPickLocalMedia: () => void;
-  onPruneUnused: () => void;
+  onPruneUnused: () => Promise<void>;
+  /** 刚录好的素材，标出来并滚到眼前 */
+  freshAssetId?: string | null;
   /** 可选：从模板新增镜头后回调，供外层选中新片段 */
   onSceneAdded?: (clipId: string) => void;
 }
@@ -158,6 +162,11 @@ function AssetThumb({ asset, version }: { asset: Asset; version: number }) {
   );
 }
 
+const assetLabel = (id: string, asset: Asset) =>
+  asset.scene
+    ? asset.scene.src.replace(/^template:/, '').split(/[\\/]/).pop() || id
+    : asset.src.split(/[\\/]/).pop() || id;
+
 export function AssetsPanel({
   project,
   mediaVersions,
@@ -165,9 +174,11 @@ export function AssetsPanel({
   onPickLocalMedia,
   onPruneUnused,
   onSceneAdded,
+  freshAssetId,
 }: AssetsPanelProps) {
   const sceneSnapshot = useSceneStates();
   const [filter, setFilter] = useState<'all' | 'visual' | 'audio'>('all');
+  const [confirmPrune, setConfirmPrune] = useState(false);
   const [statusMap, setStatusMap] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
@@ -188,16 +199,24 @@ export function AssetsPanel({
   }, [project.tracks]);
 
   const entries = useMemo(() => {
-    return Object.entries(project.assets).filter(([, asset]) => {
-      if (filter === 'visual') return asset.type === 'video' || asset.type === 'image';
-      if (filter === 'audio') return asset.type === 'audio';
-      return true;
-    });
+    // 新加进来的排在最前面
+    return Object.entries(project.assets)
+      .reverse()
+      .filter(([, asset]) => {
+        if (filter === 'visual') return asset.type === 'video' || asset.type === 'image';
+        if (filter === 'audio') return asset.type === 'audio';
+        return true;
+      });
   }, [project.assets, filter]);
 
-  const unusedCount = useMemo(() => {
-    return Object.keys(project.assets).filter((id) => !usageCounts.get(id)).length;
-  }, [project.assets, usageCounts]);
+  const unused = useMemo(
+    () => Object.keys(project.assets).filter((id) => !usageCounts.get(id)),
+    [project.assets, usageCounts]
+  );
+
+  useEffect(() => {
+    if (freshAssetId) setFilter('all');
+  }, [freshAssetId]);
 
   return (
     <aside className="w-62 shrink-0 bg-white border-r border-gray-200/90 flex flex-col select-none">
@@ -207,12 +226,13 @@ export function AssetsPanel({
           素材库 <span className="text-gray-500 font-normal font-mono-num">({Object.keys(project.assets).length})</span>
         </span>
         <div className="flex items-center gap-1">
-          {unusedCount > 0 && (
+          {unused.length > 0 && (
             <button
-              onClick={onPruneUnused}
-              aria-label={`清理 ${unusedCount} 个未上轨素材`}
+              onClick={() => setConfirmPrune((v) => !v)}
+              aria-expanded={confirmPrune}
+              aria-label={`清理 ${unused.length} 个未上轨素材`}
               className="w-7 h-7 rounded-lg flex items-center justify-center text-gray-600 hover:text-amber-700 hover:bg-amber-50 transition-colors cursor-pointer"
-              title={`清理 ${unusedCount} 个未上轨的冗余素材引用`}
+              title={`清理 ${unused.length} 个没用上的素材（先列出来给你确认）`}
             >
               <Eraser className="w-3.5 h-3.5" />
             </button>
@@ -228,6 +248,37 @@ export function AssetsPanel({
           </button>
         </div>
       </div>
+
+      {confirmPrune && unused.length > 0 && (
+        <div role="alertdialog" aria-label="清理没用上的素材" className="px-3.5 py-3 border-b border-amber-200 bg-amber-50/70 space-y-2">
+          <div className="text-xs font-semibold text-gray-900">把这 {unused.length} 个从素材库移除？</div>
+          <ul className="max-h-24 overflow-y-auto text-xs text-gray-700 space-y-0.5">
+            {unused.map((id) => (
+              <li key={id} className="truncate" title={project.assets[id].src}>
+                {assetLabel(id, project.assets[id])}
+              </li>
+            ))}
+          </ul>
+          <div className="text-xs text-gray-600">硬盘上的文件不会删。</div>
+          <div className="flex gap-2">
+            <button
+              onClick={() => {
+                setConfirmPrune(false);
+                void onPruneUnused();
+              }}
+              className="h-7 px-3 rounded-lg bg-gray-900 hover:bg-gray-800 text-white text-xs font-medium cursor-pointer"
+            >
+              移除
+            </button>
+            <button
+              onClick={() => setConfirmPrune(false)}
+              className="h-7 px-3 rounded-lg border border-gray-200 bg-white hover:bg-gray-50 text-gray-700 text-xs cursor-pointer"
+            >
+              取消
+            </button>
+          </div>
+        </div>
+      )}
 
       {/* Filter Pills */}
       <div className="px-3 py-2 border-b border-gray-100">
@@ -256,15 +307,15 @@ export function AssetsPanel({
       <div className="flex-1 overflow-y-auto p-2.5 space-y-1.5">
         {entries.length === 0 ? (
           <div className="py-10 px-3 text-center text-xs text-gray-600 leading-relaxed">
-            暂无素材。点击上方「导入」，或直接把视频 / 图片 / 音频拖进窗口。
+            暂无素材。点击上方「导入」，或直接把视频 / 图片 / 音频拖进窗口。录屏也会放在这里。
           </div>
         ) : (
           entries.map(([id, asset]) => {
             const used = usageCounts.get(id) || 0;
             const exists = statusMap[id] !== false;
-            const fileName = asset.scene
-              ? asset.scene.src.replace(/^template:/, '').split(/[\\/]/).pop() || id
-              : asset.src.split(/[\\/]/).pop() || id;
+            const fileName = assetLabel(id, asset);
+            const fresh = id === freshAssetId && used === 0;
+            const usable = exists || Boolean(asset.scene);
             const sceneState = asset.scene ? sceneSnapshot.states[id] : undefined;
             const failed = sceneState?.status === 'error';
             const rendering = isSceneBusy(sceneState);
@@ -280,10 +331,27 @@ export function AssetsPanel({
             return (
               <div
                 key={id}
+                ref={fresh ? (el) => el?.scrollIntoView({ block: 'nearest' }) : undefined}
+                draggable={usable}
+                onDragStart={(e) => {
+                  e.dataTransfer.setData(ASSET_MIME, id);
+                  e.dataTransfer.effectAllowed = 'copy';
+                  setDraggedAsset({
+                    assetId: id,
+                    type: asset.type === 'audio' ? 'audio' : 'video',
+                    duration: defaultClipDuration(asset),
+                  });
+                }}
+                onDragEnd={() => setDraggedAsset(null)}
+                title={usable ? '拖到时间轴' : undefined}
                 className={`group p-2 rounded-xl border transition-colors flex items-center gap-2.5 ${
+                  usable ? 'cursor-grab active:cursor-grabbing' : ''
+                } ${
                   problem
                     ? 'bg-red-50/40 border-red-200'
-                    : 'bg-white border-gray-200 hover:border-gray-300'
+                    : fresh
+                      ? 'bg-blue-50/50 border-blue-400 ring-2 ring-blue-500/15'
+                      : 'bg-white border-gray-200 hover:border-gray-300'
                 }`}
               >
                 <AssetThumb
@@ -306,8 +374,8 @@ export function AssetsPanel({
                   <div className="flex items-center gap-1.5 mt-0.5 text-xs font-mono-num text-gray-600">
                     {asset.duration ? <span>{asset.duration.toFixed(1)}s</span> : null}
                     <span>·</span>
-                    <span className={used > 0 ? 'text-blue-700 font-medium' : 'text-gray-500'}>
-                      {used > 0 ? `已用 ${used}` : '未用'}
+                    <span className={used > 0 || fresh ? 'text-blue-700 font-medium' : 'text-gray-500'}>
+                      {used > 0 ? `已用 ${used}` : fresh ? '刚录好' : '未用'}
                     </span>
                   </div>
                   {(problem || rendering) && (
@@ -318,7 +386,7 @@ export function AssetsPanel({
                 </div>
 
                 <button
-                  disabled={!exists && !asset.scene}
+                  disabled={!usable}
                   aria-label={`添加 ${fileName} 到时间轴`}
                   onClick={() => onAddAssetToTimeline(id, asset)}
                   className="w-7 h-7 rounded-lg border border-gray-200 bg-white hover:bg-blue-600 hover:border-blue-600 hover:text-white text-gray-700 disabled:opacity-35 flex items-center justify-center transition-colors cursor-pointer shrink-0"

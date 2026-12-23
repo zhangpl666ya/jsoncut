@@ -1,4 +1,4 @@
-import type { Clip, Track } from '../types.ts';
+import type { Asset, Clip, Track } from '../types.ts';
 
 export interface CopiedClipItem {
   trackId: string;
@@ -29,7 +29,7 @@ function cloneClip(clip: Clip): Clip {
   };
 }
 
-function insertTrackInGroup(tracks: Track[], newTrack: Track): Track[] {
+export function insertTrackInGroup(tracks: Track[], newTrack: Track): Track[] {
   const rank = TRACK_TYPE_ORDER[newTrack.type];
   let idx = tracks.length;
   for (let i = 0; i < tracks.length; i++) {
@@ -183,3 +183,29 @@ export function pasteCopiedClips(
 
   return { tracks: nextTracks, pastedIds };
 }
+
+const overlaps = (clips: readonly Clip[], start: number, end: number) =>
+  clips.some((c) => c.start < end - 0.02 && start < c.start + c.duration - 0.02);
+
+/** 放一个新片段：优先指定的轨道，那里已被占用就找同类空闲轨道，都没有则新建一条 */
+export function placeNewClip(tracks: readonly Track[], type: Track['type'], clip: Clip, preferTrackId?: string): Track[] {
+  const end = clip.start + clip.duration;
+  const free = (t: Track) => t.type === type && !t.locked && !overlaps(t.clips, clip.start, end);
+  const target = tracks.find((t) => t.id === preferTrackId && free(t)) ?? tracks.find(free);
+  if (target) {
+    return tracks.map((t) =>
+      t === target ? { ...t, clips: [...t.clips, clip].sort((a, b) => a.start - b.start) } : t
+    );
+  }
+  const label = { video: '视频轨', text: '字幕轨', audio: '音频轨' }[type];
+  const count = tracks.filter((t) => t.type === type).length;
+  return insertTrackInGroup([...tracks], {
+    id: `track_${type}_${Date.now().toString(36).slice(-4)}`,
+    type,
+    name: `${label} ${count + 1}`,
+    clips: [clip],
+  });
+}
+
+/** 素材第一次放上时间轴的默认时长 */
+export const defaultClipDuration = (asset: Asset) => asset.duration || (asset.type === 'image' ? 4 : 5);

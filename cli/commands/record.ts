@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { addMedia } from '../../server/project-ops.ts';
+import { addMedia, registerAsset } from '../../server/project-ops.ts';
 import {
   claimRecordingImport,
   getRecordingImport,
@@ -14,12 +14,12 @@ import {
   stopRecording,
   waitForRecording,
 } from '../../server/recorder.ts';
-import type { RecordingSession } from '../../server/recorder.ts';
+import type { RecordingImport, RecordingSession } from '../../server/recorder.ts';
 import type { RecordingState } from '../../src/types.ts';
 import { loadCurrent, loadProject, resolveProjectPath, saveProject } from '../project-file.ts';
 import { CliError } from '../types.ts';
 import type { Command, Input, Output } from '../types.ts';
-import { bool, didYouMean, fmtSec, num, resolvePath, str } from '../util.ts';
+import { bool, didYouMean, fmtSec, num, parseSeconds, resolvePath, str } from '../util.ts';
 
 export const windows: Command = async () => {
   const list = await listWindows();
@@ -35,30 +35,30 @@ export const windows: Command = async () => {
 };
 
 /**
- * 把成片接进时间线。窗口开着时服务端也在盯着同一场录制，
+ * 把成片放进素材库（指定了 --at 才放上时间线）。窗口开着时服务端也在盯着同一场录制，
  * 靠录屏模块的认领标记保证只导入一次。
  */
-async function importOnce(session: RecordingSession, projectPath: string): Promise<{ clipId?: string; error?: string }> {
+async function importOnce(session: RecordingSession, projectPath: string): Promise<RecordingImport> {
   const id = session.recordingId;
   if (!claimRecordingImport(id)) {
     // 被服务端抢先认领了，等它写下结果
     for (let i = 0; i < 100; i++) {
       const result = getRecordingImport(id);
-      if (result?.clipId || result?.error) return result;
+      if (result?.assetId || result?.error) return result;
       await new Promise((r) => setTimeout(r, 100));
     }
     return {};
   }
   try {
     const loaded = loadProject(projectPath);
-    const result = await addMedia(loaded.project, {
-      filePath: session.outputPath,
-      projectDir: loaded.dir,
-      at: session.at ?? 'end',
-      name: path.parse(session.outputPath).name,
-    });
-    saveProject(projectPath, result.project);
-    const done = { clipId: result.clipIds[0] };
+    const file = { filePath: session.outputPath, projectDir: loaded.dir };
+    const placed =
+      session.at === undefined
+        ? undefined
+        : await addMedia(loaded.project, { ...file, at: session.at, name: path.parse(session.outputPath).name });
+    const { project, assetId } = await registerAsset(placed?.project ?? loaded.project, file);
+    saveProject(projectPath, project);
+    const done = { assetId, clipId: placed?.clipIds[0] };
     setRecordingImportResult(id, done);
     return done;
   } catch (err) {
@@ -72,16 +72,17 @@ async function finish(state: RecordingState, projectPath: string | null, wantImp
   const session = getRecordingSession();
   const imported = wantImport && projectPath && session ? await importOnce(session, projectPath) : {};
   if (imported.error) {
-    throw new CliError(`录好了，但加进时间线失败：${imported.error}`, `文件在 ${state.outputPath}，用 jsoncut add 手动加入`, {
+    throw new CliError(`录好了，但放进素材库失败：${imported.error}`, `文件在 ${state.outputPath}，用 jsoncut add 手动加入`, {
       output: state.outputPath,
     });
   }
   const lines = [`录制完成 ${state.outputPath}${state.durationSec ? `（${fmtSec(state.durationSec)}）` : ''}`];
   if (state.note) lines.push(state.note);
   if (imported.clipId) lines.push(`已作为 ${imported.clipId} 加到时间线\n已写入 ${projectPath}`);
-  else if (wantImport) lines.push('当前没有工程，未导入时间线（jsoncut open <该文件> 可直接打开）');
+  else if (imported.assetId) lines.push(`已放进素材库：${imported.assetId}（放上时间线：jsoncut add "${state.outputPath}" --at <秒>）\n已写入 ${projectPath}`);
+  else if (wantImport) lines.push('当前没有工程，未放进素材库（jsoncut open <该文件> 可直接打开）');
   return {
-    data: { output: state.outputPath, duration: state.durationSec, clipId: imported.clipId, project: projectPath },
+    data: { output: state.outputPath, duration: state.durationSec, assetId: imported.assetId, clipId: imported.clipId, project: projectPath },
     text: lines.join('\n'),
   };
 }
@@ -142,6 +143,8 @@ export const record: Command = async (input: Input) => {
   if (windowTitle && screen) throw new CliError('--window 和 --screen 只能选一个');
   const durationSec = num(input, 'for', { min: 0.5, time: true });
   const fps = num(input, 'fps', { min: 1, max: 60 });
+  const atRaw = str(input, 'at');
+  const at = atRaw === undefined || atRaw === 'end' ? atRaw : parseSeconds(atRaw, '--at');
 
   const wantImport = !bool(input, 'no-import');
   let project: string | null = null;
@@ -172,6 +175,7 @@ export const record: Command = async (input: Input) => {
     mic: bool(input, 'mic'),
     ball: !bool(input, 'no-ball'),
     autoImport: wantImport && Boolean(project),
+    at,
     projectPath: project ?? undefined,
   });
   if (started.status === 'error') throw new CliError(`无法开始录制：${started.error || '原因未知'}`, 'jsoncut windows 查看可录窗口');

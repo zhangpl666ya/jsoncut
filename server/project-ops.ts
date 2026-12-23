@@ -252,8 +252,11 @@ export interface AddMediaOptions {
   name?: string;
 }
 
-/** 已存在同一文件的素材时复用 assetId */
-export async function addMedia(project: ProjectData, opts: AddMediaOptions): Promise<OpResult> {
+/** 只登记进素材库，不碰时间线；已存在同一文件的素材时复用 assetId */
+export async function registerAsset(
+  project: ProjectData,
+  opts: Pick<AddMediaOptions, 'filePath' | 'projectDir'>
+): Promise<{ project: ProjectData; assetId: string }> {
   const abs = path.resolve(opts.projectDir, opts.filePath);
   if (!fs.existsSync(abs)) throw new Error(`找不到素材文件：${abs}。请检查路径。`);
   const ext = path.extname(abs).toLowerCase();
@@ -262,10 +265,7 @@ export async function addMedia(project: ProjectData, opts: AddMediaOptions): Pro
     throw new Error(`不支持 ${ext || '无扩展名'} 文件，可用格式：${Object.keys(MEDIA_EXT).map((e) => e.slice(1)).join(' / ')}。`);
   }
 
-  let next = structuredClone(project);
-  const fileName = path.basename(abs, path.extname(abs));
-  const slug = slugify(fileName, kind);
-
+  const next = structuredClone(project);
   let assetId = Object.keys(next.assets).find((id) => path.resolve(opts.projectDir, next.assets[id].src) === abs);
   if (!assetId) {
     const rel = path.relative(path.resolve(opts.projectDir), abs);
@@ -276,10 +276,20 @@ export async function addMedia(project: ProjectData, opts: AddMediaOptions): Pro
       if (probed > 0) asset.duration = r2(probed);
     }
     if (kind !== 'audio') Object.assign(asset, await probeVisualSize(abs));
-    assetId = uniqueId(slug, Object.keys(next.assets));
+    assetId = uniqueId(slugify(path.basename(abs, path.extname(abs)), kind), Object.keys(next.assets));
     next.assets[assetId] = asset;
   }
+  return { project: next, assetId };
+}
+
+export async function addMedia(project: ProjectData, opts: AddMediaOptions): Promise<OpResult> {
+  const abs = path.resolve(opts.projectDir, opts.filePath);
+  const fileName = path.basename(abs, path.extname(abs));
+  const registered = await registerAsset(project, opts);
+  const { assetId } = registered;
+  let next = registered.project;
   const asset = next.assets[assetId];
+  const slug = slugify(fileName, asset.type);
 
   const trimStart = r2(Math.max(0, opts.trimStart ?? 0));
   let duration: number;

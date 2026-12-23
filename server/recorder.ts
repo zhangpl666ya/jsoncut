@@ -26,12 +26,19 @@ export interface StartRecordingOptions {
   mic?: boolean;
   /** 录制时显示可暂停、停止的悬浮球，默认 true；仅 Windows */
   ball?: boolean;
-  /** true=录完由 JsonCut 服务导入时间线（热键、到时、关窗结束也算）；false=明确不导入 */
+  /** true=录完由 JsonCut 服务放进素材库（热键、到时、关窗结束也算）；false=明确不导入 */
   autoImport?: boolean;
-  /** 导入到时间线的秒数；不传则接在末尾 */
-  at?: number;
+  /** 指定后还会放上时间线：秒数或 'end'；不传就只进素材库 */
+  at?: number | 'end';
   /** 导入到哪个工程；录制中途切换工程时仍回到原工程 */
   projectPath?: string;
+}
+
+/** 成片进工程的结果；没要求放上时间线时没有 clipId */
+export interface RecordingImport {
+  assetId?: string;
+  clipId?: string;
+  error?: string;
 }
 
 /** 落盘的录制会话，CLI 与服务端共享 */
@@ -45,7 +52,7 @@ export interface RecordingSession {
   fps?: number;
   durationSec?: number;
   autoImport?: boolean;
-  at?: number;
+  at?: number | 'end';
   projectPath?: string;
   note?: string;
   /** 终态；写下后不再重新推断 */
@@ -109,11 +116,11 @@ export function claimRecordingImport(recordingId: string): boolean {
 export function releaseRecordingImport(recordingId: string): void {
   fs.rmSync(sidecar(recordingId, 'imported'), { force: true });
 }
-export function setRecordingImportResult(recordingId: string, result: { clipId?: string; error?: string }): void {
+export function setRecordingImportResult(recordingId: string, result: RecordingImport): void {
   writeFileAtomic(sidecar(recordingId, 'imported'), JSON.stringify(result));
 }
 /** 没有任何一方认领过导入时返回 null */
-export function getRecordingImport(recordingId: string): { clipId?: string; error?: string } | null {
+export function getRecordingImport(recordingId: string): RecordingImport | null {
   const text = readText(sidecar(recordingId, 'imported'));
   if (text === null) return null;
   try {

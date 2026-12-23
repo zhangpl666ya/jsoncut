@@ -18,30 +18,13 @@ import { usePlaybackClock } from './hooks/usePlaybackClock.ts';
 import type { Asset, Clip, ProjectMeta, TimelineMarker, Track } from './types.ts';
 import {
   collectSelectedClipsForCopy,
+  defaultClipDuration,
+  insertTrackInGroup,
   pasteCopiedClips,
+  placeNewClip,
   resolveNonOverlappingStart,
   type CopiedClipItem,
 } from './utils/timeline.ts';
-
-const TRACK_TYPE_ORDER: Record<Track['type'], number> = {
-  video: 0,
-  text: 1,
-  audio: 2,
-};
-
-function insertTrackGrouped(tracks: Track[], newTrack: Track): Track[] {
-  const rank = TRACK_TYPE_ORDER[newTrack.type];
-  let idx = tracks.length;
-  for (let i = 0; i < tracks.length; i++) {
-    if (TRACK_TYPE_ORDER[tracks[i].type] > rank) {
-      idx = i;
-      break;
-    }
-  }
-  const next = [...tracks];
-  next.splice(idx, 0, newTrack);
-  return next;
-}
 
 function toastTone(msg: string): 'error' | 'success' | 'info' {
   if (/失败|错误|无法|不能|出错|找不到|未找到|冲突/.test(msg)) return 'error';
@@ -112,6 +95,8 @@ export default function App() {
   const [projectSettingsOpen, setProjectSettingsOpen] = useState(false);
   const [shortcutsOpen, setShortcutsOpen] = useState(false);
   const [assetsOpen, setAssetsOpen] = useState(false);
+  /** 刚录好的素材：素材库里标出来，用上或切换工程后消失 */
+  const [freshAssetId, setFreshAssetId] = useState<string | null>(null);
   const [recorderOpen, setRecorderOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const agentsState = useAgents();
@@ -131,6 +116,7 @@ export default function App() {
 
   useEffect(() => {
     setSoloTrackIds(new Set());
+    setFreshAssetId(null);
   }, [projectPath]);
 
   const primarySelectedClipId = useMemo(() => {
@@ -179,14 +165,18 @@ export default function App() {
     [setSingleSelectedClip]
   );
 
+  const handleRecorded = useCallback((assetId: string) => {
+    setAssetsOpen(true);
+    setFreshAssetId(assetId);
+  }, []);
+
   const recorder = useRecorder({
     project,
     serverState: recordState,
     setServerState: setRecordState,
-    getPlayhead: getCurrentTime,
     flushSave,
     showToast,
-    onImported: handleClipCreated,
+    onImported: handleRecorded,
   });
   const { active: activeRecording, countdown, starting, cancelCountdown, stop: stopRecording } = recorder;
 
@@ -604,28 +594,7 @@ export default function App() {
       },
     };
 
-    updateProject((prev) => {
-      let nextTracks = prev.tracks.map((t) => ({ ...t, clips: [...t.clips] }));
-      const end = start + duration;
-      const freeTextTrack = nextTracks.find(
-        (t) =>
-          t.type === 'text' &&
-          !t.clips.some((c) => c.start < end - 0.02 && start < c.start + c.duration - 0.02)
-      );
-      if (freeTextTrack) {
-        freeTextTrack.clips.push(newClip);
-        freeTextTrack.clips.sort((a, b) => a.start - b.start);
-      } else {
-        const count = nextTracks.filter((t) => t.type === 'text').length;
-        nextTracks = insertTrackGrouped(nextTracks, {
-          id: `track_text_${Date.now().toString(36).slice(-4)}`,
-          type: 'text',
-          name: `字幕轨 ${count + 1}`,
-          clips: [newClip],
-        });
-      }
-      return { ...prev, tracks: nextTracks };
-    });
+    updateProject((prev) => ({ ...prev, tracks: placeNewClip(prev.tracks, 'text', newClip) }));
 
     setSingleSelectedClip(id);
     setInspectorTab('inspector');
@@ -633,9 +602,9 @@ export default function App() {
   }, [clock, updateProject, showToast, setSingleSelectedClip]);
 
   const handleAddAssetToTimeline = useCallback(
-    (assetId: string, asset: Asset) => {
-      const start = Number(clock.getTime().toFixed(2));
-      const duration = asset.duration || (asset.type === 'image' ? 4 : 5);
+    (assetId: string, asset: Asset, at?: { time: number; trackId?: string }) => {
+      const start = Number((at?.time ?? clock.getTime()).toFixed(2));
+      const duration = defaultClipDuration(asset);
       const id = `clip_${Date.now().toString(36).slice(-4)}`;
       const fileName = asset.src.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || assetId;
       const trackType: Track['type'] = asset.type === 'audio' ? 'audio' : 'video';
@@ -664,28 +633,7 @@ export default function App() {
               transform: { x: 0, y: 0, scale: 1, rotation: 0, opacity: 1 },
             };
 
-      updateProject((prev) => {
-        let nextTracks = prev.tracks.map((t) => ({ ...t, clips: [...t.clips] }));
-        const end = start + duration;
-        const freeTrack = nextTracks.find(
-          (t) =>
-            t.type === trackType &&
-            !t.clips.some((c) => c.start < end - 0.02 && start < c.start + c.duration - 0.02)
-        );
-        if (freeTrack) {
-          freeTrack.clips.push(newClip);
-          freeTrack.clips.sort((a, b) => a.start - b.start);
-        } else {
-          const count = nextTracks.filter((t) => t.type === trackType).length;
-          nextTracks = insertTrackGrouped(nextTracks, {
-            id: `track_${trackType}_${Date.now().toString(36).slice(-4)}`,
-            type: trackType,
-            name: `${trackType === 'audio' ? '音频轨' : '视频轨'} ${count + 1}`,
-            clips: [newClip],
-          });
-        }
-        return { ...prev, tracks: nextTracks };
-      });
+      updateProject((prev) => ({ ...prev, tracks: placeNewClip(prev.tracks, trackType, newClip, at?.trackId) }));
 
       setSingleSelectedClip(id);
       showToast(`已将「${fileName}」添加到时间轴`, 1600);
@@ -719,7 +667,7 @@ export default function App() {
         };
         return {
           ...prev,
-          tracks: insertTrackGrouped(prev.tracks, newTrack),
+          tracks: insertTrackInGroup(prev.tracks, newTrack),
         };
       });
       showToast(`已新建${labels[type]}`, 1400);
@@ -1106,7 +1054,8 @@ export default function App() {
             onAddAssetToTimeline={handleAddAssetToTimeline}
             onPickLocalMedia={handlePickMedia}
             onSceneAdded={handleClipCreated}
-            onPruneUnused={() => void handlePruneUnusedAssets()}
+            onPruneUnused={handlePruneUnusedAssets}
+            freshAssetId={freshAssetId}
           />
         )}
 
@@ -1193,6 +1142,10 @@ export default function App() {
         onMarkersChange={setLiveMarkers}
         onSelectAnnotation={() => setInspectorTab('notes')}
         onOpenJsonSound={() => setJsonSoundOpen(true)}
+        onDropAsset={(assetId, time, trackId) => {
+          const asset = project.assets[assetId];
+          if (asset) handleAddAssetToTimeline(assetId, asset, { time, trackId });
+        }}
       />
 
       <AiSoundModal
