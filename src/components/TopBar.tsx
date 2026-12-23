@@ -366,12 +366,12 @@ export function TopBar({
               <div className="pt-3 border-t border-gray-100 space-y-2">
                 <div className="flex items-center gap-1.5 text-xs font-semibold text-gray-900">
                   <Sparkles className="w-3.5 h-3.5 text-blue-600" />
-                  <span>导入到 CapCut 精修</span>
+                  <span>导入到剪映 / CapCut 精修</span>
                 </div>
                 <div className="space-y-1.5">
                   {capCutTargets.length === 0 ? (
                     <div className="px-2.5 py-2 rounded-lg bg-gray-50 text-xs text-gray-600 text-center">
-                      未检测到本机 CapCut 草稿目录
+                      没找到本机的剪映或 CapCut
                     </div>
                   ) : (
                     capCutTargets.map((t) => (

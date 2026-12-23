@@ -1,8 +1,12 @@
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import type { ProjectData } from './types.ts';
-import { renderClipProxy } from './ffmpeg.ts';
+import type { Clip, ProjectData } from './types.ts';
+import { MASK_PARAMS, bakeMotion, paramAt, transformAt } from '../src/utils/keyframes.ts';
+import { pictureSize } from '../src/utils/mask.ts';
+import { draftKeyframes, draftMask, draftTransition } from './draft-parts.ts';
+import { probeHasAudio, probeMedia, renderClipProxy } from './ffmpeg.ts';
+import { isMoving } from './keyframe-expr.ts';
 
 export interface CapCutTarget {
   id: 'capcut' | 'jianying';
@@ -55,11 +59,16 @@ function parseRgbFloat(color: string | undefined, fallback: [number, number, num
   return fallback;
 }
 
+/** 静音轨上的音量关键帧不能带过去，否则一动起来就有声了 */
+function muted(clip: Clip): Clip {
+  return clip.keyframes?.volume ? { ...clip, keyframes: { ...clip.keyframes, volume: undefined } } : clip;
+}
+
 export async function exportProjectToCapCutDraft(
   project: ProjectData,
   projectDir: string,
   targetId: 'capcut' | 'jianying'
-): Promise<{ draftPath: string; draftName: string; targetName: string }> {
+): Promise<{ draftPath: string; draftName: string; targetName: string; notes: string[] }> {
   const targets = detectCapCutTargets();
   const target = targets.find((t) => t.id === targetId && t.exists) || targets.find((t) => t.exists);
   if (!target) {
@@ -102,6 +111,7 @@ export async function exportProjectToCapCutDraft(
     placeholder_infos: [],
     speeds: [],
     common_mask: [],
+    masks: [],
     chromas: [],
     text_templates: [],
     realtime_denoises: [],
@@ -145,12 +155,24 @@ export async function exportProjectToCapCutDraft(
   const metaAudioFiles: unknown[] = [];
   let renderIndexCounter = 0;
 
+  /** 带不过去、要告诉用户的 */
+  const notes: string[] = [];
+  const nameOf = (clip: Clip) => `「${clip.name || clip.text || clip.id}」`;
+  let movingMasks = 0;
+  let textAnimations = 0;
+  // 画布底色只对最底下的视频轨起作用；不写就是黑的
+  const bottom = project.tracks.find((t) => t.type === 'video' && !t.hidden);
+  const [r, g, b] = parseRgbFloat(project.meta.background, [0, 0, 0]).map((v) => Math.round(v * 255).toString(16).padStart(2, '0'));
+
   // Build CapCut tracks (video -> audio -> text)
   for (const track of project.tracks) {
     if (track.hidden) continue;
     const segments: unknown[] = [];
+    /** 同轨上一个片段：转场要挂在它身上 */
+    let previous: { end: number; duration: number; refs: string[] } | null = null;
 
-    for (const clip of track.clips) {
+    for (const source of [...track.clips].sort((a, b) => a.start - b.start)) {
+      const clip = bakeMotion(source);
       const speedVal = Math.max(0.25, Math.min(4, clip.speed ?? 1));
       const speedId = uid();
       materials.speeds.push({
@@ -162,10 +184,12 @@ export async function exportProjectToCapCutDraft(
       });
 
       const extraRefs: string[] = [speedId];
-      const normX = (clip.transform?.x ?? 0) / Math.max(1, width / 2);
-      const normY = -(clip.transform?.y ?? 0) / Math.max(1, height / 2);
-      const scaleVal = clip.transform?.scale ?? 1;
-      const alphaVal = clip.transform?.opacity ?? 1;
+      const start = transformAt(clip, 0);
+      const normX = start.x / Math.max(1, width / 2);
+      const normY = -start.y / Math.max(1, height / 2);
+      const scaleVal = start.scale;
+      const alphaVal = start.opacity;
+      const volumeVal = paramAt(clip, 'volume', 0);
 
       if (track.type === 'video' && clip.assetId) {
         const asset = project.assets[clip.assetId];
@@ -191,6 +215,42 @@ export async function exportProjectToCapCutDraft(
           appliedSpeed = 1;
         }
 
+        const info = await probeMedia(absSrc);
+        const matWidth = info.width || asset.width || width;
+        const matHeight = info.height || asset.height || height;
+        const hasAudio = asset.type === 'video' && (await probeHasAudio(absSrc));
+
+        const fade = { in: Math.max(0, clip.fadeIn ?? 0), out: Math.max(0, clip.fadeOut ?? 0) };
+        const type = clip.transitionIn?.type ?? 'none';
+        const length = Math.min(clip.duration, Math.max(0, clip.transitionIn?.duration ?? 0));
+        if (type !== 'none' && length > 0.01) {
+          const joined = previous && Math.abs(previous.end - clip.start) <= 0.06 ? previous : null;
+          const transition = joined && draftTransition(target.id, type, Math.min(length, joined.duration));
+          if (type !== 'flash') fade.in = transition ? 0 : length;
+          if (transition) {
+            materials.transitions.push(transition);
+            joined.refs.push(transition.id);
+          } else if (type === 'flash') notes.push(`${nameOf(clip)}开头的白闪带不过去：前面没有紧挨着的片段`);
+          else if (type === 'fadeblack') notes.push(`${nameOf(clip)}的「从黑场出现」换成了淡入`);
+        }
+        if (hasAudio && ((clip.fadeIn ?? 0) > 0 || (clip.fadeOut ?? 0) > 0)) {
+          const id = upperUuid();
+          materials.audio_fades.push({ id, type: 'audio_fade', fade_type: 0, fade_in_duration: us(clip.fadeIn ?? 0), fade_out_duration: us(clip.fadeOut ?? 0) });
+          extraRefs.push(id);
+        }
+        if (track === bottom && (r + g + b) !== '000000') {
+          const id = uid();
+          materials.canvases.push({ id, type: 'canvas_color', blur: 0, color: `#${r}${g}${b}FF`.toUpperCase(), source_platform: 0 });
+          extraRefs.push(id);
+        }
+        const mask = draftMask(clip, pictureSize({ width, height }, { width: matWidth, height: matHeight }));
+        if (mask) {
+          materials.masks.push(mask.old);
+          materials.common_mask.push(mask.common);
+          extraRefs.push(mask.id);
+          if (MASK_PARAMS.some((p) => isMoving(clip, p))) movingMasks++;
+        }
+
         const matId = uid();
         const matDurUs = us(Math.max(asset.duration || clip.duration, srcStartSec + srcDurSec));
         const matName = path.basename(absSrc);
@@ -202,14 +262,14 @@ export async function exportProjectToCapCutDraft(
           path: absSrc,
           media_path: '',
           local_id: '',
-          has_audio: asset.type === 'video',
+          has_audio: hasAudio,
           reverse_path: '',
           intensifies_path: '',
           reverse_intensifies_path: '',
           intensifies_audio_path: '',
           cartoon_path: '',
-          width: asset.width || width,
-          height: asset.height || height,
+          width: matWidth,
+          height: matHeight,
           category_id: '',
           category_name: 'local',
           material_name: matName,
@@ -232,7 +292,7 @@ export async function exportProjectToCapCutDraft(
           duration: matDurUs,
           extra_info: matName,
           file_Path: absSrc.replace(/\\/g, '/'),
-          height: asset.height || height,
+          height: matHeight,
           id: upperUuid(),
           import_time: Math.floor(Date.now() / 1000),
           import_time_ms: Date.now() * 1000,
@@ -240,7 +300,7 @@ export async function exportProjectToCapCutDraft(
           roughcut_time_range: { duration: -1, start: -1 },
           sub_time_range: { duration: -1, start: -1 },
           type: 0,
-          width: asset.width || width,
+          width: matWidth,
         });
 
         segments.push({
@@ -257,11 +317,11 @@ export async function exportProjectToCapCutDraft(
           reverse: false,
           intensifies_audio: false,
           cartoon: false,
-          volume: track.muted ? 0 : (clip.volume ?? 1),
-          last_nonzero_volume: clip.volume ?? 1,
+          volume: track.muted ? 0 : volumeVal,
+          last_nonzero_volume: volumeVal || 1,
           clip: {
             scale: { x: scaleVal, y: scaleVal },
-            rotation: clip.transform?.rotation ?? 0,
+            rotation: start.rotation,
             transform: { x: normX, y: normY },
             flip: { vertical: false, horizontal: false },
             alpha: alphaVal,
@@ -275,9 +335,11 @@ export async function exportProjectToCapCutDraft(
           enable_hsl: true,
           visible: true,
           group_id: '',
-          common_keyframes: [],
+          common_keyframes: draftKeyframes(track.muted ? muted(clip) : clip, project.meta, 'video', fade),
+          ...(mask && { enable_video_mask: true }),
           source: 'segmentsourcenormal',
         });
+        previous = { end: clip.start + clip.duration, duration: clip.duration, refs: extraRefs };
       } else if (track.type === 'audio' && clip.assetId) {
         const asset = project.assets[clip.assetId];
         if (!asset) continue;
@@ -352,8 +414,8 @@ export async function exportProjectToCapCutDraft(
           reverse: false,
           intensifies_audio: false,
           cartoon: false,
-          volume: track.muted ? 0 : (clip.volume ?? 1),
-          last_nonzero_volume: clip.volume ?? 1,
+          volume: track.muted ? 0 : volumeVal,
+          last_nonzero_volume: volumeVal || 1,
           clip: null,
           uniform_scale: null,
           extra_material_refs: extraRefs,
@@ -361,10 +423,11 @@ export async function exportProjectToCapCutDraft(
           keyframe_refs: [],
           visible: true,
           group_id: '',
-          common_keyframes: [],
+          common_keyframes: draftKeyframes(track.muted ? muted(clip) : clip, project.meta, 'audio'),
           source: 'segmentsourcenormal',
         });
       } else if (track.type === 'text' && clip.text) {
+        if (['in', 'out'].some((side) => (clip.animation?.[side as 'in' | 'out'] ?? 'none') !== 'none')) textAnimations++;
         const matId = uid();
         const text = clip.text;
         const textColor = parseRgbFloat(clip.style?.color, [1, 1, 1]);
@@ -436,7 +499,7 @@ export async function exportProjectToCapCutDraft(
           last_nonzero_volume: 1,
           clip: {
             scale: { x: scaleVal, y: scaleVal },
-            rotation: clip.transform?.rotation ?? 0,
+            rotation: start.rotation,
             transform: { x: normX, y: normY },
             flip: { vertical: false, horizontal: false },
             alpha: alphaVal,
@@ -447,7 +510,7 @@ export async function exportProjectToCapCutDraft(
           keyframe_refs: [],
           visible: true,
           group_id: '',
-          common_keyframes: [],
+          common_keyframes: draftKeyframes(clip, project.meta, 'text'),
           source: 'segmentsourcenormal',
         });
       }
@@ -465,6 +528,9 @@ export async function exportProjectToCapCutDraft(
       });
     }
   }
+
+  if (movingMasks) notes.push(`${movingMasks} 个会动的蒙版放成了固定的（停在片段开头的样子），动画要在 ${target.name} 里补`);
+  if (textAnimations) notes.push(`${textAnimations} 条字幕的入场 / 出场动画没有带过去`);
 
   const draftId = upperUuid();
   const nowSec = Math.floor(Date.now() / 1000);
@@ -596,5 +662,6 @@ export async function exportProjectToCapCutDraft(
     draftPath: draftDir,
     draftName,
     targetName: target.name,
+    notes,
   };
 }

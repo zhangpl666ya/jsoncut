@@ -30,7 +30,7 @@ jsoncut frame 1,4.5 --width 960                   # 看某几帧的细节
 jsoncut open .                                    # 打开窗口给用户
 jsoncut notes                                     # 用户留的批注
 jsoncut notes done all                            # 改完后标记
-jsoncut export                                    # 成片在 exports/ 下
+jsoncut export                                    # 成片在 exports/ 下；用户想精修时，让他在窗口顶栏「导出」里生成剪映 / CapCut 草稿
 ```
 
 要点：

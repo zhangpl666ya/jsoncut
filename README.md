@@ -48,8 +48,9 @@ curl -fsSL https://raw.githubusercontent.com/zhangpl666ya/jsoncut/main/install.s
 
   ![录屏](docs/recorder.png)
 
+- **随手微调**：在画面上直接拖位置、缩放、旋转；点 ◇ 加关键帧，换个时刻再调一次就成了动画；线性、镜面、圆形、矩形蒙版可以拖着改、可以羽化。
 - **批注回合**：你在画面或时间轴上点一下写意见，AI 用 `jsoncut notes` 读到、改完、标记已处理。
-- **导出**：MP4，或剪映 / CapCut 草稿（在界面顶栏里导出）。
+- **导出**：MP4，或剪映 / CapCut 草稿（在界面顶栏里导出）。JsonCut 只管看片和微调，要精修就导进剪映 / CapCut 接着剪：关键帧、蒙版、转场、运镜、滤镜都会带过去；会动的蒙版会停在开头的样子，字幕的入场动画带不过去，导出时会提示。
 - **配乐联动**：和 JsonSound 互相发送，节拍点显示在时间轴上、可以吸附。需要另装 JsonSound。
 
 ## 30 秒上手

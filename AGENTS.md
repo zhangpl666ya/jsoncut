@@ -104,7 +104,8 @@ jsoncut doctor
 | `server/scenes.ts`、`scene-host.ts`、`templates/scenes/` | 代码镜头引擎（虚拟时钟、缓存）、给镜头页面供文件的本机小服务、内置模板 |
 | `server/recorder.ts`、`recorder/` | 录屏接口；Windows 录屏器源码与构建脚本 |
 | `server/browser.ts`、`paths.ts` | 无头浏览器 CDP 客户端；目录、版本、`server.json` |
-| `server/aisound.ts`、`jsonsound-export.ts`、`capcut.ts` | JsonSound 双向联动；剪映 / CapCut 草稿 |
+| `server/aisound.ts`、`jsonsound-export.ts` | JsonSound 双向联动 |
+| `server/capcut.ts`、`draft-parts.ts` | 剪映 / CapCut 草稿；其中的关键帧、蒙版、转场 |
 | `cli/index.ts`、`commands/`、`help.ts` | 命令解析、各命令、帮助文案 |
 | `cli/mcp.ts`、`client.ts`、`project-file.ts` | MCP stdio 服务；连接/拉起服务与开窗；找工程与读写 |
 | `cli/agents.ts`、`agent/` | 写入各 AI 记忆；`memory.md`、`SKILL.md`、`guide.md` |
@@ -149,6 +150,7 @@ powershell -ExecutionPolicy Bypass -File recorder/build.ps1    # Windows：app/J
 - 写工程文件用 `writeFileAtomic`，避免监听方读到半截 JSON。
 - **FFmpeg 可能很旧**（Windows 附带版本约 2018 年）：不用 `xfade`、`amix normalize`、`-fps_mode` 这类新特性，用前先确认版本。
 - **预览与导出要一致**：字幕样式与动画两边共用 `src/utils/`；关键帧（和 motion）取值只在 `src/utils/keyframes.ts`，成片用 `server/keyframe-expr.ts` 把同一公式写成 FFmpeg 表达式，改一边必须改另一边；蒙版两边都从 `src/utils/mask.ts` 的 `maskGeometry` 来；转场的公式在 `PreviewCanvas.tsx` 和 `server/ffmpeg.ts` 各有一份，同理。单帧、联系表与成片走同一个 `buildComposition`。
+- **剪映 / CapCut 草稿**：定位是「看和微调」，精修交给剪映，所以片段上新增任何属性都要考虑怎么带进草稿，带不过去的写进导出结果的 `notes`。格式没有官方文档，改之前先看 `draft-parts.ts` 开头的说明；拿不准的写法不要硬猜。
 - **字幕回退**：没有可用浏览器时改用 FFmpeg `drawtext`，圆角、对齐等与预览有差异。
 - **代码镜头不可信**：打开工程就会运行里面的 HTML，工程可能来自别人。页面只经 `scene-host.ts` 取文件（工程目录、HTML 所在目录，别处只放行图片、音视频与字体）；不要改回 `file://` 或给浏览器加放宽文件访问的参数。
 - **代码镜头**：时间只由渲染器推进；`window.seek(t)` 会被多页并行、跳帧调用，必须是纯函数。渲染行为变化时递增 `ENGINE_VERSION` 让缓存失效。
