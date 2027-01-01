@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Copy, Ellipsis, FolderOpen, FolderSearch, ListX, Loader2, PencilLine, Plus, Search } from 'lucide-react';
+import { Check, Clapperboard, Copy, Ellipsis, FolderOpen, FolderSearch, ListX, Loader2, PencilLine, Plus, Search } from 'lucide-react';
 import type { RecentProjectItem } from '../types.ts';
 import { postProjectAction } from '../utils/projectAction.ts';
 
@@ -27,11 +27,12 @@ interface ProjectMenuProps {
   onOpenProject: (path: string) => Promise<boolean>;
   onCreated: (path: string) => Promise<unknown>;
   onRevealPath: (path: string) => void;
+  onRoughCut: () => void;
   showToast: (msg: string, duration?: number) => void;
 }
 
 /** 左上角标题下拉：换工程、新建、改名、复制都在这里 */
-export function ProjectMenu({ activePath, onClose, onOpenProject, onCreated, onRevealPath, showToast }: ProjectMenuProps) {
+export function ProjectMenu({ activePath, onClose, onOpenProject, onCreated, onRevealPath, onRoughCut, showToast }: ProjectMenuProps) {
   const [items, setItems] = useState<RecentProjectItem[] | null>(null);
   const [query, setQuery] = useState('');
   const [cursor, setCursor] = useState(0);
@@ -321,6 +322,16 @@ export function ProjectMenu({ activePath, onClose, onOpenProject, onCreated, onR
             <button onClick={() => setCreating({ title: '', size: 0, busy: false })} className={footBtn}>
               <Plus className="w-3.5 h-3.5" />
               新建工程
+            </button>
+            <button
+              onClick={() => {
+                onClose();
+                onRoughCut();
+              }}
+              className={footBtn}
+            >
+              <Clapperboard className="w-3.5 h-3.5" />
+              粗剪素材
             </button>
             {isDesktop && (
               <button

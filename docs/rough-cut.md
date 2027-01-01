@@ -14,11 +14,11 @@
 jsoncut rough（cli/commands/rough.ts）─┐
 MCP jsoncut_rough ─────────────────────┼─▶ server/rough.ts ──启动──▶ rough/nightcut（Python，独立进程）
 窗口（RoughCutModal → /api/rough/*）───┘        ▲                          │
-                                                └── 读 <输出>/.nightcut/state.json ◀─┘
+                                                └── 读 <输出>/.nightcut/run.json ◀─┘
 ```
 
 - **引擎是 Python**：语音识别、切镜头要用的库只有 Python 版成熟。它是可选组件，仓库里只有源码；依赖和语音模型由 `jsoncut rough setup` 装进数据目录的 `rough/`，不装不影响其他功能，也不增加 npm 依赖。
-- **状态放在输出目录**（`state.json`）：谁启动的都一样，命令行、MCP、窗口看到同一份。引擎每 2 秒更新一次心跳；心跳停了而且进程不在，就显示“中断”。
+- **状态放在输出目录**（`run.json`）：谁启动的都一样，命令行、MCP、窗口看到同一份。引擎每 2 秒更新一次心跳；心跳停了而且进程不在，就显示“中断”。
 - **取消**：写一个 `cancel` 文件，引擎看到后结束自己和子进程。不按进程号从外面杀，免得误伤。
 
 ## 怎么问 AI

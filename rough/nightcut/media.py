@@ -142,7 +142,7 @@ def make_proxies(work: Work, footage: Path, media: dict) -> None:
             c = todo[job]
             try:
                 job.result()
-                say(f"  small copy {n}/{len(left)}: {c['file']}")
+                say(f"  小样 {n}/{len(left)}：{c['file']}")
             except RuntimeError as e:
                 media["problems"].append({"file": c["file"], "problem": f"cannot be decoded: {e}", "duration": c["duration"]})
     media["clips"] = [c for c in media["clips"] if (clip_dir(work, c) / "proxy.ok").exists()]

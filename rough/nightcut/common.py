@@ -96,9 +96,11 @@ def digest(*parts) -> str:
     return hashlib.sha1(json.dumps(parts, ensure_ascii=False, sort_keys=True).encode()).hexdigest()[:12]
 
 
-def say(msg: str) -> None:
+def say(msg: str, show: bool = True) -> None:
+    """show: also as the detail that command line and window show. The stages have their own list there."""
     print(time.strftime("%H:%M:%S ") + msg, flush=True)
-    state.update(detail=msg.strip())
+    if show:
+        state.update(detail=msg.strip())
 
 
 def quiet() -> dict:
@@ -171,7 +173,7 @@ class Work:
     def stage(self, name: str):
         t = time.time()
         state.stage(name)
-        say(f"{name} ...")
+        say(f"{name} ...", False)
         rec = {"stage": name, "at": time.strftime("%Y-%m-%d %H:%M:%S"), "ok": False}
         try:
             yield rec
@@ -185,7 +187,7 @@ class Work:
                 f.write(json.dumps(rec, ensure_ascii=False) + "\n")
             state.stage(name, rec["seconds"] if rec["ok"] else None)
             if rec["ok"]:
-                say(f"{name} finished in {rec['seconds']} s")
+                say(f"{name} finished in {rec['seconds']} s", False)
 
 
 def keep_awake() -> None:

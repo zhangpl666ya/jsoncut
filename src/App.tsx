@@ -17,6 +17,7 @@ import { TextPanel } from './components/TextPanel.tsx';
 import { RecorderModal, RecordCountdown } from './components/RecorderModal.tsx';
 import { AgentConnectModal, useAgents } from './components/AgentConnectModal.tsx';
 import { EmptyState } from './components/EmptyState.tsx';
+import { RoughCutModal } from './components/RoughCutModal.tsx';
 import { useRecorder } from './hooks/useRecorder.ts';
 import { useProjectSync } from './hooks/useProjectSync.ts';
 import { usePlaybackClock } from './hooks/usePlaybackClock.ts';
@@ -112,6 +113,7 @@ export default function App() {
   /** 刚录好的素材：素材库里标出来，用上或切换工程后消失 */
   const [freshAssetId, setFreshAssetId] = useState<string | null>(null);
   const [recorderOpen, setRecorderOpen] = useState(false);
+  const [roughOpen, setRoughOpen] = useState(false);
   const [agentsOpen, setAgentsOpen] = useState(false);
   const agentsState = useAgents();
   const [pinMode, setPinMode] = useState(false);
@@ -1034,6 +1036,7 @@ export default function App() {
               onOpenProject={openProjectFile}
               onCreated={openProjectFile}
               onRevealPath={(p) => void revealInExplorer(p)}
+              onRoughCut={() => setRoughOpen(true)}
               showToast={showToast}
             />
           )
@@ -1155,6 +1158,7 @@ export default function App() {
             <EmptyState
               onImport={handlePickMedia}
               onRecord={toggleRecording}
+              onRoughCut={() => setRoughOpen(true)}
               onCopyPrompt={handleCopyAiPrompt}
             />
           )}
@@ -1230,6 +1234,14 @@ export default function App() {
         onClose={() => setRecorderOpen(false)}
         onStartNative={(target) => void recorder.startNative(target)}
         onStartBrowser={() => void recorder.startBrowser()}
+      />
+      <RoughCutModal
+        open={roughOpen}
+        onOpen={() => setRoughOpen(true)}
+        onClose={() => setRoughOpen(false)}
+        onOpenProject={openProjectFile}
+        onReveal={(p) => void revealInExplorer(p)}
+        showToast={showToast}
       />
       {countdown !== null && <RecordCountdown value={countdown} onCancel={cancelCountdown} />}
 

@@ -78,7 +78,7 @@ def tag_all(work: Work, shots: list[dict], lang: str) -> dict:
                     tags[r["id"]] = r
                     memory[key(own[r["id"]])] = r
                 write_json(work.cache / "tagged.json", memory)
-                say(f"  tagged sheet {n}/{len(batches)}")
+                say(f"  已看 {n}/{len(batches)} 张小图")
         except BaseException:  # one sheet failed for good: do not start the others
             pool.shutdown(wait=False, cancel_futures=True)
             raise

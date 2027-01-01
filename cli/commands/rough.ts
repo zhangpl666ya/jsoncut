@@ -46,7 +46,7 @@ function output(s: RoughState): Output {
   }[s.status];
   const lines = [head];
   if (s.status === 'done' && s.keptSec !== undefined && s.footageSec) lines.push(`保留 ${clock(s.keptSec)} / 素材 ${clock(s.footageSec)}`);
-  if (s.status === 'done') lines.push(`工程 ${s.project}`, `报告 ${s.report}`, ...s.warnings.map((w) => `提醒：${w}`));
+  if (s.status === 'done') lines.push(`工程 ${s.project}`, `报告 ${s.report}`, ...(s.warnings.length ? [`体检有 ${s.warnings.length}${s.warnings.length >= 20 ? ' 条以上' : ' 条'}提醒，列在报告里`] : []));
   for (const q of s.questions) lines.push(`问题 ${q.request}\n  答案写到 ${q.answer}`);
   const next = nextStep(s);
   return { data: { ...s, next }, text: [...lines, `下一步：${next}`].join('\n'), exitCode: EXIT[s.status] };

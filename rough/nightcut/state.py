@@ -1,4 +1,4 @@
-"""state.json in the output folder: what this run is doing, for everyone who looks (command line, MCP, window).
+"""run.json in the output folder: what this run is doing, for everyone who looks (command line, MCP, window).
 It also listens for a file named "cancel" beside it, so that nobody has to stop this program by its process number."""
 import json, os, subprocess, threading, time
 from pathlib import Path
@@ -25,7 +25,7 @@ def begin(cache: Path, **more) -> None:
     global _file
     with _lock:
         (cache / "cancel").unlink(missing_ok=True)
-        _file = cache / "state.json"
+        _file = cache / "run.json"
         _now.clear()
         _now.update(run=os.environ.get("JSONCUT_ROUGH_RUN", ""), status="running", pid=os.getpid(), started=round(time.time(), 1),
                     stages=[], detail="", message="", **more)
@@ -48,6 +48,7 @@ def stage(name: str, seconds: float | None = None) -> None:
         known = next((s for s in _now["stages"] if s["name"] == name), None)
         if not known:
             _now["stages"].append(known := {"name": name})
+            _now["detail"] = ""
         if seconds is not None:
             known["seconds"] = seconds
         _write()

@@ -199,7 +199,7 @@ class Timeline:
             elif quiet:  # a narration needs its pictures, seen before or not
                 a = steadiest(self.work, clip, s["start"], s["end"], f / self.fps)
             else:
-                say(f"  {i} is left out, the film shows this part already")
+                say(f"  {i} 没放进去，片子里已经有这一段")
                 continue
             self.take(clip, a, a + f / self.fps)
             vol = 0
@@ -278,7 +278,7 @@ def source(work: Work, footage: Path, clip: dict) -> str:
 
 def give_up(clip: dict, why) -> None:
     clip["no_copy"], clip["boost"] = True, 0
-    say(f"  no working copy of {clip['file']} ({why}), the original is used")
+    say(f"  {clip['file']} 没有转码（{why}），直接用原片")
 
 
 def conform(work: Work, footage: Path, clips: list[dict]) -> None:
@@ -305,7 +305,7 @@ def conform(work: Work, footage: Path, clips: list[dict]) -> None:
                 give_up(c, e)
                 continue
             os.replace(part, target)
-            say(f"  louder copy {n}/{len(todo)}: {c['file']} (+{c['boost']} dB)")
+            say(f"  提高音量 {n}/{len(todo)}：{c['file']} (+{c['boost']} dB)")
             continue
         while True:
             enc = encoders[0]
@@ -323,7 +323,7 @@ def conform(work: Work, footage: Path, clips: list[dict]) -> None:
         if c.get("no_copy"):
             continue
         os.replace(part, target)
-        say(f"  JsonCut copy {n}/{len(todo)}: {c['file']} ({encoders[0]})")
+        say(f"  转码 {n}/{len(todo)}：{c['file']} ({encoders[0]})")
 
 
 # ---- project.json
@@ -387,8 +387,8 @@ def save_project(work: Work, project: dict, memo: dict) -> Path:
         while (work.out / f"project.new{k}.json").exists():
             k += 1
         target = work.out / f"project.new{k}.json"
-        why = "was made in another way (short film, everything kept or by the story)" if mine else "was edited by hand"
-        say(f"project.json {why}, so it stays as it is. The new cut is {target.name}")
+        why = "是用另一种方式做的" if mine else "被手动改过"
+        say(f"project.json {why}，保持不动，新的粗剪写到 {target.name}")
     write_json(target, project)
     write_json(work.cache / f"slots-{target.stem}.json", memo)
     if target == work.project:

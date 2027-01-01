@@ -97,13 +97,14 @@ jsoncut doctor
 | `server/index.ts` | HTTP + `/ws`、工程与素材监听、本机访问守卫、挂载功能路由 |
 | `server/load-project.ts`、`project-store.ts` | 读工程给界面用：补好写坏的字段，免得窗口打不开，并列出没读进来的内容；保存时的版本检查与备份 |
 | `server/recent.ts` | 最近工程列表：封面、改名、复制 |
-| `server/routes/` | `record.ts`、`scenes.ts`、`ai.ts`，约定见 `context.ts` |
+| `server/routes/` | `record.ts`、`scenes.ts`、`ai.ts`、`rough.ts`，约定见 `context.ts` |
 | `server/project-ops.ts` | 编辑纯函数（CLI / MCP / HTTP 共用） |
 | `server/ffmpeg.ts`、`keyframe-expr.ts`、`mask-image.ts`、`export-manager.ts` | 滤镜图与导出；逐帧动画的表达式；把蒙版画成灰度图；异步任务与取消 |
 | `server/render-frame.ts`、`validate.ts` | 单帧与联系表；工程体检 |
 | `server/text-render.ts` | 字幕用无头浏览器画成透明图层再叠加 |
 | `server/scenes.ts`、`scene-host.ts`、`templates/scenes/` | 代码镜头引擎（虚拟时钟、缓存）、给镜头页面供文件的本机小服务、内置模板 |
 | `server/recorder.ts`、`recorder/` | 录屏接口；Windows 录屏器源码与构建脚本 |
+| `server/rough.ts`、`rough/` | 粗剪：启动、安装、读进度；Python 引擎（可选组件）和它的测试。设计见 `docs/rough-cut.md` |
 | `server/browser.ts`、`paths.ts` | 无头浏览器 CDP 客户端；目录、版本、`server.json` |
 | `server/aisound.ts`、`jsonsound-export.ts` | JsonSound 双向联动 |
 | `server/capcut.ts`、`draft-parts.ts`、`draft-text.ts` | 剪映 / CapCut 草稿；其中的关键帧、蒙版、转场；字幕。字段对应和已知差别见 `docs/capcut-draft.md` |
@@ -130,6 +131,7 @@ JSON，失败返回 4xx/5xx + `{ error }`。
 - 代码镜头：`GET /api/scenes/templates|state`、`POST /api/scenes/add|update|render`
 - 录屏：`GET /api/record/support|windows|thumb|state`、`POST /api/record/start|pause|stop|upload`
 - 导出：`POST /api/export`（202 + `jobId`，已有任务时 409）、`GET /api/export/status`、`GET|DELETE /api/export/:id`、`POST /api/export/cancel`、`POST /api/export/:id/cancel`、`GET /api/capcut/targets`、`POST /api/capcut/export`
+- 粗剪：`GET /api/rough/state`、`POST /api/rough/setup|pick|start|resume|cancel|forget`
 - JsonSound：`GET /api/jsonsound/list|sheet`、`POST /api/jsonsound/import|send|open`
 - 其他：`GET /api/agents`、`POST /api/agents/setup`、`POST /api/reveal`
 
@@ -165,11 +167,12 @@ powershell -ExecutionPolicy Bypass -File recorder/build.ps1    # Windows：app/J
 - **预览跟时钟**：播放中误差在 0.2 秒内只微调倍速（`planForwardSync`），不要改回重设 `currentTime`，会看到画面回跳。改动后跑 `node scripts/ci/preview-smoke.mjs`。
 - **Web Audio**：每个媒体元素只能 `createMediaElementSource` 一次；素材须走同源 `/api/media` 且带 CORS 头，否则静音输出。
 - **Windows 取消 FFmpeg**：`taskkill` 后输出文件句柄要到进程 `close` 才释放，清理半成品要等它并对 `EBUSY`/`EPERM` 重试。
+- **粗剪引擎**：只通过 `<输出>/.nightcut/run.json` 说话，命令行、MCP、窗口都读它，不要另开通道；要问 AI 的地方一律走 `llm.py` 的 `ask()`，不写死哪一家。原素材只读。改了 `rough/` 就跑 `python -m unittest discover tests`（在 `rough/` 里，用装了 `requirements.txt` 的 Python）。
 - 测试和手动试跑用 `JSONCUT_DATA_DIR` 指向临时目录；涉及用户主目录的一律用临时目录。
 - 不写死本机绝对路径。
 
 ### 数据位置与环境变量
 
-- 数据目录（Windows `%LOCALAPPDATA%\JsonCut`，macOS `~/Library/Application Support/JsonCut`，Linux `~/.local/share/JsonCut`）：`recent.json`、`server.json`、`server.log`、`recording.json`、`recording/`、`proxy-cache/`、`thumb-cache/`、`webview-cache/`、`window.txt`。
+- 数据目录（Windows `%LOCALAPPDATA%\JsonCut`，macOS `~/Library/Application Support/JsonCut`，Linux `~/.local/share/JsonCut`）：`recent.json`、`server.json`、`server.log`、`recording.json`、`recording/`、`rough/`（粗剪的 Python 环境和语音模型）、`proxy-cache/`、`thumb-cache/`、`webview-cache/`、`window.txt`。
 - 工程目录里：`.jsoncut/scenes/`（镜头产物）、`.jsoncut/preview/`（自查图片）、`recordings/`、`exports/`。
-- 环境变量：`JSONCUT_DATA_DIR`、`JSONCUT_PROJECT`、`JSONCUT_BROWSER`、`JSONCUT_NO_WINDOW=1`、`JSONCUT_SCENE_WORKERS`、`FFMPEG_PATH`、`JSONSOUND_EXE` / `JSONSOUND_DIR` / `JSONSOUND_APP_DIR`。
+- 环境变量：`JSONCUT_DATA_DIR`、`JSONCUT_PROJECT`、`JSONCUT_BROWSER`、`JSONCUT_NO_WINDOW=1`、`JSONCUT_SCENE_WORKERS`、`JSONCUT_ROUGH_PYTHON`（用自己备好的 Python 跑粗剪）、`FFMPEG_PATH`、`JSONSOUND_EXE` / `JSONSOUND_DIR` / `JSONSOUND_APP_DIR`。

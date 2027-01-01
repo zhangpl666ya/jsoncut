@@ -1,4 +1,4 @@
-"""Commands: setup, run, voice, check, status. JsonCut starts this program (server/rough.ts) and reads state.json."""
+"""Commands: setup, run, voice, check, status. JsonCut starts this program (server/rough.ts) and reads run.json."""
 import argparse, json, re, sys, time
 from pathlib import Path
 
@@ -92,11 +92,11 @@ def analyse(work: Work, footage: Path, recap: str, listener, shots=lambda text: 
             raise Stop(f"{footage} 里没有能用的视频")
         rec.update(clips=len(media["clips"]), footage_seconds=round(sum(c["duration"] for c in media["clips"])),
                    gigabytes=round(sum(c["bytes"] for c in media["clips"]) / 1e9, 2))
-        say(f"  {rec['clips']} clips, {rec['footage_seconds'] / 60:.1f} min, {rec['gigabytes']} GB")
+        say(f"  {rec['clips']} 个素材，共 {rec['footage_seconds'] / 60:.1f} 分钟，{rec['gigabytes']} GB")
     with work.stage("small copies"):
         m.make_proxies(work, footage, media)
     for p in media["problems"]:
-        say(f"  SKIPPED {p['file']}: {p['problem']}")
+        say(f"  跳过 {p['file']}: {p['problem']}")
     with work.stage("speech") as rec:
         lines = [transcribe(work, c, m.clip_dir(work, c), listener) for c in media["clips"]]
         rec["lines"] = sum(len(s["lines"]) for s in lines)

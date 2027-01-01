@@ -287,7 +287,7 @@ def proofread(work: Work, media: dict, story: str) -> dict:
         raise
     except Stop as e:
         result["problem"] = str(e).splitlines()[0]
-        say(f"  the captions stay as understood: {result['problem']}")
+        say(f"  字幕保持原样：{result['problem']}")
         write_json(work.cache / "fixes.json", result)
         return result
     people = [n for w in known["words"] if re.search("person|人|name|player", str(w.get("what")), re.I) for n in [w["word"], *map(str, w.get("also_written") or [])]]
@@ -295,7 +295,7 @@ def proofread(work: Work, media: dict, story: str) -> dict:
     for w in known["words"]:
         ways = [x for x in dict.fromkeys([w["word"], *map(str, w.get("also_written") or [])]) if x in people and x not in names and bare(x) in everything]
         if ways:
-            result["writings"].append([[x, everything.count(bare(x))] for x in ways])
+            result["writings"].append(ways)
     words = "; ".join(w["word"] + (f" (also written {', '.join(map(str, w['also_written']))})" if w.get("also_written") else "") for w in known["words"][:60])
     listed = sure_words(known, lines, people)
     parts = [(i, lines[i:i + BATCH]) for i in range(0, len(lines), BATCH)]
@@ -344,8 +344,11 @@ def proofread(work: Work, media: dict, story: str) -> dict:
                 result["fixes"].append({**row, "done": done or "changed"})
     if waiting:
         raise waiting
+    left = "".join(bare(l["text"]) for l in lines)  # as it is now, after the changes
+    counted = [[[x, left.count(bare(x))] for x in ways] for ways in result["writings"]]
+    result["writings"] = [w for w in ([[x, n] for x, n in ways if n] for ways in counted) if w]
     if result["problem"]:
-        say(f"  only {result['checked']} of {len(lines)} lines were proofread: {result['problem']}")
+        say(f"  {len(lines)} 句里只检查了 {result['checked']} 句：{result['problem']}")
     write_json(work.cache / "fixes.json", result)
     return result
 

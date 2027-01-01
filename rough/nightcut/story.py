@@ -58,7 +58,7 @@ def split_story(work: Work, story: str) -> list[str]:
     except Stop as e:
         if "mistakes" not in str(e):
             raise
-        say("  the story is divided by its sentences")
+        say("  按句子分情节")
         return sentences
 
 
@@ -110,7 +110,7 @@ def match(work: Work, points: list[str], day: dict) -> dict:
                 for b, sure in fits:
                     best[names[b]] = max(sure, best.get(names[b], 0))
                 found[x] = sorted(([b, s] for b, s in best.items() if s > 0), key=lambda f: (-f[1], f[0]))
-            say(f"  matched {k}/{len(batches)}")
+            say(f"  已对照 {k}/{len(batches)}")
     if waiting:
         raise waiting
     write_json(work.cache / "story.json", {"points": points, "shots": found})

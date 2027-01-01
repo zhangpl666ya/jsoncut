@@ -43,7 +43,9 @@ const cacheOf = (output: string) => path.join(output, '.nightcut');
 const stampFile = () => path.join(home(), 'installed.txt');
 const lastFile = () => path.join(home(), 'last.json');
 
-const requirements = () => createHash('sha1').update(fs.readFileSync(path.join(ENGINE_DIR, 'requirements.txt'))).digest('hex');
+/** 依赖清单变了就要补装；换行符随 Git 设置变，不算 */
+const requirements = () =>
+  createHash('sha1').update(fs.readFileSync(path.join(ENGINE_DIR, 'requirements.txt'), 'utf-8').replace(/\r/g, '')).digest('hex');
 
 /** 自己准备好依赖的 Python 可以用 JSONCUT_ROUGH_PYTHON 指定 */
 function python(): string {
@@ -191,7 +193,7 @@ function openQuestions(output: string): RoughState['questions'] {
 export function readRoughState(output: string): RoughState | null {
   let raw: any;
   try {
-    raw = JSON.parse(fs.readFileSync(path.join(cacheOf(output), 'state.json'), 'utf-8'));
+    raw = JSON.parse(fs.readFileSync(path.join(cacheOf(output), 'run.json'), 'utf-8'));
   } catch {
     return null;
   }
@@ -217,10 +219,11 @@ export function readRoughState(output: string): RoughState | null {
   };
 }
 
-/** 最近一次粗剪的输出目录，窗口重开后接着显示它 */
-export function lastRoughOutput(): string | null {
+/** 最近一次粗剪用的选项：窗口重开后接着显示它，也能原样继续 */
+export function lastRough(): RoughOptions | null {
   try {
-    return JSON.parse(fs.readFileSync(lastFile(), 'utf-8')).output ?? null;
+    const last = JSON.parse(fs.readFileSync(lastFile(), 'utf-8'));
+    return typeof last?.output === 'string' ? last : null;
   } catch {
     return null;
   }
@@ -292,7 +295,7 @@ export async function startRough(o: RoughOptions): Promise<RoughState> {
   if (o.ai === 'off' && (o.story || o.minutes)) throw new RoughError('按故事排画面和做短片都需要 AI', '去掉 --ai off，或者不给故事');
   const state = await launch(o.output, roughArgs(o));
   fs.mkdirSync(home(), { recursive: true });
-  writeFileAtomic(lastFile(), JSON.stringify({ output: o.output }));
+  writeFileAtomic(lastFile(), JSON.stringify(o, null, 2));
   return state;
 }
 

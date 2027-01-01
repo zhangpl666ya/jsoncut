@@ -230,7 +230,7 @@ def build_keep(work: Work, footage: Path, media: dict, day: dict, points: list =
         seen[c["id"]] = look(work, c)
         wav = clip_dir(work, c) / "audio.wav"
         loud[c["id"]] = levels(read_wav(wav)) if c["audio"] and wav.exists() else []
-        say(f"  looked at {n}/{len(clips)}: {c['file']}")
+        say(f"  查废片 {n}/{len(clips)}：{c['file']}")
     twins = {}
     for n, c in enumerate(clips):
         for d in clips[:n]:

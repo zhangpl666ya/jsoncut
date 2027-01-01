@@ -340,7 +340,7 @@ export interface RoughSupport {
   installing: boolean;
 }
 
-/** 一次粗剪的进度与结果，来自输出目录里的 state.json */
+/** 一次粗剪的进度与结果，来自输出目录里的 run.json */
 export interface RoughState {
   run: string;
   /** waiting = 等 AI 回答；interrupted = 进程没了，再跑一次会接着做 */
