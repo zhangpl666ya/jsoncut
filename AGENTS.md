@@ -161,6 +161,7 @@ powershell -ExecutionPolicy Bypass -File recorder/build.ps1    # Windows：app/J
 - **代码镜头不可信**：打开工程就会运行里面的 HTML，工程可能来自别人。页面只经 `scene-host.ts` 取文件（工程目录、HTML 所在目录，别处只放行图片、音视频与字体）；不要改回 `file://` 或给浏览器加放宽文件访问的参数。
 - **代码镜头**：时间只由渲染器推进；`window.seek(t)` 会被多页并行、跳帧调用，必须是纯函数。渲染行为变化时递增 `ENGINE_VERSION` 让缓存失效。
 - **录屏器**（`recorder/JsonCutRec.cs`）：画面和声音都按同一个 `RecClock` 定位，暂停时它停走，不要另起计时。窗口画面优先用 Graphics Capture（C# 5 没有 WinRT 投影，按函数表序号调用，改动前先对照官方接口定义），失败退回 PrintWindow、屏幕拷贝；抓图和写管道在两个线程，抓图循环里不要做慢操作。悬浮球不能抢焦点（`WS_EX_NOACTIVATE`），也不能被录进去。开录要先收起 JsonCut、再切到被录窗口。必须能用系统自带的 C# 5 编译器编译。
+- **录屏器收音**：声音按时间戳落位都在 `AudioSource.Place`。声卡采样钟和电脑的总有偏差，靠把一段拉长或缩短一个采样慢慢追，不要改回差多了再跳（会「咔」）；麦克风断开的地方要渐出渐入，系统声音必须原样。改动后跑 `tests/recorder-audio.test.ts`（用假声卡跑原样代码，只在 Windows 上跑）。云端虚拟声卡自己会给出 1–2 毫秒的碎片，`record-win-smoke.mjs` 用另一路独立录音区分是谁造成的。
 - **预览跟时钟**：播放中误差在 0.2 秒内只微调倍速（`planForwardSync`），不要改回重设 `currentTime`，会看到画面回跳。改动后跑 `node scripts/ci/preview-smoke.mjs`。
 - **Web Audio**：每个媒体元素只能 `createMediaElementSource` 一次；素材须走同源 `/api/media` 且带 CORS 头，否则静音输出。
 - **Windows 取消 FFmpeg**：`taskkill` 后输出文件句柄要到进程 `close` 才释放，清理半成品要等它并对 `EBUSY`/`EPERM` 重试。

@@ -231,6 +231,86 @@ static class WindowProbe
         }
     }
 
+    /// 另接一路麦克风作对照，查录屏器录到的杂音是不是声卡自己给的。输出三种行，时刻都是 1970 年起的毫秒：
+    /// 「响 时刻 毫秒数 峰值」（停不到 30 毫秒算同一声）、「断 时刻 空了几毫秒 标记」、「格式 …」
+    sealed class MicTap
+    {
+        readonly ICapture capture;
+        readonly bool native;
+        readonly int channels = 2, rate = 48000;
+        readonly string name;
+        readonly StreamWriter log;
+        double from = -1, to, end = -1;
+        float peak;
+
+        MicTap(IDevice dev, bool native, StreamWriter log)
+        {
+            this.native = native;
+            this.log = log;
+            name = native ? "原始" : "转换";
+            object o;
+            Guid iid = typeof(IClient).GUID;
+            dev.Activate(ref iid, 23, IntPtr.Zero, out o);
+            IClient client = (IClient)o;
+            IntPtr fmt;
+            client.GetMixFormat(out fmt);
+            if (native)
+            {
+                channels = Marshal.ReadInt16(fmt, 2);
+                rate = Marshal.ReadInt32(fmt, 4);
+                log.WriteLine("格式 " + rate + "Hz×" + channels + "×" + Marshal.ReadInt16(fmt, 14) + "bit");
+            }
+            else
+            {
+                // 和录屏器一样，让系统转成 48k 整数
+                fmt = Marshal.AllocHGlobal(18);
+                Marshal.Copy(new byte[] { 1, 0, 2, 0, 0x80, 0xBB, 0, 0, 0, 0xEE, 2, 0, 4, 0, 16, 0, 0, 0 }, 0, fmt, 18);
+            }
+            int hr = client.Initialize(0, native ? 0u : 0x88000000u, 10000000, 0, fmt, IntPtr.Zero);
+            if (hr != 0) throw new Exception("Initialize 0x" + hr.ToString("X8"));
+            iid = typeof(ICapture).GUID;
+            client.GetService(ref iid, out o);
+            capture = (ICapture)o;
+            client.Start();
+        }
+        bool Poll()
+        {
+            uint n;
+            int hr;
+            while ((hr = capture.GetNext(out n)) == 0 && n > 0)
+            {
+                IntPtr data; uint frames, flags; long pos, hns;
+                if (capture.GetBuffer(out data, out frames, out flags, out pos, out hns) != 0) return false;
+                double at = (DateTime.UtcNow - new DateTime(1970, 1, 1)).TotalMilliseconds - (Stopwatch.GetTimestamp() * 1e7 / Stopwatch.Frequency - hns) / 1e4;
+                if (end >= 0 && (Math.Abs(at - end) > 3 || (flags & 1) != 0)) log.WriteLine(name + " 断 " + at.ToString("F1") + " " + (at - end).ToString("F1") + " " + flags);
+                end = at + frames * 1000.0 / rate;
+                for (int i = 0; i < frames; i++)
+                {
+                    double t = at + i * 1000.0 / rate;
+                    float v = (flags & 2) != 0 ? 0 : Math.Abs(native ? BitConverter.ToSingle(BitConverter.GetBytes(Marshal.ReadInt32(data, i * channels * 4)), 0)
+                        : Marshal.ReadInt16(data, i * 4) / 32768f);
+                    if (v > 1500 / 32768f) { if (from < 0) { from = t; peak = 0; } to = t; peak = Math.Max(peak, v); }
+                    else if (from >= 0 && t - to > 30) { log.WriteLine(name + " 响 " + from.ToString("F1") + " " + (to - from).ToString("F2") + " " + (int)(peak * 32768)); from = -1; }
+                }
+                capture.ReleaseBuffer(frames);
+            }
+            return hr == 0;
+        }
+        /// 一直听到被结束，或者设备没了
+        public static void Run(string file)
+        {
+            using (StreamWriter log = new StreamWriter(file, false, new UTF8Encoding(false)))
+            {
+                log.AutoFlush = true;
+                IDevice dev;
+                if (((IDevices)new DeviceEnumerator()).GetDefault(1, 0, out dev) != 0) { log.WriteLine("没有麦克风"); return; }
+                timeBeginPeriod(1);
+                MicTap converted = new MicTap(dev, false, log), native = new MicTap(dev, true, log);
+                while (converted.Poll() & native.Poll()) Thread.Sleep(1);
+            }
+        }
+    }
+
     /// 每秒更新 60 次的运动画面。左上角 12 个色块是帧编号（格雷码，每次只变一块，抓到一半也不会读错）
     sealed class Motion : Form
     {
@@ -382,6 +462,10 @@ static class WindowProbe
                 }
                 sheet.Save(a[2], System.Drawing.Imaging.ImageFormat.Png);
             }
+        }
+        else if (a[0] == "mictap")
+        {
+            MicTap.Run(a[1]);
         }
         else if (a[0] == "mic")
         {

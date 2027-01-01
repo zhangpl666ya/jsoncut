@@ -164,6 +164,37 @@ function beeps(file) {
   }
   return loud.flatMap((v, i) => (v && !loud.slice(Math.max(0, i - 60), i).includes(true) ? [(i * step) / 48000] : []));
 }
+/** 录像里的每一声：开始时刻（秒）和长度（毫秒）；停不到 30 毫秒算同一声 */
+function sounds(file) {
+  const pcm = decode(['-i', file, '-vn', '-ac', '1', '-ar', '48000', '-f', 's16le']);
+  const out = [];
+  let from = -1, last = 0;
+  for (let i = 0; i <= pcm.length / 2; i++) {
+    if (i < pcm.length / 2 && Math.abs(pcm.readInt16LE(i * 2)) > 1500) {
+      if (from < 0) from = i;
+      last = i;
+    } else if (from >= 0 && (i - last > 1440 || i === pcm.length / 2)) {
+      out.push({ at: from / 48000, ms: (last - from) / 48 });
+      from = -1;
+    }
+  }
+  return out;
+}
+/** 对照录音（WindowProbe 的 mictap）听到的每一声，时刻是本机毫秒 */
+const heard = (text) => [...text.matchAll(/^(转换|原始) 响 ([\d.]+) ([\d.]+)/gm)].map(([, kind, at, ms]) => ({ kind, at: Number(at), ms: Number(ms) }));
+/**
+ * 收音期间比一声提示音短得多的碎片，是谁给的。zero：成片第 0 秒大约是本机哪一刻，误差要在 1 秒内；
+ * 先用两边都有的提示音对准，再看对照录音在同一刻有没有响过。没响过的就是录屏器自己多出来的
+ */
+function blame(bits, long, tap, zero) {
+  const ends = tap.filter((s) => s.kind === '转换' && s.ms > 100).map((s) => s.at + s.ms);
+  const shifts = long.flatMap((s) => ends.map((e) => e - (s.at * 1000 + s.ms) - zero)).sort((a, b) => Math.abs(a) - Math.abs(b));
+  if (!shifts.length || Math.abs(shifts[0]) > 1000) return null;
+  return bits.map((s) => {
+    const at = s.at * 1000 + zero + shifts[0];
+    return { ...s, device: tap.some((h) => at + s.ms > h.at - 40 && at < h.at + h.ms + 40) };
+  });
+}
 const audioInfo = (file) => spawnSync(ffmpeg, ['-hide_banner', '-i', file], { encoding: 'utf8' }).stderr.match(/Audio: .*/)?.[0] ?? '';
 
 /** 成片第 0 秒对应的本机时刻；暂停过的话，暂停前后各取一次 */
@@ -257,6 +288,7 @@ async function controls() {
   check(second.audio === first.audio && !second.mic, '开录时没选麦克风，就没有在收音');
   await sleep(1500);
   let micSpan = null, unplug = null, lateFrom = Infinity;
+  const tapLog = path.join(tmp, 'mictap.log');
   if (hasAudio) {
     b = await ball();
     // 离屏幕右边不够远时，按键从左边出来
@@ -269,12 +301,14 @@ async function controls() {
       run('move', 420, 300);
       return st;
     };
+    const tap = start(probe, ['mictap', tapLog]);
     const on = await toggle(true);
     check(on.audio === 'system+mic' && !on.paused && run('fg').includes(TITLE), `录制中打开麦克风：${on.audio}，录制没停，前台仍是被录窗口`);
     await sleep(2600);
     micSpan = [on.elapsedSec];
     const off = await toggle(false);
     micSpan.push(off.elapsedSec);
+    tap.kill();
     check(!off.mic && !off.paused, `再点一下停止收音（第 ${micSpan.join('–')} 秒收过）`);
     // 正在收音时设备没了：自动变回关闭；再点也打不开，不能显示成正在收音
     unplug = async () => {
@@ -312,16 +346,24 @@ async function controls() {
   if (micSpan) {
     // 虚拟声卡的麦克风收到的就是系统声音，到达时间差几十毫秒：开着时两份错开，一声会变长。
     // 不能比响度，两份同音调的声音叠起来可能变响、变轻，也可能正好不变
-    const pcm = decode(['-i', win, '-vn', '-ac', '1', '-ar', '48000', '-f', 's16le']);
-    const long = beeps(win).map((t) => {
-      let last = 0;
-      for (let i = 0; i < 0.8 * 48000; i++) if (Math.abs(pcm.readInt16LE(Math.min(pcm.length - 2, (Math.round(t * 48000) + i) * 2))) > 1500) last = i;
-      return [t, Math.round(last / 48)];
-    });
-    const inside = long.filter(([t]) => t > micSpan[0] + 0.2 && t < micSpan[1] - 0.8).map((v) => v[1]);
-    const outside = long.filter(([t]) => t < micSpan[0] - 0.8 || (t > micSpan[1] + 0.8 && t < lateFrom - 0.8 && Math.abs(t - held.elapsedSec) > 0.8)).map((v) => v[1]);
-    check(inside.length > 0 && outside.length > 0 && Math.min(...inside) > Math.max(...outside) + 15,
-      `麦克风只录进了打开的那段：开着时一声长 ${inside.join('、')} 毫秒，关着时 ${outside.join('、')} 毫秒`);
+    const all = sounds(win);
+    const during = (s) => s.at > micSpan[0] - 0.1 && s.at < micSpan[1] + 0.6;
+    const clean = (s) => s.at < micSpan[0] - 0.8 || (s.at > micSpan[1] + 0.8 && s.at < lateFrom - 0.8 && Math.abs(s.at - held.elapsedSec) > 0.8);
+    const inside = all.filter((s) => s.ms > 100 && s.at > micSpan[0] + 0.2 && s.at < micSpan[1] - 0.8);
+    const outside = all.filter((s) => s.ms > 100 && clean(s));
+    const list = (v) => v.map((s) => Math.round(s.ms)).join('、');
+    check(inside.length > 0 && outside.length > 0 && Math.min(...inside.map((s) => s.ms)) > Math.max(...outside.map((s) => s.ms)) + 15,
+      `麦克风只录进了打开的那段：开着时一声长 ${list(inside)} 毫秒，关着时 ${list(outside)} 毫秒`);
+    // 提示音之外的零碎声响。虚拟声卡自己会给出 1–2 毫秒的碎片，和录屏器造成的要分开
+    const tapText = fs.existsSync(tapLog) ? fs.readFileSync(tapLog, 'utf8') : '';
+    const bits = all.filter((s) => s.ms < 100 && during(s));
+    const stray = all.filter((s) => s.ms < 100 && s.at > 0.4 && clean(s));     // 开头可能正好截到半声
+    const say = (v) => v.map((s) => `${s.at.toFixed(3)} 秒（${s.ms.toFixed(1)} 毫秒${s.device ? '，声卡给的' : ''}）`).join('、') || '没有';
+    const judged = blame(bits, inside, heard(tapText), zeros2[0]);
+    check(stray.length === 0, `没开麦克风时没有杂音：${say(stray)}`);
+    check(judged !== null && judged.every((s) => s.device), judged === null
+      ? `收音时的杂音没法对照，对照录音里找不到提示音；录像里的碎片：${say(bits)}` : `收音时录屏器没有多出杂音：${say(judged)}`);
+    console.log(`对照录音：\n${tapText.trim().replace(/^/gm, '        ')}`);
   }
 
   console.log(`现场：\n${(fs.readFileSync(log, 'utf8').match(/.* beep .*/g) ?? []).join('\n').replace(/^/gm, '        ')}`);

@@ -1049,13 +1049,20 @@ static class JsonCutRec
     /// 一路声音：系统正在播放的（回环）或麦克风
     sealed class AudioSource
     {
+        const int FADE = AudioRecorder.RATE / 100;      // 断口两边渐出渐入的长度，10 毫秒
         readonly bool loopback;
+        readonly AudioRecorder sink;
         IAudioClient client;
         IAudioCaptureClient capture;
         string deviceId;
         long next = -1;                 // 下一段预期落在成片的第几个采样
         int late;                       // 连续几段和时间戳对不上
-        short[] buffer = new short[9600];
+        double drift;                   // 时间戳平均比落点晚几个采样
+        int risen;                      // 渐入了几个采样，到 FADE 为止
+        short[] buffer = new short[9600], last = new short[9600], spare = new short[9600];
+        long lastAt;                    // 上一段（last）放在哪、多长，断开时要给它收尾
+        int lastFrames;
+        long done;                      // 时间戳往回退过：到这里为止已经有声音了
 
         readonly Stopwatch sinceData = new Stopwatch();
 
@@ -1066,7 +1073,7 @@ static class JsonCutRec
         /// 打开之后收到过数据
         public bool HasData;
 
-        public AudioSource(bool loopback) { this.loopback = loopback; }
+        public AudioSource(bool loopback, AudioRecorder sink) { this.loopback = loopback; this.sink = sink; }
 
         static IMMDevice DefaultDevice(IMMDeviceEnumerator devices, bool loopback, out string id)
         {
@@ -1120,7 +1127,7 @@ static class JsonCutRec
             else if (id != deviceId || !Active) Open(devices);
         }
 
-        public void Pump(RecClock clock, AudioRecorder sink)
+        public void Pump(RecClock clock)
         {
             uint size;
             while (capture != null)
@@ -1142,17 +1149,97 @@ static class JsonCutRec
                 capture.ReleaseBuffer(frames);
 
                 long now = RecClock.NowHns();
-                if ((flags & 4) != 0 || Math.Abs(now - hns) > 20000000) hns = now - (long)frames * 10000000 / AudioRecorder.RATE;
+                bool guess = (flags & 4) != 0 || Math.Abs(now - hns) > 20000000;
+                if (guess) hns = now - (long)frames * 10000000 / AudioRecorder.RATE;
                 double t = clock.At(hns);
-                if (t < 0) { next = -1; continue; }
-                // 平时首尾相接，时间戳的零星抖动不管；没有声音播放时系统不给数据，
-                // 中断过（差 60 毫秒以上）或持续偏了 15 毫秒就按时间戳重新对齐
-                long at = (long)(t * AudioRecorder.RATE), off = Math.Abs(at - next);
-                late = off > AudioRecorder.RATE * 15 / 1000 ? late + 1 : 0;
-                if (next < 0 || late >= 3 || off > AudioRecorder.RATE * 60 / 1000) { next = at; late = 0; }
-                if (!silent) sink.Add(next, buffer, (int)frames);
-                next += frames;
+                if (t < 0) { Break(); continue; }
+                Place((long)(t * AudioRecorder.RATE), (int)frames, silent, (flags & 1) != 0, guess);
             }
+        }
+
+        /// 把 buffer 里的一段放进成片。at：按时间戳该落在第几个采样；cut：系统说它和上一段接不上；guess：时间戳是估的
+        void Place(long at, int frames, bool silent, bool cut, bool guess)
+        {
+            // 平时首尾相接，时间戳的零星抖动不管
+            long off = next < 0 ? 0 : at - next;
+            bool gap = off > AudioRecorder.RATE * 60 / 1000;
+            if (guess && !cut && !(loopback && gap)) off = 0;
+            late = Math.Abs(off) > AudioRecorder.RATE * 15 / 1000 ? late + 1 : 0;
+            // 真断过才重新对齐：没有声音播放时系统不给数据，再来的那段马上归位；
+            // 麦克风一直有数据，只有一段的时间戳不对多半是时间戳错了，要系统说断过，或连着三段都不对才算
+            if (next < 0 || late >= 3 || (late > 0 && (cut || (loopback && gap))))
+            {
+                if (off < 0) done = next;
+                Break();
+                late = 0;
+                if (at < done) return;      // 放得太靠后了：丢掉几段等它追上，叠上去会重音
+                next = at;
+            }
+            else if (late == 0) drift += (off - drift) / 50;
+
+            // 声卡的采样钟和电脑的总差一点，几分钟就差出十几毫秒。攒到 1 毫秒就把一段拉长或缩短一个采样，听不出来；
+            // 等差多了再跳过去，会「咔」一声
+            int step = frames < 100 ? 0 : drift > AudioRecorder.RATE / 1000 ? 1 : drift < -AudioRecorder.RATE / 1000 ? -1 : 0;
+            if (step != 0)
+            {
+                if (!silent) Stretch(frames, frames + step);
+                frames += step;
+                drift -= step;
+            }
+            for (int i = 0; i < frames && risen < FADE; i++, risen++)
+            {
+                if (silent) continue;
+                buffer[i * 2] = (short)(buffer[i * 2] * Ramp(risen));
+                buffer[i * 2 + 1] = (short)(buffer[i * 2 + 1] * Ramp(risen));
+            }
+            lastFrames = 0;
+            if (!silent)
+            {
+                sink.Add(next, buffer, frames);
+                short[] swap = last; last = buffer; buffer = swap;
+                lastAt = next;
+                lastFrames = frames;
+            }
+            next += frames;
+        }
+
+        static double Ramp(int i) { double v = Math.Sin(Math.PI / 2 * i / FADE); return v * v; }
+
+        /// 声音在这里断开。麦克风的上一段补一个渐出、下一段渐入，断口才不会「咔」；系统声音保持原样，起音不能变软
+        void Break()
+        {
+            if (!loopback)
+            {
+                // 上一段已经混进去了，减掉渐出该减的那部分
+                int n = Math.Min(lastFrames, FADE), from = lastFrames - n;
+                short[] undo = new short[n * 2];
+                for (int i = 0; i < n * 2; i++) undo[i] = (short)-(last[from * 2 + i] * (1 - Ramp(n - 1 - i / 2)));
+                sink.Add(lastAt + from, undo, n);
+            }
+            lastFrames = 0;
+            risen = loopback ? FADE : 0;
+            drift = 0;
+            next = -1;
+        }
+
+        /// 把 buffer 里的 from 个采样重新取成 to 个（三次插值）
+        void Stretch(int from, int to)
+        {
+            if (spare.Length < to * 2) spare = new short[to * 2];
+            for (int i = 0; i < to; i++)
+            {
+                double x = (double)i * from / to;
+                int k = (int)x;
+                double f = x - k;
+                for (int c = 0; c < 2; c++)
+                {
+                    double p0 = buffer[Math.Max(0, k - 1) * 2 + c], p1 = buffer[k * 2 + c];
+                    double p2 = buffer[Math.Min(from - 1, k + 1) * 2 + c], p3 = buffer[Math.Min(from - 1, k + 2) * 2 + c];
+                    double v = p1 + f / 2 * (p2 - p0 + f * (2 * p0 - 5 * p1 + 4 * p2 - p3 + f * (3 * (p1 - p2) + p3 - p0)));
+                    spare[i * 2 + c] = (short)Math.Max(-32768, Math.Min(32767, Math.Round(v)));
+                }
+            }
+            short[] swap = buffer; buffer = spare; spare = swap;
         }
 
         public void Close()
@@ -1162,7 +1249,7 @@ static class JsonCutRec
             if (client != null) Marshal.ReleaseComObject(client);
             capture = null;
             client = null;
-            next = -1;
+            Break();
         }
     }
 
@@ -1228,7 +1315,7 @@ static class JsonCutRec
             }
             else if (!micWanted && voice.Active)
             {
-                voice.Pump(clock, this);
+                voice.Pump(clock);
                 voice.Close();
             }
             micOn = voice.Active && voice.HasData;     // 真收到声音才算
@@ -1251,8 +1338,8 @@ static class JsonCutRec
             try
             {
                 IMMDeviceEnumerator devices = (IMMDeviceEnumerator)new MMDeviceEnumerator();
-                AudioSource playing = new AudioSource(true);
-                voice = new AudioSource(false);
+                AudioSource playing = new AudioSource(true, this);
+                voice = new AudioSource(false, this);
                 if (system)
                 {
                     playing.Open(devices);
@@ -1269,8 +1356,10 @@ static class JsonCutRec
                 Stopwatch sinceCheck = Stopwatch.StartNew();
                 while (!stop.WaitOne(10))
                 {
-                    playing.Pump(clock, this);
-                    voice.Pump(clock, this);
+                    // 留半秒等迟到的数据。先定好写到哪：打开麦克风可能要等很久，那期间的系统声音还没取回来
+                    long until = (long)((clock.Elapsed - 0.5) * RATE);
+                    playing.Pump(clock);
+                    voice.Pump(clock);
                     SyncMic(devices);
                     if (sinceCheck.ElapsedMilliseconds > 1000)
                     {
@@ -1279,11 +1368,10 @@ static class JsonCutRec
                         if (voice.Active) voice.FollowDefault(devices);
                         sinceCheck = Stopwatch.StartNew();
                     }
-                    // 留半秒等迟到的数据
-                    Flush(pipe, (long)((clock.Elapsed - 0.5) * RATE));
+                    Flush(pipe, until);
                 }
-                playing.Pump(clock, this);
-                voice.Pump(clock, this);
+                playing.Pump(clock);
+                voice.Pump(clock);
                 playing.Close();
                 voice.Close();
                 micOn = false;
