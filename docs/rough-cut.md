@@ -48,3 +48,20 @@ MCP jsoncut_rough ────────────────────�
 - 退出码：0 做完，1 出错，3 等 AI 回答，130 已取消。`--json` 里的 `next` 写明下一步。
 - `--detach` 放到后台，用 `rough status` 查看。前台等待的命令被关掉时引擎继续跑，同一条命令再跑一次会接着等它。
 - 语音识别在本机。发给 AI 的只有字幕文字、故事、小图和文件名，`--ai off` 时什么都不发。
+
+## 第三方组件
+
+仓库和安装包里都不带这些，`jsoncut rough setup` 时从官方来源下载到数据目录。
+
+| 组件 | 来源 | 许可 |
+|---|---|---|
+| SenseVoice 语音模型（阿里巴巴 FunASR，sherpa-onnx 转换的 int8 版） | [sherpa-onnx 发布页](https://github.com/k2-fsa/sherpa-onnx/releases/tag/asr-models) | [FunASR 模型协议](https://github.com/modelscope/FunASR/blob/main/MODEL_LICENSE)，使用和分享时要注明来源、作者并保留模型名 |
+| Silero VAD | 同上 | MIT |
+| sherpa-onnx、opencv-python | PyPI | Apache-2.0 |
+| PySceneDetect、NumPy、PyAV | PyPI | BSD-3-Clause（NumPy 另含几种宽松许可的部分） |
+| imageio-ffmpeg | PyPI | BSD-2-Clause，附带的 FFmpeg 程序是 GPL |
+| Pillow | PyPI | MIT-CMU |
+| pypinyin | PyPI | MIT |
+
+- 两个模型文件的 SHA-256 写在 `rough/nightcut/speech.py`，对不上就删掉并报错。
+- Python 包的直接依赖锁定版本（`rough/requirements.txt`），由 pip 从 PyPI 下载；没有另外锁定哈希，间接依赖的版本也没有锁定。
