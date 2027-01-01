@@ -203,6 +203,8 @@ static class WindowProbe
             }
         }
         static double Ms(long ticks) { return ticks * 1000.0 / Stopwatch.Frequency; }
+        /// 音高在 0.3 秒里从 600 滑到 1800 Hz：和晚到几毫秒以上的自己叠在一起，能量总是两份相加。
+        /// 用固定音高的话，两份可能正好抵消，也可能正好一样响，看不出叠没叠
         static MemoryStream Tone()
         {
             const int rate = 48000, n = rate * 3 / 10;
@@ -211,7 +213,7 @@ static class WindowProbe
             w.Write(Encoding.ASCII.GetBytes("RIFF")); w.Write(36 + n * 2); w.Write(Encoding.ASCII.GetBytes("WAVEfmt "));
             w.Write(16); w.Write((short)1); w.Write((short)1); w.Write(rate); w.Write(rate * 2); w.Write((short)2); w.Write((short)16);
             w.Write(Encoding.ASCII.GetBytes("data")); w.Write(n * 2);
-            for (int i = 0; i < n; i++) w.Write((short)(12000 * Math.Sin(2 * Math.PI * 1000 * i / rate)));
+            for (int i = 0; i < n; i++) w.Write((short)(12000 * Math.Sin(2 * Math.PI * (600 + 600.0 * i / n) * i / rate)));
             m.Position = 0;
             return m;
         }

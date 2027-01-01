@@ -164,7 +164,7 @@ function beeps(file) {
   }
   return loud.flatMap((v, i) => (v && !loud.slice(Math.max(0, i - 60), i).includes(true) ? [(i * step) / 48000] : []));
 }
-/** 录像里的每一声：开始时刻（秒）和长度（毫秒）；停不到 30 毫秒算同一声 */
+/** 录像里的每一声：开始时刻（秒）、长度（毫秒）和中段能量（太短的没有）；停不到 30 毫秒算同一声 */
 function sounds(file) {
   const pcm = decode(['-i', file, '-vn', '-ac', '1', '-ar', '48000', '-f', 's16le']);
   const out = [];
@@ -174,7 +174,10 @@ function sounds(file) {
       if (from < 0) from = i;
       last = i;
     } else if (from >= 0 && (i - last > 1440 || i === pcm.length / 2)) {
-      out.push({ at: from / 48000, ms: (last - from) / 48 });
+      let power = 0;
+      const a = from + 2880, b = from + 11520;    // 第 60–240 毫秒，两份声音都在响
+      if (last > b) for (let k = a; k < b; k++) power += pcm.readInt16LE(k * 2) ** 2 / (b - a);
+      out.push({ at: from / 48000, ms: (last - from) / 48, power });
       from = -1;
     }
   }
@@ -286,7 +289,8 @@ async function controls() {
   const second = cli('record', '--window', TITLE, '--no-import', '-o', win).state;
   console.log(`声音：${second.audio ?? '无'}；提示：${second.note ?? '无'}；焦点：${second.focus}`);
   check(second.audio === first.audio && !second.mic, '开录时没选麦克风，就没有在收音');
-  await sleep(1500);
+  // 提示音每 2 秒一次：开麦克风前至少要完整录到一次，音画同步和「关着时」才有得比
+  await sleep(2500);
   let micSpan = null, unplug = null, lateFrom = Infinity;
   const tapLog = path.join(tmp, 'mictap.log');
   if (hasAudio) {
@@ -344,16 +348,20 @@ async function controls() {
   check(done.durationSec > 7 && done.durationSec < 90, `热键暂停、继续、停止；成片 ${done.durationSec} 秒`);
   checkSync('窗口', win, '60:60:40:480', Boolean(second.audio), held.elapsedSec, zeros2, lateFrom - 0.5, micSpan ?? undefined);
   if (micSpan) {
-    // 虚拟声卡的麦克风收到的就是系统声音，到达时间差几十毫秒：开着时两份错开，一声会变长。
-    // 不能比响度，两份同音调的声音叠起来可能变响、变轻，也可能正好不变
+    // 虚拟声卡的麦克风收到的就是系统声音，晚到几毫秒到几十毫秒：开着时录到两份，能量约是一份的 2 倍。
+    // 以从没开过麦克风的整屏录像为准，不看一声有多长：两份错开多少每次都不一样，少的时候看不出变长
     const all = sounds(win);
     const during = (s) => s.at > micSpan[0] - 0.1 && s.at < micSpan[1] + 0.6;
     const clean = (s) => s.at < micSpan[0] - 0.8 || (s.at > micSpan[1] + 0.8 && s.at < lateFrom - 0.8 && Math.abs(s.at - held.elapsedSec) > 0.8);
     const inside = all.filter((s) => s.ms > 100 && s.at > micSpan[0] + 0.2 && s.at < micSpan[1] - 0.8);
     const outside = all.filter((s) => s.ms > 100 && clean(s));
-    const list = (v) => v.map((s) => Math.round(s.ms)).join('、');
-    check(inside.length > 0 && outside.length > 0 && Math.min(...inside.map((s) => s.ms)) > Math.max(...outside.map((s) => s.ms)) + 15,
-      `麦克风只录进了打开的那段：开着时一声长 ${list(inside)} 毫秒，关着时 ${list(outside)} 毫秒`);
+    const powers = sounds(screen).map((s) => s.power).filter(Boolean).sort((p, q) => p - q);
+    const single = powers[powers.length >> 1];
+    const times = (s) => s.power / single;
+    const list = (v) => v.map((s) => `${times(s).toFixed(2)}（${Math.round(s.ms)} 毫秒）`).join('、') || '没有';
+    check(inside.length > 0 && inside.every((s) => times(s) > 1.4), `开着麦克风时录进了麦克风：每声能量是没开时的 ${list(inside)} 倍`);
+    check(outside.some((s) => s.at < micSpan[0]) && outside.some((s) => s.at > micSpan[1]) && outside.every((s) => times(s) > 0.8 && times(s) < 1.2),
+      `关着麦克风时没有录进麦克风：每声能量是没开时的 ${list(outside)} 倍`);
     // 提示音之外的零碎声响。虚拟声卡自己会给出 1–2 毫秒的碎片，和录屏器造成的要分开
     const tapText = fs.existsSync(tapLog) ? fs.readFileSync(tapLog, 'utf8') : '';
     const bits = all.filter((s) => s.ms < 100 && during(s));
