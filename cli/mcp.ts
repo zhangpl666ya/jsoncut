@@ -1,12 +1,12 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
-import { getVersion, writeFileAtomic } from '../server/paths.ts';
+import { getVersion } from '../server/paths.ts';
+import { OPS_HELP, runBatch } from './commands/batch.ts';
 import { COMMANDS } from './commands/registry.ts';
 import { resolveProjectPath } from './project-file.ts';
 import { CliError } from './types.ts';
 import type { Input, Output } from './types.ts';
-import { didYouMean } from './util.ts';
 
 const PROTOCOLS = ['2025-11-25', '2025-06-18', '2025-03-26', '2024-11-05'];
 
@@ -44,43 +44,9 @@ function run(name: string, pos: unknown[], flags: Args, ctx: Ctx): Promise<Outpu
   });
 }
 
-const EDIT_OPS: Record<string, (op: Args, ctx: Ctx) => Promise<Output>> = {
-  add: (op, ctx) => run('add', [].concat(op.files ?? op.file ?? []), { at: op.at, insert: op.insert, for: op.duration, trim: op.trim, track: op.track, volume: op.volume }, ctx),
-  text: (op, ctx) =>
-    run('text', [op.text], { at: op.at, for: op.duration, preset: op.preset, x: op.x, y: op.y, in: op.in, out: op.out, track: op.track }, ctx),
-  set: (op, ctx) => run('set', [op.id, ...Object.entries(op.values ?? {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`)], { ripple: op.ripple }, ctx),
-  rm: (op, ctx) => run('rm', [].concat(op.ids ?? op.id ?? []), { ripple: op.ripple }, ctx),
-  split: (op, ctx) => run('split', [op.id, op.at], {}, ctx),
-  subs_import: (op, ctx) => run('subs', ['import', op.file], { preset: op.preset, offset: op.offset }, ctx),
-  subs_export: (op, ctx) => run('subs', ['export'], { output: op.output }, ctx),
-  silence: (op, ctx) => run('silence', [op.id], { threshold: op.threshold, min: op.min, 'dry-run': op.dryRun }, ctx),
-  reframe: (op, ctx) => run('reframe', [op.size], { mode: op.mode, output: op.output }, ctx),
-};
-
-/** 一批操作要么全部生效要么全部不生效，省得 AI 猜改到哪一步了 */
 async function edit(args: Args, ctx: Ctx): Promise<Output> {
-  const ops: Args[] = Array.isArray(args.ops) ? args.ops : [];
-  if (!ops.length) throw new CliError('ops 不能为空', `每项形如 {"op":"text","text":"标题","at":0}`);
-  for (const op of ops) {
-    if (!EDIT_OPS[op?.op]) throw new CliError(`没有操作 ${op?.op}`, didYouMean(String(op?.op), Object.keys(EDIT_OPS)));
-  }
   const project = await resolveProjectPath({ pos: [], flags: ctx.project ? { project: ctx.project } : {}, cwd: process.cwd(), useCwdProject: false, progress: ctx.progress });
-  const before = fs.readFileSync(project, 'utf-8');
-  const results: Output[] = [];
-  for (const [i, op] of ops.entries()) {
-    try {
-      results.push(await EDIT_OPS[op.op](op, { ...ctx, project }));
-    } catch (err) {
-      writeFileAtomic(project, before);
-      const e = err as CliError;
-      throw new CliError(`第 ${i + 1} 个操作（${op.op}）失败，本批改动已全部撤销：${e.message}`, e.hint);
-    }
-  }
-  return {
-    data: { project, results: results.map((r) => r.data) },
-    // 每步都重复「已写入」没有意义
-    text: [...results.map((r) => r.text.replace(/\n已写入 .*$/, '')), `工程 ${project}`].join('\n'),
-  };
+  return runBatch(args.ops, { project, cwd: path.dirname(project), dryRun: args.dryRun === true, progress: ctx.progress });
 }
 
 interface Tool {
@@ -112,9 +78,9 @@ const TOOLS: Tool[] = [
   },
   {
     name: 'jsoncut_edit',
-    description:
-      '批量编辑（全部成功才生效）。ops 每项：{op:"add",files,at?,insert?:true 则后面内容后移,duration?,trim?,volume?} | {op:"text",text,at?,duration?,preset?:clean|dark|bold|title|minimal,x?,y?,in?,out?} | {op:"set",id,values:{"transform.scale":1.1,"keyframes.scale":"0:1 1.2:1.6"},ripple?} | {op:"rm",ids,ripple?} | {op:"split",id,at} | {op:"subs_import",file} | {op:"subs_export",output?} | {op:"silence",id,dryRun?} | {op:"reframe",size,mode?,output?}。时间单位秒。',
-    inputSchema: schema({ project: PROJECT, ops: { type: 'array', items: { type: 'object', properties: { op: S }, required: ['op'] } } }, ['ops']),
+    description: `批量编辑：全部成功才写入，用户在窗口里撤销一次就全部退回。ops 每项是下面一种（? 可省）：
+${OPS_HELP}`,
+    inputSchema: schema({ project: PROJECT, dryRun: B, ops: { type: 'array', items: { type: 'object', properties: { op: S }, required: ['op'] } } }, ['ops']),
     call: edit,
   },
   {

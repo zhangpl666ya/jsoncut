@@ -59,6 +59,24 @@ jsoncut subs import captions.srt       # 支持 srt / vtt；subs export -o out.s
 jsoncut reframe 9:16 -o vertical.json  # 另存竖版；不带 -o 会改当前工程。改完看 sheet
 ```
 
+一次要改好几处时用 `batch`，别一条条跑：全部成功才写入，有一个失败就什么都不改，用户撤销一次就全部退回。把修改写成 UTF-8 的 JSON 文件：
+
+```json
+[
+  {"op": "add", "files": ["b.mp4"], "duration": 4, "as": "b"},
+  {"op": "set", "id": "$b", "values": {"volume": 0.5, "transform.scale": 1.1}},
+  {"op": "text", "text": "第二步", "at": 4, "duration": 2},
+  {"op": "rm", "ids": ["clip_2"], "ripple": true}
+]
+```
+
+```sh
+jsoncut batch ops.json --dry-run       # 只试算，不写
+jsoncut batch ops.json
+```
+
+`as` 给新片段起个临时名字，同一批后面用 `$名字` 指它。全部写法见 `jsoncut batch --help`。
+
 `reframe` 默认把视频和图片裁切铺满，图表、代码、录屏的两侧会被裁掉：这类内容用 `--mode fit` 完整保留，或按新画幅重新生成。代码镜头会按新画幅重渲，不用管。
 
 `jsoncut text` 的样式 `--preset`：`clean` 白底深字（默认）、`dark` 深底白字、`bold` 短视频粗描边、`title` 居中大标题、`minimal` 细字无底。
@@ -66,7 +84,7 @@ jsoncut reframe 9:16 -o vertical.json  # 另存竖版；不带 -o 会改当前�
 
 ## project.json 速查
 
-成批修改时直接改文件更快。
+命令覆盖不到的改动，直接改文件。
 
 - 时间单位秒；坐标以画布中心为 (0,0)，y 向下，单位是工程像素。
 - 结构：`meta{title,width,height,fps,background}`、`assets{id:{type,src,duration}}`、`tracks[{id,type,name,clips[]}]`、`annotations[]`。

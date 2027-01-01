@@ -167,6 +167,51 @@ describe('jsoncut 命令行', () => {
     assert.match(ok(['subs', 'export']), /你好/);
   });
 
+  test('batch：一次写入、引用新片段、失败和预演都不改工程', () => {
+    const file = path.join(work, 'ops.json');
+    const batch = (ops: unknown, ...flags: string[]) => {
+      fs.writeFileSync(file, JSON.stringify(ops));
+      return json(['batch', 'ops.json', ...flags]);
+    };
+    const before = fs.readFileSync(project, 'utf-8');
+    const good = [
+      { op: 'text', text: '批量一', at: 0, for: 1, as: '标题' },
+      { op: 'set', id: '$标题', values: { 'transform.y': 60, text: '批量 $标题' } },
+      { op: 'text', text: '临时', at: 1, duration: 1, as: 'tmp' },
+      { op: 'split', id: '$tmp', at: 1.5, as: 'half' },
+      { op: 'rm', ids: ['$half.2'] },
+    ];
+
+    assert.equal(batch(good, '--dry-run').dryRun, true);
+    assert.equal(fs.readFileSync(project, 'utf-8'), before);
+
+    const failed = batch([...good, { op: 'subs_export', output: 'never.srt' }, { op: 'rm', id: 'nope' }]);
+    assert.equal(failed.ok, false);
+    assert.equal(failed.failedOp, 7);
+    assert.match(failed.error, /都没有写入/);
+    assert.equal(fs.readFileSync(project, 'utf-8'), before);
+    assert.equal(fs.existsSync(path.join(work, 'never.srt')), false);
+
+    assert.match(batch([{ op: 'text', text: 'x', durations: 1 }]).hint, /duration/);
+    assert.match(batch([{ op: 'txt' }]).hint, /text/);
+    assert.match(batch([{ op: 'rm', id: '$没有' }]).hint, /"as"/);
+    assert.equal(batch([]).ok, false);
+    assert.equal(fs.readFileSync(project, 'utf-8'), before);
+
+    const res = batch([...good, { op: 'subs_export', output: 'batch.srt' }]);
+    assert.equal(res.ok, true, res.error);
+    const mine = clips('text').filter((c: any) => c.id === res.results[0].clipIds[0]);
+    assert.deepEqual([mine[0].text, mine[0].transform.y], ['批量 $标题', 60]);
+    const temp = clips('text').filter((c: any) => c.text === '临时');
+    assert.deepEqual(temp.map((c: any) => [c.start, c.duration]), [[1, 0.5]]);
+    assert.match(fs.readFileSync(path.join(work, 'batch.srt'), 'utf-8'), /批量/);
+
+    const piped = spawnSync(process.execPath, ['--experimental-strip-types', CLI, 'batch', '-'], {
+      cwd: work, env, encoding: 'utf-8', input: JSON.stringify([{ op: 'rm', ids: [mine[0].id, temp[0].id] }]),
+    });
+    assert.equal(piped.status, 0, piped.stderr);
+  });
+
   test('当前工程：--project、环境变量、正在运行的服务', () => {
     assert.equal(json(['status', '--project', project], other).project, project);
     env.JSONCUT_PROJECT = project;

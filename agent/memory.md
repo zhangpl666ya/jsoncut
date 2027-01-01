@@ -5,6 +5,7 @@
 - `jsoncut new <目录>` 建工程，`jsoncut add <素材>` 放素材
 - `jsoncut scene add <网页.html>` 代码镜头
 - `jsoncut record --window "标题"` 录指定窗口
+- `jsoncut batch <ops.json>` 一次提交多处修改，全部成功才写入
 - `jsoncut check`、`jsoncut sheet` 交付前自查
 - `jsoncut export` 导出 MP4
 命令不在 PATH 时用 `node "{{BIN}}"` 代替 `jsoncut`。

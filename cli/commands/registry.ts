@@ -1,4 +1,5 @@
 import type { Command } from '../types.ts';
+import { batch } from './batch.ts';
 import { add, notes, reframe, rm, set, silence, split, subs, text } from './edit.ts';
 import { exportVideo } from './export.ts';
 import { check, newProject, open, status } from './project.ts';
@@ -25,6 +26,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   set: { run: set, bools: ['ripple'] },
   rm: { run: rm, bools: ['ripple'] },
   split: { run: split, maxPos: 2 },
+  batch: { run: batch, bools: ['dry-run'], maxPos: 1 },
   status: { run: status, maxPos: 0 },
   check: { run: check, maxPos: 0 },
   frame: { run: frame, values: ['output', 'width'] },

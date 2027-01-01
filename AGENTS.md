@@ -152,7 +152,7 @@ powershell -ExecutionPolicy Bypass -File recorder/build.ps1    # Windows：app/J
 - `bin/jsoncut.mjs` 与 `JsonCut.exe` 跑的是 `dist-server/`：改了 `server/` 或 `cli/` 要 `npm run build:server` 才生效。
 - **本机访问守卫**：服务只监听 127.0.0.1，并校验 `Host`、`Origin`（必须同端口）、`Sec-Fetch-Site`（`/ws` 同样）。新接口不要绕过它；用脚本请求时 Host 必须是本机名，带代理的环境记得对本机不走代理。
 - **工程可能写坏**：AI 会直接改文件。片段、素材上新增必填或会参与计算的字段时，在 `load-project.ts` 里补默认值，在 `validate.ts` 里报出来；界面最外层还有 `CrashGuard` 兜底。
-- 写工程文件用 `writeFileAtomic`，避免监听方读到半截 JSON。界面改工程只走 `useProjectSync`，不要另写保存：AI 可能正在改同一个文件。
+- 写工程文件用 `writeFileAtomic`，避免监听方读到半截 JSON。CLI 命令写文件走 `cli/project-file.ts` 的 `writeFile` / `saveProject`，`batch` 才能攒到最后一次写；新编辑命令要支持成批时在 `cli/commands/batch.ts` 的 `OPS` 登记。界面改工程只走 `useProjectSync`，不要另写保存：AI 可能正在改同一个文件。
 - **`app/` 里的 exe 是编译好放进仓库的**：改了 `app/JsonCut.cs` 或 `recorder/JsonCutRec.cs` 要重新编译并一起提交，否则测试和打包会报「对不上」。
 - **FFmpeg 可能很旧**（Windows 附带版本约 2018 年）：不用 `xfade`、`amix normalize`、`-fps_mode` 这类新特性，用前先确认版本。
 - **预览与导出要一致**：字幕样式与动画两边共用 `src/utils/`；关键帧（和 motion）取值只在 `src/utils/keyframes.ts`，成片用 `server/keyframe-expr.ts` 把同一公式写成 FFmpeg 表达式，改一边必须改另一边；蒙版两边都从 `src/utils/mask.ts` 的 `maskGeometry` 来；淡入淡出只在 `fades.ts`；转场的公式在 `PreviewCanvas.tsx` 和 `server/ffmpeg.ts` 各有一份，同理。单帧、联系表与成片走同一个 `buildComposition`。
