@@ -332,3 +332,31 @@ export interface AgentStatus {
   /** 会写入 / 已写入的文件 */
   files: string[];
 }
+
+/** 粗剪组件装好了没有，本机有没有 Claude Code */
+export interface RoughSupport {
+  ready: boolean;
+  claude: boolean;
+  installing: boolean;
+}
+
+/** 一次粗剪的进度与结果，来自输出目录里的 state.json */
+export interface RoughState {
+  run: string;
+  /** waiting = 等 AI 回答；interrupted = 进程没了，再跑一次会接着做 */
+  status: 'running' | 'waiting' | 'done' | 'failed' | 'cancelled' | 'interrupted';
+  output: string;
+  footage: string;
+  started: number;
+  elapsedSec: number;
+  /** 做完的步骤才有 seconds */
+  stages: Array<{ name: string; seconds?: number }>;
+  detail: string;
+  message: string;
+  project?: string;
+  report?: string;
+  keptSec?: number;
+  footageSec?: number;
+  warnings: string[];
+  questions: Array<{ request: string; answer: string }>;
+}

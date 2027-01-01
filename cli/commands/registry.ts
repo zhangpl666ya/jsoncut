@@ -4,6 +4,7 @@ import { add, notes, reframe, rm, set, silence, split, subs, text } from './edit
 import { exportVideo } from './export.ts';
 import { check, newProject, open, status } from './project.ts';
 import { record, windows } from './record.ts';
+import { rough } from './rough.ts';
 import { scene } from './scene.ts';
 import { doctor, guide, setup, uninstall, version } from './system.ts';
 import { frame, sheet } from './view.ts';
@@ -38,6 +39,7 @@ export const COMMANDS: Record<string, CommandSpec> = {
   reframe: { run: reframe, values: ['mode', 'output'], maxPos: 1 },
   windows: { run: windows, maxPos: 0 },
   record: { run: record, values: ['window', 'for', 'at', 'output', 'fps'], bools: ['screen', 'no-import', 'no-cursor', 'no-audio', 'mic', 'no-ball'], maxPos: 1 },
+  rough: { run: rough, values: ['output', 'story', 'names', 'ai', 'light-model', 'strong-model', 'minutes'], bools: ['detach', 'no-caption-check', 'no-preview'] },
   export: { run: exportVideo, values: ['output', 'preset'], bools: ['force'] },
   setup: { run: setup, values: ['agent'], bools: ['dry-run', 'mcp'], maxPos: 0 },
   uninstall: { run: uninstall, values: ['agent'], bools: ['dry-run', 'mcp'], maxPos: 0 },

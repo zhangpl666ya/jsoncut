@@ -6,6 +6,7 @@ export const OVERVIEW = `jsoncut — 写工程、看画面、开窗口给用户�
 开始
   open <工程|素材...>          打开窗口；给素材会自动生成工程
   new <目录|xx.json>           新建空工程
+  rough <素材文件夹>           大量素材自动粗剪成工程，可以给一段故事
 编辑
   add <文件...>                加视频/音频/图片到时间线
   text "<文字>"                加字幕/标题
@@ -31,6 +32,19 @@ export const OVERVIEW = `jsoncut — 写工程、看画面、开窗口给用户�
 当前工程：--project > JSONCUT_PROJECT > 当前目录的 project.json / 唯一的 *.jsoncut.json > 窗口里打开的工程`;
 
 export const HELP: Record<string, string> = {
+  rough: `jsoncut rough <素材文件夹> [--story 文字|文件] [--names 文字|文件] [-o 输出目录] [--ai claude|files|off] [--minutes 分钟] [--detach]
+把一个文件夹的素材变成一份工程：听写字幕、检查错字、拿走确定的废片，其余全部保留。原素材只读。
+--story         按故事的顺序找画面；对不上的素材排在后面，不丢
+--names         名单（文字或 .txt），每行「正确写法 = 误写1、误写2」；素材文件夹里有 名单.txt 会自动用
+--ai            claude：调用本机的 Claude Code；files：由执行命令的你来回答；off：不用 AI，也不检查字幕。省略时有 Claude Code 就用它，没有就用 files
+--light-model / --strong-model   看图查字幕 / 对故事用的模型名，默认 haiku / opus
+--minutes       改成做大约这么长的短片
+--no-caption-check  不检查字幕    --no-preview  不渲染预览
+--detach        放到后台，立刻返回
+其他：rough setup 安装组件（约 700 MB，第一次用之前）；rough status|cancel <输出目录>；rough voice <输出目录> <录音...> 放入后录的旁白
+退出码：0 做完，1 出错，3 等你回答问题（照输出里的「下一步」做），130 已取消。中断后原样再跑一次会接着做。
+例：jsoncut rough ./素材 --story 故事.txt
+    jsoncut rough ./素材 --ai files --json`,
   open: `jsoncut open <project.json | 目录 | 素材...> [--no-window]
 给素材时在第一个素材旁生成 <名字>.jsoncut.json（已存在则复用，保留编辑），再打开窗口。
 例：jsoncut open out.mp4
