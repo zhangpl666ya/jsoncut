@@ -13,6 +13,59 @@ export interface Loaded {
   project: ProjectData;
 }
 
+/** 一批修改在内存里攒着的写入。CLI 一次只跑一个命令、MCP 串行执行，所以用模块变量就够 */
+interface Staged {
+  files: Map<string, { path: string; content: string }>;
+  /** 读过的工程当时的原文，写之前用来核对有没有被别处改过 */
+  bases: Map<string, { path: string; content: string }>;
+}
+
+let staged: Staged | null = null;
+
+const fileKey = (p: string) => (process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p));
+
+/** 命令写文件都走这里：成批修改时先留在内存里 */
+export function writeFile(filePath: string, content: string): void {
+  if (staged) staged.files.set(fileKey(filePath), { path: filePath, content });
+  else writeFileAtomic(filePath, content);
+}
+
+function readText(filePath: string): string {
+  const key = fileKey(filePath);
+  const pending = staged?.files.get(key);
+  if (pending) return pending.content;
+  const content = fs.readFileSync(filePath, 'utf-8');
+  if (staged && !staged.bases.has(key)) staged.bases.set(key, { path: filePath, content });
+  return content;
+}
+
+/**
+ * 执行 run，期间的写入全部攒到最后一次写盘；run 抛错就什么都不写。
+ * 窗口每看到一次写盘就记一步撤销，所以一批修改只能写一次工程。
+ * 期间工程被别处改过（用户正在窗口里拖动）就按新内容重算，不盖掉对方。
+ */
+export async function writeOnce<T>(run: () => Promise<T>, opts: { dryRun?: boolean } = {}): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    const batch: Staged = { files: new Map(), bases: new Map() };
+    staged = batch;
+    let result: T;
+    try {
+      result = await run();
+    } finally {
+      staged = null;
+    }
+    if (opts.dryRun) return result;
+    if ([...batch.bases.values()].some((b) => fs.readFileSync(b.path, 'utf-8') !== b.content)) {
+      if (attempt < 3) continue;
+      throw new CliError('工程一直在被别处修改，这批修改没有写入', '等对方改完再跑一次');
+    }
+    // 工程放最后写：字幕之类的附带文件写不出来时，工程还是原样
+    const order = [...batch.files].sort(([a], [b]) => Number(batch.bases.has(a)) - Number(batch.bases.has(b)));
+    for (const [, file] of order) writeFileAtomic(file.path, file.content);
+    return result;
+  }
+}
+
 /**
  * 找出 JSON 语法错误的位置。V8 的报错在不同版本里时有时无行列号，
  * 所以自己扫一遍，让 AI 能直接跳到出错的那一行去改。
@@ -93,7 +146,7 @@ export function parseJson<T>(text: string, label: string): T {
 export function loadProject(projectPath: string): Loaded {
   let raw: string;
   try {
-    raw = fs.readFileSync(projectPath, 'utf-8');
+    raw = readText(projectPath);
   } catch {
     throw new CliError(`读不到工程文件：${projectPath}`, '确认路径存在，或用 jsoncut new 新建');
   }
@@ -110,7 +163,7 @@ export function loadProject(projectPath: string): Loaded {
 }
 
 export function saveProject(projectPath: string, project: ProjectData): void {
-  writeFileAtomic(projectPath, JSON.stringify(project, null, 2) + '\n');
+  writeFile(projectPath, JSON.stringify(project, null, 2) + '\n');
 }
 
 export function listProjectFiles(dir: string): string[] {

@@ -1,3 +1,5 @@
+import { OPS_HELP } from './commands/batch.ts';
+
 export const OVERVIEW = `jsoncut — 写工程、看画面、开窗口给用户审片的本地视频剪辑器
 用法：jsoncut <命令> [参数]   详情：jsoncut <命令> --help
 
@@ -12,6 +14,7 @@ export const OVERVIEW = `jsoncut — 写工程、看画面、开窗口给用户�
   scene list|add|new|render|frame    代码镜头（HTML 渲成视频）
   subs import|export           字幕文件
   silence <clipId>  |  reframe <画幅>    去静音 / 改画幅
+  batch <ops.json|->           一次提交一批修改，全部成功才写入
 自查
   status                       时间线概览
   check                        体检
@@ -83,6 +86,13 @@ jsoncut subs export [-o 文件.srt]`,
   reframe: `jsoncut reframe <画幅> [--mode fill|fit] [-o 新工程.json]
 fill（默认）裁切铺满；fit 完整保留、留边。代码镜头不受影响，会按新画幅重渲。
 例：jsoncut reframe 9:16 -o vertical.json（不带 -o 会改当前工程）`,
+  batch: `jsoncut batch <ops.json | -> [--dry-run]
+一次提交一批修改：全部成功才写入工程，有一个失败就什么都不改；用户在窗口里撤销一次就全部退回。
+文件是 JSON 数组（UTF-8），按顺序执行，- 表示从标准输入读；--dry-run 只试算不写。每项是下面一种（? 可省）：
+${OPS_HELP}
+例：[{"op":"text","text":"第一步","at":0,"duration":2,"as":"t1"},
+     {"op":"set","id":"$t1","values":{"transform.y":300}},
+     {"op":"rm","ids":["clip_2"],"ripple":true}]`,
   windows: `jsoncut windows
 列出可录制的窗口。`,
   record: `jsoncut record --window "<标题片段>" | --screen [--for 秒] [--at 秒|end] [-o 文件] [--fps 30] [--no-import] [--no-cursor]

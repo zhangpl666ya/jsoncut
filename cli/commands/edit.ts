@@ -14,11 +14,10 @@ import {
   updateClip,
 } from '../../server/project-ops.ts';
 import type { CaptionPreset, OpResult } from '../../server/project-ops.ts';
-import { writeFileAtomic } from '../../server/paths.ts';
 import { KEYFRAME_PARAMS, parseKeyframes } from '../../src/utils/keyframes.ts';
 import type { Annotation, Clip, ProjectData, TextAnimationType } from '../../src/types.ts';
 import { samePath } from '../client.ts';
-import { loadCurrent, saveProject } from '../project-file.ts';
+import { loadCurrent, saveProject, writeFile } from '../project-file.ts';
 import { CliError } from '../types.ts';
 import type { Command, Input, Output } from '../types.ts';
 import { bool, didYouMean, fmtSec, insertFlag, num, parseSeconds, requireFile, resolvePath, str } from '../util.ts';
@@ -290,7 +289,7 @@ export const subs: Command = async (input) => {
     const output = str(input, 'output');
     if (!output) return { data: { project: loaded.path, srt }, text: srt };
     const abs = resolvePath(input, output);
-    writeFileAtomic(abs, srt);
+    writeFile(abs, srt);
     return { data: { project: loaded.path, output: abs }, text: `字幕已导出 ${abs}` };
   }
   throw new CliError(action ? `subs 没有子命令 ${action}` : '缺少子命令', action ? didYouMean(action, ['import', 'export']) : 'subs import <srt|vtt> 或 subs export');
