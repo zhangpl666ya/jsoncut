@@ -71,6 +71,16 @@ const TOOLS: Tool[] = [
       run('new', [a.path], { title: a.title, size: a.size, fps: a.fps, bg: a.background, open: a.open }, { ...ctx, project: undefined }),
   },
   {
+    name: 'jsoncut_rough',
+    description:
+      '把一个文件夹的素材粗剪成工程，在后台跑。action: start（默认；folder, story? 文字或文件, names? 名单（每行「正确写法 = 误写」）, output?, ai?: claude|files|off）| status | cancel（output = 输出目录）。返回里的 next 写明下一步；status 为 waiting 时按 questions 回答后再 start 一次。',
+    inputSchema: schema({ action: { type: 'string', enum: ['start', 'status', 'cancel'] }, folder: S, story: S, names: S, output: S, ai: S }),
+    call: (a, ctx) =>
+      a.action === 'status' || a.action === 'cancel'
+        ? run('rough', [a.action, a.output], {}, { ...ctx, project: undefined })
+        : run('rough', [a.folder], { story: a.story, names: a.names, output: a.output, ai: a.ai, detach: true }, { ...ctx, project: undefined }),
+  },
+  {
     name: 'jsoncut_status',
     description: '时间线概览：轨道、片段 id、起点时长、内容。改之前先看。',
     inputSchema: schema({ project: PROJECT }),

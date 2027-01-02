@@ -43,6 +43,7 @@ import type { RouteContext, RouteHandler } from './routes/context.ts';
 import { handleRecordRoutes, isRecordingActive, resumeRecording } from './routes/record.ts';
 import { handleSceneRoutes, isSceneRendering, settleScenes, watchScenes } from './routes/scenes.ts';
 import { handleAiRoutes } from './routes/ai.ts';
+import { handleRoughRoutes } from './routes/rough.ts';
 import type { ExportPreset, ProjectData, RecentProjectItem } from './types.ts';
 
 const DEMO_DIR = path.join(ROOT_DIR, 'demo');
@@ -380,7 +381,7 @@ const routeContext: RouteContext = {
   resolveSrc: (src) => resolveAssetAbsPath(src),
 };
 
-const FEATURE_ROUTES: RouteHandler[] = [handleRecordRoutes, handleSceneRoutes, handleAiRoutes];
+const FEATURE_ROUTES: RouteHandler[] = [handleRecordRoutes, handleSceneRoutes, handleAiRoutes, handleRoughRoutes];
 
 /** npm run dev 时界面由 Vite 提供，经代理转发到本服务 */
 const DEV_ORIGINS = new Set(['http://localhost:5173', 'http://127.0.0.1:5173']);

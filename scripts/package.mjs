@@ -60,6 +60,9 @@ function copy(from, to = from, keep = () => true) {
 }
 
 for (const dir of ['dist', 'dist-server', 'bin', 'templates', 'agent']) copy(dir);
+// 粗剪引擎只带源码，依赖在第一次用时装进数据目录
+copy('rough/nightcut', 'rough/nightcut', (name) => name !== '__pycache__');
+copy('rough/requirements.txt');
 // 录屏器只在 Windows 上有可执行文件，源码一起带上，缺 exe 时现场编译
 copy('recorder/JsonCutRec.cs');
 // 桌面壳只有 Windows 能用；源码和构建脚本不进包

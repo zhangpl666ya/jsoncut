@@ -1,15 +1,17 @@
-import { Bot, Upload, Video } from 'lucide-react';
+import { Bot, Clapperboard, Upload, Video } from 'lucide-react';
 
 interface EmptyStateProps {
   onImport: () => void;
   onRecord: () => void;
+  onRoughCut: () => void;
   onCopyPrompt: () => void;
 }
 
-export function EmptyState({ onImport, onRecord, onCopyPrompt }: EmptyStateProps) {
+export function EmptyState({ onImport, onRecord, onRoughCut, onCopyPrompt }: EmptyStateProps) {
   const actions = [
     { icon: Upload, label: '导入素材', hint: '视频、图片、音频', onClick: onImport },
     { icon: Video, label: '录屏', hint: '快捷键 R', onClick: onRecord },
+    { icon: Clapperboard, label: '粗剪', hint: '整个文件夹', onClick: onRoughCut },
     { icon: Bot, label: '让 AI 来做', hint: '复制提示词', onClick: onCopyPrompt },
   ];
   return (
@@ -17,13 +19,13 @@ export function EmptyState({ onImport, onRecord, onCopyPrompt }: EmptyStateProps
     <div className="absolute inset-x-0 top-0 bottom-16 z-20 flex items-center justify-center p-6 pointer-events-none">
       <section
         aria-label="开始制作"
-        className="pointer-events-auto w-full max-w-sm rounded-2xl bg-white border border-gray-200 shadow-[0_14px_40px_rgba(15,23,42,0.10)] p-5 space-y-4 text-center select-none jt-backdrop-in"
+        className="pointer-events-auto w-full max-w-md rounded-2xl bg-white border border-gray-200 shadow-[0_14px_40px_rgba(15,23,42,0.10)] p-5 space-y-4 text-center select-none jt-backdrop-in"
       >
         <div className="space-y-1">
           <div className="text-[13px] font-semibold text-gray-900">这个工程还是空的</div>
-          <div className="text-xs text-gray-600">放入素材、录一段屏幕，或直接交给 AI</div>
+          <div className="text-xs text-gray-600">放入素材、录一段屏幕、粗剪一批素材，或直接交给 AI</div>
         </div>
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-4 gap-2">
           {actions.map(({ icon: Icon, label, hint, onClick }) => (
             <button
               key={label}
